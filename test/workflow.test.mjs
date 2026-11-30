@@ -8,7 +8,7 @@ import { workflowPlanPrompt, workflowPlanReply } from "../dist/service/workflow-
 import { createWorkflowRunStore } from "../dist/service/workflow-runs.js";
 import { createWorkflowStore } from "../dist/service/workflows.js";
 import {
-  MAX_HANDOFF, MAX_STEP_PROMPT, cloneWorkflow, resolveWorkflowCommand, runSummary, validateWorkflow, workflowStepPrompt,
+  MAX_HANDOFF, MAX_STEP_PROMPT, cloneWorkflow, resolveWorkflowCommand, runSummary, validateWorkflow, workflowAttempts, workflowStepPrompt,
 } from "../dist/shared/workflows.js";
 
 const project = { name: "Example", path: process.cwd() };
@@ -377,6 +377,29 @@ test("rejection sends bounded feedback to the named earlier step", async () => {
   assert.equal(record.steps[1].revisions, 2);
   assert.deepEqual(record.usage, { inputTokens: 30, outputTokens: 15 });
   assert.deepEqual(record.steps[0].usage, record.usage);
+  assert.deepEqual(workflowAttempts(record).map((step) => step.runId ?? step.feedback),
+    ["run-1", "Split the migration into two steps.", "run-2", "Still wrong."]);
+});
+
+test("reopening a reviewed workflow preserves its first handoff, feedback, revision and approval", async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), "honeycomb-attempts-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const store = createWorkflowRunStore(() => join(directory, "history.json"));
+  const runner = createWorkflowRunner({ runs: fakeRuns(), save: store.save });
+  const id = runner.start(undefined, validateWorkflow(workflow({ steps: [agent({ providerId: "freebuff", mode: "chat" }), gate()] })), "Draft a plan");
+  runner.submitFreebuffReply({ runId: id, stepId: "plan", reply: "Initial plan" });
+  await until(() => runner.find(id).steps[1].status === "waiting");
+  runner.decide({ runId: id, decision: "rejected", feedback: "Include tests" });
+  await until(() => runner.find(id).steps[0].status === "waiting");
+  runner.submitFreebuffReply({ runId: id, stepId: "plan", reply: "Plan with tests" });
+  await until(() => runner.find(id).steps[1].status === "waiting");
+  runner.decide({ runId: id, decision: "approved" });
+  await until(() => runner.find(id).status === "completed");
+  await store.flush();
+  const reopened = createWorkflowRunner({ runs: fakeRuns() });
+  reopened.restore(await store.load());
+  assert.deepEqual(workflowAttempts(reopened.find(id)).map((step) => step.freebuffReply ?? step.feedback ?? step.detail),
+    ["Initial plan", "Include tests", "Plan with tests", "Approved."]);
 });
 
 test("an automatic gate reruns the worker and judge, then delivers the accepted result", async () => {
@@ -406,6 +429,8 @@ test("an automatic gate reruns the worker and judge, then delivers the accepted 
   runs.finish(runs.requests[4].id, "completed", { message: "Delivered answer" });
   await until(() => runner.find(id).status === "completed");
   assert.equal(runner.find(id).steps[2].revisions, 1);
+  assert.deepEqual(workflowAttempts(runner.find(id)).map((attempt) => attempt.runId ?? attempt.feedback ?? attempt.detail),
+    ["run-1", "run-2", "Add examples.", "run-3", "run-4", "Approved.", "run-5"]);
 });
 
 test("an automatic gate fails on an invalid verdict or exhausted revisions", async () => {

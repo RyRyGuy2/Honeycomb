@@ -12,7 +12,7 @@ import { createSmartUi } from "./smart.js";
 import type { FreebuffAttachment, FreebuffContext, FreebuffReview, WorktreeRecord } from "../shared/contracts.js";
 import {
   DEFAULT_GATE_REVISIONS, DEFAULT_STEP_TIMEOUT_MS, MAX_FREEBUFF_REPLY, MAX_GATE_FEEDBACK, MAX_GATE_REVISIONS,
-  MAX_STEP_INPUTS, MAX_STEP_PROMPT, MAX_STEP_TIMEOUT_MS, MAX_WORKFLOW_STEPS, MIN_STEP_TIMEOUT_MS, cloneWorkflow, workflowRequiresProject,
+  MAX_STEP_INPUTS, MAX_STEP_PROMPT, MAX_STEP_TIMEOUT_MS, MAX_WORKFLOW_STEPS, MIN_STEP_TIMEOUT_MS, cloneWorkflow, workflowAttempts, workflowRequiresProject,
 } from "../shared/workflows.js";
 
 declare global {
@@ -223,7 +223,7 @@ function showView(name: string) {
 function chatHistory() {
   const chats = new Map<string, ChatSummary>();
   for (const run of runs.values()) {
-    // Workflow steps keep their own timeline in Workflows instead of appearing as chats.
+    // Workflow steps belong to their workflow conversation.
     if (run.workflowRunId || run.workflowPlanner) continue;
     const id = conversationId(run);
     const chat = chats.get(id);
@@ -687,8 +687,72 @@ const diffLabels = {
   added: "Added", modified: "Modified", deleted: "Deleted", renamed: "Renamed",
 } satisfies Record<DiffFile["status"], string>;
 const worktreeLabels = {
-  active: "In worktree", kept: "Kept for later", discarded: "Discarded",
+  active: "In worktree", kept: "Kept for later", applied: "Applied to project", discarded: "Discarded",
 } satisfies Record<RunWorktree["state"], string>;
+
+const applyDialog = get("apply-dialog", HTMLDialogElement);
+const applyConfirm = get("apply-confirm", HTMLButtonElement);
+const applyRefresh = get("apply-refresh", HTMLButtonElement);
+const applyClose = get("apply-close", HTMLButtonElement);
+let applyId = "";
+let reviewToken = "";
+
+function displayApplyReview(review: Awaited<ReturnType<HoneycombApi["reviewWorktreeApply"]>>, stale: boolean) {
+  reviewToken = review.patch ? review.token : "";
+  get("apply-target").textContent = `${review.repository} · ${review.branch} at ${commitLabel(review.targetCommit)}`;
+  const patch = get("apply-patch");
+  patch.textContent = review.patch;
+  patch.scrollTop = 0;
+  get("apply-status").textContent = (stale ? "The worktree or target changed. Review the refreshed diff. " : "") +
+    (review.patch ? `Approval creates one local commit on ${review.branch}.` : "There are no changes to apply.");
+}
+
+async function loadApplyReview(id: string, approve = false) {
+  applyConfirm.disabled = applyRefresh.disabled = applyClose.disabled = true;
+  get("apply-status").textContent = approve ? "Checking the review and applying changes…" : "Preparing the review…";
+  try {
+    if (approve) {
+      const result = await api.applyWorktree({ id, token: reviewToken });
+      if (result.status === "stale") displayApplyReview(result.review, true);
+      else {
+        reviewToken = "";
+        applyRefresh.hidden = applyConfirm.hidden = true;
+        applyClose.textContent = "Close";
+        get("apply-status").textContent = `Applied to ${result.branch} in commit ${commitLabel(result.commit)}.`;
+        freebuffWorktrees = (await api.getState()).worktrees ?? [];
+        renderChats();
+        if (workflowView.kind === "run") renderWorkflowPanel();
+      }
+    } else displayApplyReview(await api.reviewWorktreeApply(id), false);
+  } catch (error) {
+    reviewToken = "";
+    get("apply-status").textContent = actionMessage(error, "Could not prepare or apply the review.");
+  } finally {
+    applyClose.disabled = applyRefresh.disabled = false;
+    applyConfirm.disabled = !reviewToken;
+    if (!reviewToken) applyClose.focus();
+  }
+}
+
+function reviewApplyButton(id: string) {
+  const button = element("button", "button button-small", "Review and apply…");
+  button.type = "button";
+  button.addEventListener("click", () => {
+    applyId = id;
+    reviewToken = "";
+    applyRefresh.hidden = applyConfirm.hidden = false;
+    applyClose.textContent = "Cancel";
+    get("apply-patch").textContent = get("apply-target").textContent = "";
+    applyDialog.showModal();
+    void loadApplyReview(id);
+  });
+  return button;
+}
+
+applyRefresh.addEventListener("click", () => void loadApplyReview(applyId));
+applyConfirm.addEventListener("click", () => void loadApplyReview(applyId, true));
+applyClose.addEventListener("click", () => applyDialog.close());
+applyDialog.addEventListener("cancel", (event) => { if (applyClose.disabled) event.preventDefault(); });
 
 function diffPatch(patch: string) {
   const pre = element("pre", "diff-patch");
@@ -743,6 +807,7 @@ function runChanges(run: Pick<Run, "worktree" | "diff">, latest: boolean, extern
 
   if (latest && worktree.state !== "discarded") {
     const actions = element("div", "diff-actions");
+    if (worktree.state !== "applied") actions.append(reviewApplyButton(worktree.id));
     if (worktree.state === "active") {
       const keep = element("button", "button button-small", "Keep worktree");
       keep.type = "button";
@@ -757,8 +822,7 @@ function runChanges(run: Pick<Run, "worktree" | "diff">, latest: boolean, extern
     discard.dataset.worktreeId = worktree.id;
     discard.disabled = worktreeBusy;
     actions.append(discard);
-    section.append(actions,
-      element("p", "diff-note", "Your checkout is unchanged. Discard removes only this worktree and branch after confirmation."));
+    section.append(actions);
   }
   return section;
 }
@@ -914,6 +978,7 @@ function freebuffCard(record: WorktreeRecord, latest: boolean) {
     addAction(actions, "replace", "Create replacement");
   } else {
     addAction(actions, "review", "Refresh changes");
+    if (record.state !== "applied") actions.append(reviewApplyButton(record.id));
     if (hasReply) {
       if (freebuffChatWorktree()?.id !== record.id) addAction(actions, "view", "View chat");
       addAction(actions, "use-reply", "Use reply");
@@ -925,7 +990,7 @@ function freebuffCard(record: WorktreeRecord, latest: boolean) {
     } else {
       addAction(actions, "export", "Copy export command");
     }
-    addAction(extras, "open", "Resume in Freebuff");
+    if (record.state !== "applied") addAction(extras, "open", "Resume in Freebuff");
     if (record.state === "active") addAction(extras, "keep", "Keep worktree");
   }
   if (latest && providerField.value === "freebuff") {
@@ -1000,13 +1065,21 @@ function renderThread(turns: readonly Run[]) {
   }
   if (switched || !turns.length) feed.replaceChildren();
 
+  const latestWorktreeTurns = new Map<string, string>();
+  for (const turn of turns) {
+    if (turn.worktree) latestWorktreeTurns.set(turn.worktree.id, turn.id);
+  }
   for (const [index, run] of turns.entries()) {
+    const reviewable = Boolean(run.worktree && latestWorktreeTurns.get(run.worktree.id) === run.id &&
+      run.status !== "running" && run.status !== "stopping");
     const existing = feed.children[index];
-    if (existing instanceof HTMLElement && existing.dataset.runId === run.id && existing.dataset.revision === String(run.revision)) continue;
+    if (existing instanceof HTMLElement && existing.dataset.runId === run.id && existing.dataset.revision === String(run.revision) &&
+        existing.dataset.reviewable === String(reviewable)) continue;
     const turn = element("section", "conversation-turn");
     turn.setAttribute("aria-label", `Turn ${index + 1}`);
     turn.dataset.runId = run.id;
     turn.dataset.revision = String(run.revision);
+    turn.dataset.reviewable = String(reviewable);
     if (run.freebuffContext) turn.append(...freebuffMessages(run.freebuffContext));
     turn.append(feedEntry("You", run.prompt, "user"));
     for (const event of run.events) {
@@ -1015,7 +1088,7 @@ function renderThread(turns: readonly Run[]) {
     if (run.status === "running" && run.copilotHandoff) turn.append(copilotReplyForm(run));
     const tests = runTests(run);
     if (tests) turn.append(tests);
-    const changes = runChanges(run, index === turns.length - 1);
+    const changes = runChanges(run, reviewable);
     if (changes) turn.append(changes);
     turn.append(runActivity(run));
     if (existing) {
@@ -2031,11 +2104,81 @@ function workflowStatusIcon(status: WorkflowRunStatus | WorkflowStepStatus) {
   return icon;
 }
 
+function workflowChatStep(step: WorkflowAgentStep, state: WorkflowRun["steps"][number], run?: Run) {
+  const entry = element("section", "workflow-chat-step");
+  if (state.runId) entry.dataset.workerRunId = state.runId;
+  entry.setAttribute("aria-label", step.title);
+  const status = run && state.status === "running" ? statusLabels[run.status] : workflowStepLabels[state.status];
+  const author = run ? `${run.providerName} · ${run.model || run.modelOverride || step.model || "Connector default"}` : workflowAgentLabel(step);
+  entry.append(element("h2", "", step.title), element("p", "workflow-step-meta", `${author} · ${status}`));
+
+  const active = state.status === "running" && (!run || run.status === "running");
+  let lastUpdate = Date.parse(run?.startedAt ?? state.startedAt ?? "");
+  let lastTool: string | undefined;
+  let lastError: string | undefined;
+  const messages: string[] = [];
+  for (const event of run?.events ?? []) {
+    if (active && event.type !== "started") {
+      const at = Date.parse(event.type === "message" ? event.updatedAt ?? event.at : event.at);
+      if (!Number.isFinite(lastUpdate) || at > lastUpdate) lastUpdate = at;
+    }
+    if (event.type === "message" && event.text.trim()) messages.push(event.text);
+    if (event.type === "tool_call" || event.type === "tool_result") lastTool = event.text;
+    if (event.type === "error") lastError = event.text;
+  }
+  if (active) {
+    if (Number.isFinite(lastUpdate)) {
+      const clock = element("time", "workflow-step-meta");
+      clock.dateTime = new Date(lastUpdate).toISOString();
+      clock.dataset.workflowActivity = "";
+      clock.title = new Date(lastUpdate).toLocaleTimeString();
+      updateWorkflowActivityClock(clock);
+      entry.append(clock);
+    }
+    if (lastTool) entry.append(element("p", "workflow-step-meta", lastTool.split("\n", 1)[0]));
+  }
+
+  if (state.freebuffReply) entry.append(agentReply("Freebuff", state.freebuffReply));
+  if (run) {
+    entry.append(...messages.map((message) => agentReply(run.providerName, message)));
+    const tests = runTests(run);
+    if (tests) entry.append(tests);
+    entry.append(runActivity(run));
+  }
+  const error = state.detail || lastError;
+  if (error) entry.append(element("p", state.status === "failed" || run?.status === "failed" ? "workflow-error" : "workflow-note", error));
+  return entry;
+}
+
+function updateWorkflowActivityClock(clock: HTMLTimeElement) {
+  const seconds = Math.max(0, Math.floor((Date.now() - Date.parse(clock.dateTime)) / 1000));
+  const elapsed = seconds < 60 ? countLabel(seconds, "second") : countLabel(Math.floor(seconds / 60), "minute");
+  const label = seconds < 5 ? "Last update just now" : `Last update ${elapsed} ago`;
+  if (clock.textContent !== label) clock.textContent = label;
+}
+
+function updateWorkflowChatWorker(record: WorkflowRun, run: Run) {
+  const state = record.steps.find((step) => step.runId === run.id);
+  const step = record.definition.steps.find((step) => step.id === state?.stepId);
+  if (!state || step?.kind !== "agent") return;
+  const current = get("chat-workflow-feed").querySelector<HTMLElement>(`[data-worker-run-id="${CSS.escape(run.id)}"]`);
+  if (!current) return;
+  const thread = get("thread");
+  const follow = thread.scrollHeight - thread.scrollTop - thread.clientHeight < 55;
+  const restoreFocus = document.activeElement?.matches("summary") && current.contains(document.activeElement);
+  const entry = workflowChatStep(step, state, run);
+  current.replaceWith(entry);
+  if (restoreFocus) entry.querySelector("summary")?.focus({ preventScroll: true });
+  if (follow) thread.scrollTop = thread.scrollHeight;
+}
+
 function renderChatWorkflow() {
   const record = selectedChatWorkflow();
   const outline = get("chat-workflow-outline");
   const history = get("chat-workflow-history");
   const feed = get("chat-workflow-feed");
+  const thread = get("thread");
+  const follow = feed.dataset.workflowId !== record?.id || thread.scrollHeight - thread.scrollTop - thread.clientHeight < 55;
   const entries = [...workflowRuns.values()].filter((run) => run.goal)
     .sort((a, b) => b.startedAt.localeCompare(a.startedAt));
   history.hidden = !entries.length;
@@ -2059,6 +2202,7 @@ function renderChatWorkflow() {
   get("composer-area").hidden = Boolean(record);
   get("chats").classList.toggle("workflow-chat", Boolean(record));
   if (!record) {
+    delete feed.dataset.workflowId;
     outline.replaceChildren();
     feed.replaceChildren();
     return;
@@ -2089,21 +2233,38 @@ function renderChatWorkflow() {
   const content = element("section", "conversation-turn");
   if (record.goal) content.append(feedEntry("You", record.goal, "user"));
   content.append(...orchestratorNotices(record));
+  const replies = new Set<string>();
+  for (const state of workflowAttempts(record)) {
+    const step = record.definition.steps.find((entry) => entry.id === state.stepId);
+    if (!step) continue;
+    if (step.kind === "gate") {
+      if (state.feedback || state.detail) {
+        const review = element("section", "workflow-chat-step");
+        review.append(element("h2", "", step.title));
+        if (state.detail) review.append(element("p", "workflow-note", state.detail));
+        if (state.feedback) review.append(feedEntry("Review feedback", state.feedback, "user"));
+        content.append(review);
+      }
+      continue;
+    }
+    if (!state.startedAt && !state.runId && !state.freebuffReply && !state.detail) continue;
+    const run = state.runId ? runs.get(state.runId) : undefined;
+    content.append(workflowChatStep(step, state, run));
+    const messages = run?.events.flatMap((event) => event.type === "message" && event.text.trim() ? [event.text] : []) ?? [];
+    if (messages.length) replies.add(messages.join("\n\n").trim());
+    if (state.freebuffReply) replies.add(state.freebuffReply.trim());
+  }
   if (isWorkflowInProgress(record)) content.append(...workflowMessages());
   const current = record.definition.steps[record.currentIndex];
   if (record.smart?.reply && record.status === "completed") {
-    content.append(agentReply(record.smart.replyFrom ? providerNames[record.smart.replyFrom] : "Smart", record.smart.reply));
+    if (!replies.has(record.smart.reply.trim())) {
+      content.append(agentReply(record.smart.replyFrom ? providerNames[record.smart.replyFrom] : "Smart", record.smart.reply));
+    }
   } else if (record.smart && record.status === "waiting") {
     const controls = smartUi.controls(record, renderWorkflowActions, Boolean(activeRun()) || workflowsBusy());
     if (controls) content.append(controls);
   } else if (record.status === "completed") {
-    const judges = new Set(record.definition.steps.flatMap((step) => step.kind === "gate" && step.judgeStepId ? [step.judgeStepId] : []));
-    const lastAgent = [...record.definition.steps].reverse().find((step) => step.kind === "agent" && !judges.has(step.id));
-    const lastStep = record.steps.find((step) => step.stepId === lastAgent?.id);
-    const run = lastStep?.runId ? runs.get(lastStep.runId) : undefined;
-    const reply = lastStep?.freebuffReply || run?.events.flatMap((event) => event.type === "message" && event.text.trim() ? [event.text] : []).at(-1);
-    if (reply) content.append(agentReply(run?.providerName ?? "Freebuff", reply));
-    else content.append(element("p", "workflow-note", "The workflow finished without a final reply."));
+    if (!replies.size) content.append(element("p", "workflow-note", "The workflow finished without a final reply."));
   } else if (record.status === "waiting" && current?.kind === "gate") {
     content.append(gateControls(record, current));
   } else if (current && isWaitingForFreebuff(record)) {
@@ -2116,12 +2277,14 @@ function renderChatWorkflow() {
   }
   if (record.worktree && !isWorkflowInProgress(record)) {
     const run = workflowWorktreeRun(record);
-    const changes = run && runChanges(run, true);
+    const changes = runChanges(run ?? record, true);
     const details = element("details", "tool-activity");
-    details.append(element("summary", "", "Review worktree changes"), changes ?? worktreeFallback(record.worktree));
+    details.append(element("summary", "", "Review worktree changes"), changes!);
     content.append(details);
   }
+  feed.dataset.workflowId = record.id;
   feed.replaceChildren(content);
+  if (follow) thread.scrollTop = thread.scrollHeight;
 }
 
 function openChatWorkflow(runId: string) {
@@ -2920,19 +3083,6 @@ function workflowWorktreeRun(record: WorkflowRun): Pick<Run, "worktree" | "diff"
   return undefined;
 }
 
-function worktreeFallback(worktree: RunWorktree) {
-  const section = element("section", "diff-review");
-  const head = element("div", "diff-head");
-  head.append(element("h3", "", "Changes in worktree"), element("span", "diff-state", worktreeLabels[worktree.state]));
-  section.append(
-    head,
-    element("p", "diff-meta", `${worktree.branch} · from ${commitLabel(worktree.baseCommit)}`),
-    element("p", "diff-path", worktree.path),
-    element("p", "diff-empty", "The diff appears after the next editing step finishes."),
-  );
-  return section;
-}
-
 function gateControls(record: WorkflowRun, gate: WorkflowGateStep) {
   const key = `${record.id}:${gate.id}`;
   const section = element("div", "gate-controls");
@@ -3032,10 +3182,12 @@ function workflowRunView(record: WorkflowRun) {
   }
 
   const timeline = element("ol", "workflow-timeline");
-  for (const [index, step] of record.definition.steps.entries()) {
-    const stepRun = record.steps.find((entry) => entry.stepId === step.id);
+  for (const stepRun of workflowAttempts(record)) {
+    const index = record.definition.steps.findIndex((step) => step.id === stepRun.stepId);
+    const step = record.definition.steps[index];
+    if (!step) continue;
     const item = element("li", "workflow-timeline-step");
-    if (record.status !== "completed" && index === record.currentIndex) item.dataset.current = "true";
+    if (record.status !== "completed" && stepRun === record.steps[record.currentIndex]) item.dataset.current = "true";
     const head = element("div", "workflow-timeline-head");
     head.append(
       workflowBadge(stepRun?.status ?? "pending", stepRun?.status === "waiting" && isWaitingForFreebuff(record)
@@ -3051,12 +3203,13 @@ function workflowRunView(record: WorkflowRun) {
     item.append(element("p", "workflow-step-meta", meta));
     const reason = record.smart?.selection[step.id]?.reason;
     if (reason) item.append(element("p", "workflow-note", reason));
-    const stepUsage = usageRows(stepRun?.usage);
+    const run = stepRun.runId ? runs.get(stepRun.runId) : undefined;
+    const stepUsage = usageRows(run?.usage ?? stepRun.usage);
     if (stepUsage.length) item.append(facts(stepUsage));
     if (stepRun?.detail) item.append(element("p", "workflow-note", stepRun.detail));
+    if (stepRun.feedback) item.append(feedEntry("Review feedback", stepRun.feedback, "user"));
     if (stepRun?.freebuffReply) item.append(agentReply("Freebuff", stepRun.freebuffReply));
 
-    const run = stepRun?.runId ? runs.get(stepRun.runId) : undefined;
     if (run) {
       const last = run.events.map((event) => (event.type === "message" ? event.text : "")).filter(Boolean).at(-1);
       if (last) item.append(agentReply(run.providerName, last));
@@ -3072,8 +3225,7 @@ function workflowRunView(record: WorkflowRun) {
   }
 
   const diffRun = workflowWorktreeRun(record);
-  const changes = diffRun ? runChanges(diffRun, true) : undefined;
-  const worktree = changes ?? (record.worktree ? worktreeFallback(record.worktree) : undefined);
+  const worktree = runChanges(diffRun ?? record, !inProgress);
   const smartControls = smartUi.controls(record, renderWorkflowActions, Boolean(activeRun()) || workflowsBusy());
 
   return [
@@ -3235,6 +3387,12 @@ function handleWorkflowPanelClick(event: MouseEvent) {
 }
 get("workflow-panel").addEventListener("click", handleWorkflowPanelClick);
 get("chat-workflow-feed").addEventListener("click", handleWorkflowPanelClick);
+window.setInterval(() => {
+  if (get("chats").hidden) return;
+  for (const clock of get("chat-workflow-feed").querySelectorAll<HTMLTimeElement>("[data-workflow-activity]")) {
+    updateWorkflowActivityClock(clock);
+  }
+}, 1000);
 get("workflow-panel").addEventListener("input", onWorkflowInput);
 get("workflow-panel").addEventListener("change", onWorkflowInput);
 api.onWorkflowChanged((change) => {
@@ -3521,7 +3679,10 @@ api.onRunChanged((run) => {
   scheduleWorkflowRunRender(run);
   if (run.workflowRunId) {
     const workflow = selectedChatWorkflow();
-    if (workflow?.id === run.workflowRunId && workflow.status === "completed") renderChatWorkflow();
+    if (workflow?.id === run.workflowRunId) {
+      if (workflow.status === "completed") renderChatWorkflow();
+      else updateWorkflowChatWorker(workflow, run);
+    }
     if (previous?.status !== run.status) {
       renderControls();
       if (workflow?.smart && workflow.status === "waiting" && !workflow.smart.pending) renderChatWorkflow();

@@ -107,7 +107,7 @@ export function createRunService(
       delete env.OPENAI_API_KEY;
     }
     let providerNotice: string | undefined;
-    const replies = new Map<string, Extract<Run["events"][number], { text: string }>>();
+    const replies = new Map<string, Extract<Run["events"][number], { type: "message" }>>();
     let pendingUpdate: ReturnType<typeof setTimeout> | undefined;
     let isolatedDirectory: string | undefined;
 
@@ -174,9 +174,10 @@ export function createRunService(
           if (existing) {
             if (existing.text === value) return;
             existing.text = value;
+            existing.updatedAt = new Date().toISOString();
             run.revision++;
           } else {
-            const message = {
+            const message: Extract<Run["events"][number], { type: "message" }> = {
               type: "message" as const, text: value, runId: run.id, sequence: ++run.revision, at: new Date().toISOString(),
             };
             replies.set(event.id, message);
@@ -366,11 +367,12 @@ export function createRunService(
       if (sharedWorktreeId !== undefined) {
         if (mode !== "code") throw new Error("Switch to Code to work in a Git worktree.");
         const record = worktrees?.find(sharedWorktreeId);
-        if (!record || record.state === "discarded") throw new Error("The workflow worktree is no longer available.");
+        if (!record || record.state === "discarded" || record.state === "applied") throw new Error("The workflow worktree is no longer available.");
         worktree = { id: record.id, branch: record.branch, path: record.path, baseCommit: record.baseCommit, state: record.state };
       } else if (edit) {
-        worktree = turns.find((turn) => turn.worktree && turn.worktree.state !== "discarded")?.worktree;
+        worktree = turns.find((turn) => turn.worktree && (turn.worktree.state === "active" || turn.worktree.state === "kept"))?.worktree;
       }
+      if (worktree && worktrees?.isChanging(worktree.id)) throw new Error("Wait for the worktree action to finish.");
       const run: Run = {
         id: randomUUID(),
         ...(thread === undefined ? {} : { conversationId: thread, turnIndex: turns.length, context: context?.summary }),

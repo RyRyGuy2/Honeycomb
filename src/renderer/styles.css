@@ -589,6 +589,10 @@ main { grid-column: 3; }
 .markdown hr { border: 0; border-top: 1px solid var(--border); }
 .conversation-turn { display: grid; gap: 12px; min-width: 0; }
 .conversation-turn + .conversation-turn { padding-top: 8px; }
+.workflow-chat-step { display: grid; gap: 4px; min-width: 0; padding: 10px 2px; border-top: 1px solid var(--border); }
+.workflow-chat-step h2 { font-size: 14px; font-weight: 680; }
+.workflow-chat-step .workflow-step-meta { overflow-wrap: anywhere; }
+.workflow-chat-step .workflow-error { white-space: pre-wrap; overflow-wrap: anywhere; }
 .tool-activity { min-width: 0; color: var(--muted); font-size: 12px; }
 .tool-activity summary { width: fit-content; cursor: pointer; padding: 5px 2px; }
 .tool-activity summary:hover { color: var(--text); }
@@ -1029,6 +1033,19 @@ textarea.workflow-input { resize: vertical; line-height: 1.5; }
   margin-bottom: .2rem;
 }
 
+.apply-dialog {
+  width: min(850px, 90vw);
+  max-height: 90vh;
+  padding: 20px;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  background: var(--surface);
+  color: var(--text);
+}
+.apply-dialog[open] { display: grid; gap: 12px; }
+.apply-dialog::backdrop { background: rgb(0 0 0 / 55%); }
+.apply-dialog .diff-patch { max-height: 55vh; overflow: auto; }
+.apply-dialog [role="status"] { white-space: pre-wrap; }
 .freebuff-terminal-dialog {
   background: var(--surface, #242424);
   color: inherit;

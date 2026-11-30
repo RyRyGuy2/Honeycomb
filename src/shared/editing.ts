@@ -11,3 +11,5 @@ export function supportsWorktreeEditing(provider: unknown): provider is "codex" 
 
 /** Only branches with this prefix were created by Honeycomb, and only they may be deleted. */
 export const WORKTREE_BRANCH_PREFIX = "honeycomb/edit-";
+
+export const FREEBUFF_EXPORT_PATTERN = /^freebuff-result(?:-\d{13})?\.md$/;

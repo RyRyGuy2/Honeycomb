@@ -35,6 +35,7 @@ async function repositoryWithCommit(t) {
   const repository = join(root, "project");
   await mkdir(repository, { recursive: true });
   git(repository, "init", "-q", "-b", "main");
+  git(repository, "config", "core.autocrlf", "false");
   await writeFile(join(repository, "app.txt"), "hello\n");
   git(repository, "add", "-A");
   git(repository, "commit", "-q", "-m", "Initial commit");
@@ -204,6 +205,143 @@ test("keeping a worktree records it for later review", async (t) => {
   assert.equal(manager.find(record.id).state, "kept");
   assert.ok(await exists(record.path));
   assert.equal(manager.records().length, 1);
+});
+
+test("applying commits exactly the reviewed contents and keeps the worktree and its index", async (t) => {
+  const { root, repository } = await repositoryWithCommit(t);
+  const manager = createWorktreeManager(() => join(root, "worktrees"));
+  const record = await manager.create(repository, repository);
+  manager.keep(record.id);
+  await writeFile(join(record.path, "app.txt"), "agent commit\n");
+  git(record.path, "commit", "-qam", "Agent edit");
+  await writeFile(join(record.path, "résumé.txt"), "staged\n");
+  git(record.path, "add", "résumé.txt");
+  await writeFile(join(record.path, "résumé.txt"), "final\n");
+  const binary = Buffer.from([0, 129, 254, 18]);
+  await writeFile(join(record.path, "image.bin"), binary);
+  await writeFile(join(record.path, "freebuff-result.md"), "private transcript");
+  const before = git(record.path, "status", "--porcelain");
+  const review = await manager.reviewApply(record.id);
+  assert.equal(review.branch, "main");
+  assert.equal(review.targetCommit, record.baseCommit);
+  assert.match(review.patch, /agent commit/);
+  assert.match(review.patch, /\+final/);
+  assert.match(review.patch, /Binary files/);
+  assert.doesNotMatch(review.patch, /freebuff-result/);
+  assert.equal(git(repository, "rev-parse", "HEAD").trim(), record.baseCommit);
+  const applying = manager.apply(record.id, review.token);
+  await assert.rejects(manager.apply(record.id, review.token), /already in progress/);
+  await assert.rejects(manager.discard(record.id), /already in progress/);
+  const result = await applying;
+  assert.equal(result.status, "applied");
+  assert.equal(git(repository, "rev-parse", "HEAD").trim(), result.commit);
+  assert.equal(git(repository, "rev-parse", "HEAD^").trim(), record.baseCommit);
+  assert.equal(git(repository, "show", "HEAD:résumé.txt"), "final\n");
+  assert.deepEqual(await readFile(join(repository, "image.bin")), binary);
+  assert.equal(await exists(join(repository, "freebuff-result.md")), false);
+  assert.equal(git(repository, "status", "--porcelain"), "");
+  assert.equal(git(record.path, "status", "--porcelain"), before);
+  assert.equal(manager.find(record.id).state, "applied");
+  await assert.rejects(manager.apply(record.id, review.token), /no longer available/);
+});
+
+test("changing the source, target commit or target branch requires a refreshed approval", async (t) => {
+  const { root, repository } = await repositoryWithCommit(t);
+  const manager = createWorktreeManager(() => join(root, "worktrees"));
+  const record = await manager.create(repository);
+  await writeFile(join(record.path, "app.txt"), "first\n");
+  const first = await manager.reviewApply(record.id);
+  await writeFile(join(record.path, "app.txt"), "revision\n");
+  const amended = await manager.apply(record.id, first.token);
+  assert.equal(amended.status, "stale");
+  assert.match(amended.review.patch, /\+revision/);
+  git(repository, "switch", "-qc", "release");
+  const switched = await manager.apply(record.id, amended.review.token);
+  assert.equal(switched.status, "stale");
+  assert.equal(switched.review.branch, "release");
+  await writeFile(join(repository, "other.txt"), "project change\n");
+  git(repository, "add", "other.txt");
+  git(repository, "commit", "-qm", "Advance project");
+  const moved = await manager.apply(record.id, switched.review.token);
+  assert.equal(moved.status, "stale");
+  assert.equal(moved.review.targetCommit, git(repository, "rev-parse", "HEAD").trim());
+  assert.doesNotMatch(moved.review.patch, /other\.txt/);
+  assert.equal(git(repository, "show", "HEAD:app.txt"), "hello\n");
+  const result = await manager.apply(record.id, moved.review.token);
+  assert.equal(result.status, "applied");
+  assert.equal(git(repository, "show", "HEAD:other.txt"), "project change\n");
+  assert.equal(git(repository, "show", "HEAD:app.txt"), "revision\n");
+  assert.equal(git(repository, "rev-parse", "main").trim(), record.baseCommit);
+});
+
+test("a conflicting project edit survives apply and conflicting commits leave both branches intact", async (t) => {
+  const { root, repository } = await repositoryWithCommit(t);
+  const manager = createWorktreeManager(() => join(root, "worktrees"));
+  const record = await manager.create(repository);
+  await writeFile(join(record.path, "app.txt"), "worker\n");
+  const review = await manager.reviewApply(record.id);
+  await writeFile(join(repository, "app.txt"), "local\n");
+  await assert.rejects(manager.apply(record.id, review.token), /local changes/);
+  assert.equal(await readFile(join(repository, "app.txt"), "utf8"), "local\n");
+  assert.equal(git(repository, "rev-parse", "HEAD").trim(), record.baseCommit);
+  git(repository, "commit", "-qam", "Local edit");
+  const target = git(repository, "rev-parse", "HEAD");
+  await assert.rejects(manager.apply(record.id, review.token), /conflicts/);
+  assert.equal(git(repository, "rev-parse", "HEAD"), target);
+  assert.equal(await readFile(join(record.path, "app.txt"), "utf8"), "worker\n");
+  assert.equal(manager.find(record.id).state, "active");
+  git(record.path, "restore", "app.txt");
+  git(record.path, "merge", "--ff-only", "main");
+  await writeFile(join(record.path, "app.txt"), "integrated edit\n");
+  const resolved = await manager.apply(record.id, review.token);
+  assert.equal(resolved.status, "stale");
+  assert.match(resolved.review.patch, /-local\n\+integrated edit/);
+});
+
+test("an untracked or ignored file in the checkout survives a colliding reviewed addition", async (t) => {
+  const { root, repository } = await repositoryWithCommit(t);
+  const manager = createWorktreeManager(() => join(root, "worktrees"));
+  const record = await manager.create(repository);
+  await writeFile(join(record.path, "notes.txt"), "agent notes\n");
+  git(record.path, "add", "notes.txt");
+  await writeFile(join(repository, "notes.txt"), "local notes\n");
+  const review = await manager.reviewApply(record.id);
+  for (const ignored of [false, true]) {
+    if (ignored) await writeFile(join(repository, ".git", "info", "exclude"), "/notes.txt\n");
+    await assert.rejects(manager.apply(record.id, review.token), /local changes/);
+    assert.equal(await readFile(join(repository, "notes.txt"), "utf8"), "local notes\n");
+    assert.equal(git(repository, "rev-parse", "HEAD").trim(), record.baseCommit);
+  }
+});
+
+test("reviewing against an older project branch applies only the worker's changes since its base", async (t) => {
+  const { root, repository } = await repositoryWithCommit(t);
+  git(repository, "branch", "older");
+  await writeFile(join(repository, "main-only.txt"), "already in the base\n");
+  git(repository, "add", "main-only.txt");
+  git(repository, "commit", "-qm", "Change on main");
+  const manager = createWorktreeManager(() => join(root, "worktrees"));
+  const record = await manager.create(repository);
+  await writeFile(join(record.path, "app.txt"), "worker edit\n");
+  git(repository, "switch", "-q", "older");
+  const review = await manager.reviewApply(record.id);
+  assert.match(review.patch, /\+worker edit/);
+  assert.doesNotMatch(review.patch, /main-only/);
+});
+
+test("apply preserves a pending merge even when its index matches HEAD", async (t) => {
+  const { root, repository } = await repositoryWithCommit(t);
+  const manager = createWorktreeManager(() => join(root, "worktrees"));
+  const record = await manager.create(repository);
+  await writeFile(join(record.path, "app.txt"), "worker edit\n");
+  const review = await manager.reviewApply(record.id);
+  git(repository, "switch", "-qc", "topic");
+  git(repository, "commit", "--allow-empty", "-qm", "Topic");
+  git(repository, "switch", "-q", "main");
+  git(repository, "merge", "--no-ff", "--no-commit", "topic");
+  await assert.rejects(manager.apply(record.id, review.token), /Finish the Git operation/);
+  assert.equal(git(repository, "rev-parse", "HEAD").trim(), record.baseCommit);
+  assert.equal(git(repository, "rev-parse", "MERGE_HEAD"), git(repository, "rev-parse", "topic"));
 });
 
 test("a project without Git is reported before a worktree is created", async (t) => {

@@ -192,6 +192,21 @@ test("switches both orchestrator and worker away from a connector that reports a
   assert.deepEqual(switches.map(({ from, to }) => [from.connector, to.connector]), [["opencode", "codex"]]);
 });
 
+test("a model-specific free usage limit falls back to another model on the same connector", async () => {
+  const onlyOpenCode = [connector("opencode", "opencode/flint-40b-free", "opencode/big-pickle")];
+  const { smart, requests } = service([
+    { run: { status: "failed", events: [{ type: "error", text: "Free usage limit reached. Switch models or subscribe." }] } },
+    task(), "The repository uses a main process, renderer and services.", { action: "finish", reply: "Explained." },
+  ], onlyOpenCode);
+  const id = smart.start({ ...request, goal: "Use flint 40b free to explain the repo",
+    orchestrator: { connector: "opencode", model: "opencode/flint-40b-free", effort: "" } },
+  undefined, "[]", parseSmartSettings(undefined));
+  await waitFor(() => smart.find(id)?.status === "completed");
+  assert.equal(requests[0].modelOverride, "opencode/flint-40b-free");
+  assert.equal(requests[1].modelOverride, "opencode/big-pickle");
+  assert.equal(smart.find(id).smart.reply, "Explained.");
+});
+
 test("orchestrator failover carries forward completed results and skips known exhausted quota", async () => {
   const { smart, requests, switches } = service([
     task(), "The composer is shared across two screens.",

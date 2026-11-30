@@ -244,6 +244,23 @@ function workflowIsBusy() {
   return workflowRuns.hasActiveRun() || smartWorkflows.busy();
 }
 
+function requireIdleWorktree(id: unknown): asserts id is string {
+  if (typeof id !== "string" || !worktrees.find(id)) throw new Error("This worktree is no longer recorded.");
+  if (runs.history().some((run) => run.worktree?.id === id && (run.status === "running" || run.status === "stopping")) ||
+      [...workflowRuns.history(), ...smartWorkflows.history()].some((run) => run.worktree?.id === id &&
+        (run.status === "running" || run.status === "waiting" || run.status === "stopping"))) {
+    throw new Error("Finish or stop the run before changing its worktree.");
+  }
+}
+
+async function publishWorktreeState(id: string) {
+  const state = worktrees.find(id)!.state;
+  runs.setWorktreeState(id, state);
+  workflowRuns.setWorktreeState(id, state);
+  smartWorkflows.setWorktreeState(id, state);
+  await workspace.save(workspaceState());
+}
+
 let catalogCache: { at: number; entries: Omit<SmartCatalogEntry, "quota">[] } | undefined;
 const smartEffortCache = new Map<string, { expires: number; efforts: string[] }>();
 async function smartOpenCodeEfforts(model: string) {
@@ -506,9 +523,10 @@ function registerHandlers() {
       const target = await findFreebuffTerminal();
       if (mode !== "code" || folder?.path !== project.path) throw new Error("The selected project changed. Try again.");
       let record = typeof id === "string" ? worktrees.find(id) : undefined;
-      if (id && (!record || record.freebuffProject !== project.path || record.state === "discarded")) {
+      if (id && (!record || record.freebuffProject !== project.path || record.state === "discarded" || record.state === "applied")) {
         throw new Error("This Freebuff worktree is no longer available.");
       }
+      if (record && worktrees.isChanging(record.id)) throw new Error("Wait for the worktree action to finish.");
       if (record && !(await worktrees.exists(record))) {
         if (replace !== true) throw new Error("This Freebuff folder is no longer a Git worktree. Create a replacement from its card.");
         record = undefined;
@@ -661,23 +679,26 @@ function registerHandlers() {
   handle("keep-worktree", async (worktreeId) => {
     if (typeof worktreeId !== "string") throw new Error("Invalid worktree.");
     if (!worktrees.keep(worktreeId)) return false;
-    runs.setWorktreeState(worktreeId, "kept");
-    smartWorkflows.setWorktreeState(worktreeId, "kept");
-    await workspace.save(workspaceState());
+    await publishWorktreeState(worktreeId);
     return true;
+  });
+  handle("review-worktree-apply", (id) => {
+    requireIdleWorktree(id);
+    return worktrees.reviewApply(id);
+  });
+  handle("apply-worktree", async (value) => {
+    const { id, token } = asRecord(value) ?? {};
+    requireIdleWorktree(id);
+    if (typeof token !== "string" || !/^[0-9a-f]{64}$/.test(token)) throw new Error("Review the changes before applying.");
+    const result = await worktrees.apply(id, token);
+    if (result.status === "applied") await publishWorktreeState(id);
+    return result;
   });
   handle("discard-worktree", async (worktreeId, window) => {
     if (typeof worktreeId !== "string") throw new Error("Invalid worktree.");
     const record = worktrees.find(worktreeId);
     if (!record) throw new Error("This worktree is no longer recorded.");
-    if (runs.history().some((run) => run.worktree?.id === worktreeId &&
-        (run.status === "running" || run.status === "stopping"))) {
-      throw new Error("Stop the run before discarding its worktree.");
-    }
-    if ([...workflowRuns.history(), ...smartWorkflows.history()].some((run) => run.worktree?.id === worktreeId &&
-        (run.status === "running" || run.status === "waiting" || run.status === "stopping"))) {
-      throw new Error("Finish or stop the workflow before discarding its worktree.");
-    }
+    requireIdleWorktree(worktreeId);
     const { response } = await dialog.showMessageBox(window, {
       type: "warning",
       title: "Discard worktree",
@@ -688,10 +709,9 @@ function registerHandlers() {
       cancelId: 0,
     });
     if (response !== 1 || window.isDestroyed()) return false;
+    requireIdleWorktree(worktreeId);
     await worktrees.discard(worktreeId);
-    runs.setWorktreeState(worktreeId, "discarded");
-    smartWorkflows.setWorktreeState(worktreeId, "discarded");
-    await workspace.save(workspaceState());
+    await publishWorktreeState(worktreeId);
     return true;
   });
   handle("list-workflows", () => workflowStore.list());
@@ -965,16 +985,21 @@ app.whenReady().then(async () => {
     folder = projects.find((project) => project.path === saved.folder?.path);
     worktrees.restore(saved.worktrees ?? []);
     runs.restore(saved.runs);
-    void workspace.save(workspaceState());
     for (const run of runs.history()) {
       const worktree = run.worktree;
       const record = worktree && worktrees.find(worktree.id);
       if (worktree && record) run.worktree = { ...worktree, state: record.state };
     }
     if (saved.mode === "chat") mode = "chat";
+    void workspace.save(workspaceState());
   }
-  workflowRuns.restore(await workflowRunStore.load());
-  smartWorkflows.restore(await smartRunStore.load());
+  const [savedWorkflows, savedSmart] = await Promise.all([workflowRunStore.load(), smartRunStore.load()]);
+  for (const run of [...savedWorkflows, ...savedSmart]) {
+    const record = run.worktree && worktrees.find(run.worktree.id);
+    if (record && run.worktree) run.worktree.state = record.state;
+  }
+  workflowRuns.restore(savedWorkflows);
+  smartWorkflows.restore(savedSmart);
   void smartRunStore.save(smartWorkflows.history());
   try {
     smartSettings = parseSmartSettings(JSON.parse(await readFile(smartSettingsPath(), "utf8")));

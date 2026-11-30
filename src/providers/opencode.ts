@@ -66,7 +66,10 @@ export const opencode: ProviderAdapter = {
     ["opencode-ai", "bin", "opencode"],
   ],
   override: "HONEYCOMB_OPENCODE_PATH",
-  authEnvironment: [],
+  // OpenCode Go keys are read from these variables for quota checks; pass the same credentials
+  // to launched CLI runs so they are not forced onto the anonymous free-model allowance.
+  authEnvironment: ["OPENCODE_API_KEY", "OPENCODE_GO_API_KEY"],
+  secretEnvironment: ["OPENCODE_API_KEY", "OPENCODE_GO_API_KEY"],
   probeEnvironment: { OPENCODE_DISABLE_AUTOUPDATE: "true" },
   parseVersion(output) {
     return output.match(/^\s*(?:opencode\s+)?v?(\d+\.\d+\.\d+[^\s]*)\s*$/im)?.[1];

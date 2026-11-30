@@ -1,16 +1,17 @@
-import { randomUUID } from "node:crypto";
-import { mkdir, realpath, rm, rmdir, stat } from "node:fs/promises";
+import { createHash, randomUUID } from "node:crypto";
+import { copyFile, mkdir, mkdtemp, readdir, readFile, realpath, rm, rmdir, stat } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { basename, join, resolve, sep } from "node:path";
 import { providerEnvironment } from "../providers/index.js";
-import { WORKTREE_BRANCH_PREFIX } from "../shared/editing.js";
-import type { DiffFile, DiffStatus, RunDiff, RunWorktree, WorktreeRecord } from "../shared/contracts.js";
+import { FREEBUFF_EXPORT_PATTERN, WORKTREE_BRANCH_PREFIX } from "../shared/editing.js";
+import type { DiffFile, DiffStatus, RunDiff, RunWorktree, WorktreeApplyResult, WorktreeApplyReview, WorktreeRecord } from "../shared/contracts.js";
 import { runProcess } from "./process.js";
 
 const GIT_TIMEOUT_MS = 30_000;
 const GIT_OUTPUT_LIMIT = 512 * 1024;
 const MAX_FILE_PATCH = 60_000;
 const MAX_DIFF_PATCH = 200_000;
-const WORKTREE_STATES = ["active", "kept", "discarded"] as const;
+const WORKTREE_STATES = ["active", "kept", "applied", "discarded"] as const;
 
 interface GitResult {
   code: number | null;
@@ -27,12 +28,15 @@ export interface RepositoryState {
 export interface WorktreeManager {
   records(): WorktreeRecord[];
   find(id: string): WorktreeRecord | undefined;
+  isChanging(id: string): boolean;
   restore(saved: readonly WorktreeRecord[]): void;
   inspect(repository: string): Promise<RepositoryState>;
   create(repository: string, freebuffProject?: string): Promise<WorktreeRecord>;
   exists(worktree: RunWorktree): Promise<boolean>;
   diff(worktree: RunWorktree, include?: (path: string, status: DiffStatus) => boolean): Promise<RunDiff>;
   keep(id: string): boolean;
+  reviewApply(id: string): Promise<WorktreeApplyReview>;
+  apply(id: string, token: string): Promise<WorktreeApplyResult>;
   discard(id: string): Promise<boolean>;
 }
 
@@ -40,12 +44,12 @@ function gitEnvironment(): NodeJS.ProcessEnv {
   return { ...providerEnvironment(), GIT_TERMINAL_PROMPT: "0" };
 }
 
-async function git(cwd: string, args: readonly string[], outputLimit = 64 * 1024): Promise<GitResult> {
+async function git(cwd: string, args: readonly string[], outputLimit = 64 * 1024, env = gitEnvironment()): Promise<GitResult> {
   const result = await runProcess({
     file: "git",
     args: ["-c", "core.quotepath=false", ...args],
     cwd,
-    env: gitEnvironment(),
+    env,
     timeoutMs: GIT_TIMEOUT_MS,
     outputLimit,
   });
@@ -61,6 +65,56 @@ function detail(result: GitResult) {
 function gitFailure(prefix: string, result: GitResult) {
   const message = detail(result);
   return new Error(message ? `${prefix} ${message}` : prefix);
+}
+
+async function checkedGit(cwd: string, args: string[], env?: NodeJS.ProcessEnv) {
+  const result = await git(cwd, args, GIT_OUTPUT_LIMIT, env);
+  if (result.code !== 0) throw gitFailure(`Git ${args[0]} failed.`, result);
+  return result.output.trimEnd();
+}
+
+function snapshotCommit(cwd: string, tree: string, parent: string, message: string) {
+  return checkedGit(cwd, ["-c", "user.name=Honeycomb", "-c", "user.email=honeycomb@localhost",
+    "commit-tree", tree, "-p", parent, "-m", message]);
+}
+
+function pathPrefixes(path: string) {
+  const parts = path.split("/");
+  return parts.map((_, index) => parts.slice(0, index + 1).join("/"));
+}
+
+async function checkProjectCheckout(repository: string, target: string, tree: string) {
+  const gitDir = await checkedGit(repository, ["rev-parse", "--absolute-git-dir"]);
+  const entries = await readdir(gitDir);
+  if (["MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "rebase-merge", "rebase-apply", "sequencer"].some((name) => entries.includes(name))) {
+    throw new Error("Finish the Git operation in the project checkout before applying.");
+  }
+  if (await checkedGit(repository, ["status", "--porcelain", "--untracked-files=no"])) {
+    throw new Error("Commit or stash local changes in the project checkout before applying.");
+  }
+  // Git can overwrite ignored files when updating a checked-out branch. Check file/directory collisions as well.
+  const additions = await git(repository, ["diff", "--no-renames", "--diff-filter=AT", "--name-only", "-z", target, tree, "--"], Infinity);
+  if (additions.code !== 0) throw gitFailure("Could not check the changed paths.", additions);
+  if (!additions.output) return;
+  const paths = additions.output.split("\0").filter(Boolean);
+  const roots = [...new Set(paths.map((path) => path.split("/", 1)[0]!))];
+  const ignoreCase = (await git(repository, ["config", "--bool", "--get", "core.ignoreCase"])).output.trim() === "true";
+  const canonical = (path: string) => {
+    const name = process.platform === "darwin" ? path.normalize("NFC") : path;
+    return ignoreCase ? name.toLowerCase() : name;
+  };
+  const affected = new Set(paths.map(canonical));
+  const affectedPrefixes = new Set([...affected].flatMap(pathPrefixes));
+  const pathspecs = roots.map((root) => `:(top,literal${ignoreCase ? ",icase" : ""})${root}`);
+  const untracked = await git(repository, ["ls-files", "--others", "-z", "--",
+    ...(pathspecs.join(" ").length < 12000 ? pathspecs : [])], Infinity);
+  if (untracked.code !== 0) throw gitFailure("Could not check local files.", untracked);
+  for (const path of untracked.output.split("\0").filter(Boolean)) {
+    const name = canonical(path);
+    if (affectedPrefixes.has(name) || pathPrefixes(name).some((prefix) => affected.has(prefix))) {
+      throw new Error(`Move the local changes at ${path} out of the way before applying.`);
+    }
+  }
 }
 
 async function pathExists(path: string) {
@@ -91,9 +145,27 @@ function diffStatus(code: string): DiffStatus {
 
 export function createWorktreeManager(directory: () => string, onChanged: () => void = () => {}): WorktreeManager {
   const list: WorktreeRecord[] = [];
+  const changing = new Set<string>();
 
   function find(id: string) {
     return list.find((record) => record.id === id);
+  }
+
+  function repositoryKey(id: string) {
+    const record = find(id);
+    if (!record) throw new Error("This worktree is no longer recorded.");
+    return normalizePath(record.repository);
+  }
+
+  async function change<T>(id: string, operation: () => Promise<T>) {
+    const key = repositoryKey(id);
+    if (changing.has(key)) throw new Error("A worktree action is already in progress.");
+    changing.add(key);
+    try {
+      return await operation();
+    } finally {
+      changing.delete(key);
+    }
   }
 
   async function exists(worktree: RunWorktree) {
@@ -129,11 +201,75 @@ export function createWorktreeManager(directory: () => string, onChanged: () => 
     return { root, baseCommit: head.output.trim() };
   }
 
+  async function prepareApply(id: string) {
+    const record = find(id);
+    if (!record || record.state === "applied" || !await exists(record)) throw new Error("This worktree is no longer available to apply.");
+    const { repository, path, baseCommit } = record;
+    const [sourceRef, sourceHead, sourceGit, targetGit, targetRef, targetCommit] = await Promise.all([
+      checkedGit(path, ["symbolic-ref", "HEAD"]), checkedGit(path, ["rev-parse", "HEAD"]),
+      checkedGit(path, ["rev-parse", "--path-format=absolute", "--git-common-dir"]),
+      checkedGit(repository, ["rev-parse", "--path-format=absolute", "--git-common-dir"]),
+      checkedGit(repository, ["symbolic-ref", "-q", "HEAD"]).catch(() => { throw new Error("Check out a project branch before applying changes."); }),
+      checkedGit(repository, ["rev-parse", "HEAD"]),
+    ]);
+    if (sourceRef !== `refs/heads/${record.branch}` || !record.branch.startsWith(WORKTREE_BRANCH_PREFIX) ||
+        normalizePath(await realpath(sourceGit)) !== normalizePath(await realpath(targetGit)) ||
+        !targetRef.startsWith("refs/heads/") || targetRef === sourceRef) {
+      throw new Error("The original editing worktree and its project branch could not be verified.");
+    }
+
+    const temp = await mkdtemp(join(tmpdir(), "honeycomb-apply-"));
+    try {
+      // Snapshot the working files with Git's filters and modes without staging the agent's changes.
+      const env = { ...gitEnvironment(), GIT_INDEX_FILE: join(temp, "index") };
+      const index = await checkedGit(path, ["rev-parse", "--path-format=absolute", "--git-path", "index"]);
+      await copyFile(index, env.GIT_INDEX_FILE);
+      if (await checkedGit(path, ["ls-files", "--unmerged"], env)) throw new Error("Resolve the worktree conflicts before applying.");
+      await checkedGit(path, ["add", "-A", "--", "."], env);
+      if (record.freebuffProject) {
+        const added = await git(path, ["diff", "--cached", "--name-only", "--no-renames", "--diff-filter=A", "-z",
+          baseCommit, "--", ":(top,glob)freebuff-result*.md"], Infinity, env);
+        if (added.code !== 0) throw gitFailure("Could not identify Freebuff exports.", added);
+        const exports = added.output.split("\0").filter((name) => FREEBUFF_EXPORT_PATTERN.test(name));
+        for (let index = 0; index < exports.length; index += 200) {
+          await checkedGit(path, ["update-index", "--force-remove", "--", ...exports.slice(index, index + 200)], env);
+        }
+      }
+      const tree = await checkedGit(path, ["write-tree"], env);
+      // A worker may have already integrated newer project commits while resolving a conflict.
+      let base = baseCommit;
+      if (sourceHead !== baseCommit && targetCommit !== baseCommit) {
+        const common = await git(path, ["merge-base", sourceHead, targetCommit]);
+        if (common.code === 0 && (await git(path, ["merge-base", "--is-ancestor", baseCommit, common.output.trim()])).code === 0) {
+          base = common.output.trim();
+        }
+      }
+      let mergedTree = tree;
+      if (targetCommit !== base) {
+        const snapshot = await snapshotCommit(path, tree, base, "Worktree review");
+        const merge = await git(repository, ["merge-tree", "--write-tree", `--merge-base=${base}`, targetCommit, snapshot]);
+        if (merge.code === 1) throw new Error(`The worktree conflicts with the project branch. Integrate the target branch into the worktree, resolve the conflicts there, and refresh the review.\n${merge.output.split("\n").filter((line) => line.startsWith("CONFLICT")).join("\n")}`);
+        if (merge.code !== 0) throw gitFailure("Git could not preview the merge.", merge);
+        mergedTree = merge.output.split("\n", 1)[0]!.trim();
+      }
+      const patchPath = join(temp, "review.patch");
+      await checkedGit(repository, ["diff", "--no-ext-diff", "--no-textconv", "--no-color", "--full-index",
+        "--submodule=short", "--ignore-submodules=none", `--output=${patchPath}`, targetCommit, mergedTree, "--"]);
+      const patch = await readFile(patchPath, "utf8");
+      const token = createHash("sha256").update(JSON.stringify([id, baseCommit, sourceHead, tree, targetRef, targetCommit, mergedTree])).digest("hex");
+      const review: WorktreeApplyReview = { token, repository, branch: targetRef.slice("refs/heads/".length), targetCommit, patch };
+      return { record, targetRef, mergedTree, review };
+    } finally {
+      await rm(temp, { recursive: true, force: true });
+    }
+  }
+
   return {
     records() {
       return list.map((record) => ({ ...record }));
     },
     find,
+    isChanging: (id) => changing.has(repositoryKey(id)),
     restore(saved) {
       list.length = 0;
       for (const record of saved) {
@@ -172,6 +308,29 @@ export function createWorktreeManager(directory: () => string, onChanged: () => 
       return { ...record };
     },
     exists,
+    async reviewApply(id) {
+      return (await prepareApply(id)).review;
+    },
+    apply(id, token) {
+      return change<WorktreeApplyResult>(id, async () => {
+        const { record, targetRef, mergedTree, review } = await prepareApply(id);
+        if (review.token !== token) return { status: "stale", review };
+        if (!review.patch) throw new Error("The project branch already contains these changes.");
+        await checkProjectCheckout(record.repository, review.targetCommit, mergedTree);
+        const commit = await snapshotCommit(record.repository, mergedTree, review.targetCommit, `Apply changes from ${record.branch}`);
+        // A local receive-pack checks the expected branch tip and updates its checked-out files and index.
+        const applied = await git(record.repository, ["send-pack", "--receive-pack=git -c receive.denyCurrentBranch=updateInstead receive-pack",
+          `--force-with-lease=${targetRef}:${review.targetCommit}`, ".", `${commit}:${targetRef}`]);
+        if (applied.code !== 0) {
+          const current = await prepareApply(id);
+          if (current.review.token !== token) return { status: "stale", review: current.review };
+          throw gitFailure("Git could not apply the review. Check the project checkout for local changes.", applied);
+        }
+        record.state = "applied";
+        onChanged();
+        return { status: "applied", branch: review.branch, commit };
+      });
+    },
     async diff(worktree, include = () => true) {
       if (!(await pathExists(worktree.path))) {
         throw new Error("The worktree for this chat is no longer available.");
@@ -227,39 +386,41 @@ export function createWorktreeManager(directory: () => string, onChanged: () => 
       onChanged();
       return true;
     },
-    async discard(id) {
-      const record = find(id);
-      if (!record) throw new Error("This worktree is no longer recorded.");
-      if (record.state === "discarded") return true;
-      // Cleanup only ever touches the directory and branch Honeycomb created.
-      if (!isInside(directory(), record.path)) throw new Error("Honeycomb only removes worktrees it created.");
-      if (!record.branch.startsWith(WORKTREE_BRANCH_PREFIX)) throw new Error("Honeycomb only removes branches it created.");
+    discard(id) {
+      return change(id, async () => {
+        const record = find(id);
+        if (!record) throw new Error("This worktree is no longer recorded.");
+        if (record.state === "discarded") return true;
+        // Cleanup only ever touches the directory and branch Honeycomb created.
+        if (!isInside(directory(), record.path)) throw new Error("Honeycomb only removes worktrees it created.");
+        if (!record.branch.startsWith(WORKTREE_BRANCH_PREFIX)) throw new Error("Honeycomb only removes branches it created.");
 
-      if (!(await pathExists(record.repository))) {
-        await rm(record.path, { recursive: true, force: true });
-      } else {
-        if (await pathExists(record.path)) {
-          const removed = await git(record.repository, ["worktree", "remove", "--force", record.path], GIT_OUTPUT_LIMIT);
-          if (removed.code !== 0) {
-            const registry = await git(record.repository, ["worktree", "list", "--porcelain", "-z"], GIT_OUTPUT_LIMIT);
-            const registered = registry.output.split("\0").some((entry) =>
-              entry.startsWith("worktree ") && normalizePath(entry.slice(9)) === normalizePath(record.path));
-            if (registry.code !== 0 || registered) throw gitFailure("Honeycomb could not remove the worktree.", removed);
-            // An unregistered directory may hold unrelated files. Remove it only if empty.
-            await rmdir(record.path).catch(() => {
-              throw new Error("The folder is no longer a Git worktree and contains files or could not be removed.");
-            });
+        if (!(await pathExists(record.repository))) {
+          await rm(record.path, { recursive: true, force: true });
+        } else {
+          if (await pathExists(record.path)) {
+            const removed = await git(record.repository, ["worktree", "remove", "--force", record.path], GIT_OUTPUT_LIMIT);
+            if (removed.code !== 0) {
+              const registry = await git(record.repository, ["worktree", "list", "--porcelain", "-z"], GIT_OUTPUT_LIMIT);
+              const registered = registry.output.split("\0").some((entry) =>
+                entry.startsWith("worktree ") && normalizePath(entry.slice(9)) === normalizePath(record.path));
+              if (registry.code !== 0 || registered) throw gitFailure("Honeycomb could not remove the worktree.", removed);
+              // An unregistered directory may hold unrelated files. Remove it only if empty.
+              await rmdir(record.path).catch(() => {
+                throw new Error("The folder is no longer a Git worktree and contains files or could not be removed.");
+              });
+            }
           }
+          const deleted = await git(record.repository, ["branch", "-D", record.branch], GIT_OUTPUT_LIMIT);
+          if (deleted.code !== 0 && !/not found/i.test(deleted.stderr)) {
+            throw gitFailure("Honeycomb could not delete the editing branch.", deleted);
+          }
+          await git(record.repository, ["worktree", "prune"]);
         }
-        const deleted = await git(record.repository, ["branch", "-D", record.branch], GIT_OUTPUT_LIMIT);
-        if (deleted.code !== 0 && !/not found/i.test(deleted.stderr)) {
-          throw gitFailure("Honeycomb could not delete the editing branch.", deleted);
-        }
-        await git(record.repository, ["worktree", "prune"]);
-      }
-      record.state = "discarded";
-      onChanged();
-      return true;
+        record.state = "discarded";
+        onChanged();
+        return true;
+      });
     },
   };
 }

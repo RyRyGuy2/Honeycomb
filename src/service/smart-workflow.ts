@@ -18,6 +18,9 @@ const COORDINATE: SmartDelegation = {
 };
 const STEP_TIMEOUT = 5 * 60_000;
 const QUOTA_ERROR = /rate.?limit|usage limit|too many requests|quota|insufficient credits|\b429\b/i;
+// OpenCode reports exhausted anonymous/free-model allowance with this message and explicitly
+// suggests switching models. It is a limit on one model, not on the whole connector.
+const MODEL_LIMIT_ERROR = /free usage limit reached/i;
 
 function runError(run: Run) {
   const errors = run.events.flatMap((event) => event.type === "error" ? [event.text] : []);
@@ -115,11 +118,13 @@ export function createSmartWorkflows(options: {
     const { run } = activity;
     const smart = run.smart!;
     let available = catalog;
+    let lastFailure = "";
     for (let attempt = 0; attempt < 2; attempt++) {
       const automatic = available.filter((entry) => isAutomaticSmartConnector(entry.connector));
       const selected = smart.orchestrator;
       let coordinator: SmartOrchestrator | undefined;
-      if (selected && !activity.limited.has(selected.connector)) {
+      if (selected && !activity.limited.has(selected.connector) &&
+          !activity.limited.has(`${selected.connector}:${selected.model}`)) {
         const entry = automatic.find(({ connector }) => connector === selected.connector);
         if (!entry) throw new Error("The selected orchestrator connector is unavailable.");
         if (remainingPercent(entry.quota, selected.model || entry.catalog.selected) === 0) activity.limited.add(selected.connector);
@@ -152,11 +157,16 @@ export function createSmartWorkflows(options: {
       });
       run.usage = addRunUsage(run.usage, response.usage);
       if (activity.stopped) throw new Error("The Smart workflow was stopped.");
-      if (response.status !== "failed" || !QUOTA_ERROR.test(runError(response))) return parseSmartAction(response);
-      activity.limited.add(coordinator.connector);
+      const failure = runError(response);
+      if (response.status !== "failed" || !QUOTA_ERROR.test(failure)) return parseSmartAction(response);
+      lastFailure = failure;
+      if (MODEL_LIMIT_ERROR.test(failure)) activity.limited.add(`${coordinator.connector}:${coordinator.model}`);
+      else activity.limited.add(coordinator.connector);
       available = await options.available(smart.settings, true);
     }
-    throw new Error("Smart needs an available automatic connector with sufficient quota to coordinate the workflow.");
+    throw new Error(lastFailure
+      ? `Smart could not coordinate the workflow. The last provider error was: ${boundedText(lastFailure, 300)}`
+      : "Smart needs an available automatic connector with sufficient quota to coordinate the workflow.");
   }
 
   function addWorker(run: WorkflowRun, step: WorkflowAgentStep) {
@@ -242,8 +252,10 @@ export function createSmartWorkflows(options: {
       if (record.status === "failed" && task.edit && run.worktree && !activity.stopped) {
         record.detail = boundedText(`${record.detail ?? ""}\nPartial changes: ${await options.inspectChanges(run)}`, 1_200);
       }
-      const limited = record.status === "failed" && QUOTA_ERROR.test(record.detail ?? "");
-      if (limited) activity.limited.add(choice.connector);
+      const detail = record.detail ?? "";
+      const limited = record.status === "failed" && QUOTA_ERROR.test(detail);
+      const modelLimited = limited && MODEL_LIMIT_ERROR.test(detail);
+      if (limited) activity.limited.add(modelLimited ? `${choice.connector}:${choice.model}` : choice.connector);
       void touch(run);
       if (activity.stopped || record.status === "cancelled") return "cancelled";
       if (directReply) {
@@ -253,7 +265,7 @@ export function createSmartWorkflows(options: {
       }
       if (record.status === "completed" || task.edit) return "continue";
       if (limited) {
-        excluded.push(choice.connector);
+        excluded.push(modelLimited ? `${choice.connector}:${choice.model}` : choice.connector);
         available = await options.available(smart.settings, true);
       } else {
         excluded.push(`${choice.connector}:${choice.model}`);

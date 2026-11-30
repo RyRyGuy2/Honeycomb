@@ -1,5 +1,5 @@
 import type {
-  Run, RunUsage, WorkflowAgentStep, WorkflowDefinition, WorkflowGateStep, WorkflowProviderId, WorkflowStep,
+  Run, RunUsage, WorkflowAgentStep, WorkflowDefinition, WorkflowGateStep, WorkflowProviderId, WorkflowRun, WorkflowStep,
 } from "./contracts.js";
 import { CLI_PROVIDER_IDS } from "./contracts.js";
 import { supportsWorktreeEditing } from "./editing.js";
@@ -17,6 +17,12 @@ export const MIN_STEP_TIMEOUT_MS = 30_000;
 export const MAX_STEP_TIMEOUT_MS = 30 * 60_000;
 export const DEFAULT_STEP_TIMEOUT_MS = 5 * 60_000;
 export const DEFAULT_GATE_REVISIONS = 2;
+
+export function workflowAttempts(run: WorkflowRun) {
+  if (!run.previousAttempts?.length) return run.steps;
+  return [...run.previousAttempts, ...run.steps].sort((a, b) =>
+    (a.order ?? Infinity) - (b.order ?? Infinity));
+}
 
 const MAX_ID = 64;
 const MAX_NAME = 80;

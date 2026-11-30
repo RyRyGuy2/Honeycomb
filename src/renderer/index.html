@@ -371,6 +371,17 @@
         <p id="factory-reset-status" class="chat-status" role="status"></p>
       </section>
     </main>
+    <dialog id="apply-dialog" class="apply-dialog" aria-labelledby="apply-title">
+      <h2 id="apply-title">Apply reviewed changes</h2>
+      <p id="apply-target" class="diff-meta"></p>
+      <pre id="apply-patch" class="diff-patch" tabindex="0" aria-label="Proposed changes"></pre>
+      <p id="apply-status" role="status"></p>
+      <div class="workflow-actions">
+        <button type="button" id="apply-close" class="button" autofocus>Cancel</button>
+        <button type="button" id="apply-refresh" class="button">Refresh review</button>
+        <button type="button" id="apply-confirm" class="button button-primary">Apply reviewed changes</button>
+      </div>
+    </dialog>
     <dialog id="freebuff-terminal-dialog" class="freebuff-terminal-dialog" aria-labelledby="freebuff-terminal-title">
       <h2 id="freebuff-terminal-title">Freebuff</h2>
       <p id="freebuff-terminal-instructions" class="connector-note"></p>

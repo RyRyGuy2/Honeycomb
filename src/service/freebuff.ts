@@ -6,7 +6,8 @@ import type { FreebuffExchange } from "../shared/contracts.js";
 import { asRecord } from "../shared/records.js";
 import { isInside } from "./worktree.js";
 
-export const FREEBUFF_EXPORT_PATTERN = /^freebuff-result(?:-\d{13})?\.md$/;
+import { FREEBUFF_EXPORT_PATTERN } from "../shared/editing.js";
+export { FREEBUFF_EXPORT_PATTERN };
 const FREEBUFF_CHAT_FILE_LIMIT = 16 * 1024 * 1024;
 const FREEBUFF_REPLY_LIMIT = 12_000;
 const FREEBUFF_PROMPT_LIMIT = 4_000;

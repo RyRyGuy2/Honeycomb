@@ -122,6 +122,7 @@ export function createWorkflowRunner(options: {
       return "cancelled";
     }
     stepRun.status = "running";
+    stepRun.order = run.revision;
     stepRun.startedAt = new Date().toISOString();
     stepRun.detail = undefined;
     touch(run);
@@ -233,6 +234,7 @@ export function createWorkflowRunner(options: {
       stepRun.status = "cancelled";
       return "stopped";
     }
+    stepRun.order = run.revision;
     stepRun.startedAt ??= new Date().toISOString();
     stepRun.finishedAt = undefined;
     delete stepRun.detail;
@@ -272,6 +274,7 @@ export function createWorkflowRunner(options: {
     }
 
     const revisions = (stepRun.revisions ?? 0) + 1;
+    stepRun.feedback = outcome.feedback;
     stepRun.revisions = revisions;
     if (revisions > gate.maxRevisions) {
       stepRun.status = "failed";
@@ -302,12 +305,8 @@ export function createWorkflowRunner(options: {
     for (let cursor = targetIndex; cursor < run.steps.length; cursor++) {
       const entry = run.steps[cursor];
       if (!entry) continue;
-      entry.status = "pending";
-      entry.runId = undefined;
-      entry.startedAt = undefined;
-      entry.finishedAt = undefined;
-      delete entry.detail;
-      delete entry.freebuffReply;
+      if (entry.order !== undefined) (run.previousAttempts ??= []).push(entry);
+      run.steps[cursor] = { stepId: entry.stepId, status: "pending", revisions: entry.revisions, usage: entry.usage };
     }
     run.currentIndex = targetIndex;
     touch(run);
@@ -411,6 +410,13 @@ export function createWorkflowRunner(options: {
       return history;
     },
     find,
+    setWorktreeState(id: string, state: NonNullable<WorkflowRun["worktree"]>["state"]) {
+      for (const run of history) {
+        if (run.worktree?.id !== id) continue;
+        run.worktree.state = state;
+        touch(run);
+      }
+    },
     hasActiveRun() {
       return Boolean(active());
     },

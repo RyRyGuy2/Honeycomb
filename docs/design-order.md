@@ -31,13 +31,13 @@ Run history lives in memory. The app reports provider-supplied token counts and 
 
 ## 2. Isolated editing and diff review
 
-**Partly implemented.** The Code composer offers **Read-only** review by default and **Edit in worktree** for Codex, OpenCode and Claude Code. Honeycomb reads the project's current commit once, creates a dedicated branch and worktree under its data directory, and reports both in the reply and Run details. Follow-up edits in that conversation reuse the worktree. Chats shows the changed files, a per-file diff (including new files), and available test results. The user can keep the worktree or discard it after confirmation. Applying or merging the diff is a later milestone.
+**Partly implemented.** The Code composer offers **Read-only** review by default and **Edit in worktree** for Codex, OpenCode and Claude Code. Honeycomb reads the project's current commit once, creates a dedicated branch and worktree under its data directory, and reports both in the reply and Run details. Follow-up edits in that conversation reuse the worktree. Chats shows the changed files, a per-file diff (including new files), and available test results. The user can apply the reviewed changes as a local commit, keep the worktree for later, or discard it after confirmation.
 
 - Resolve the base commit once and create a dedicated branch and Git worktree for each editing run. Show both in Run details. Git worktrees isolate changes to the checkout. The connector's execution controls govern filesystem and command access.
 - Enable editing only for providers with verified isolation and approval behavior. Surface requested approvals in Chats for providers that can pause and honor a reply. Keep the run available for review after failure or cancellation.
 - Show the base commit, diff, changed files, and test output. Require the user to approve the reviewed result before a merge. If the base or target changed before approval, refresh the review.
 
-**Next** requires an approval gate that applies a reviewed diff to the project branch, plus a refresh when the base or target moved.
+**Apply reviewed changes** shows the diff against the project’s checked-out branch. Approval binds to the worktree snapshot, its base, and the target branch and commit. If any of them change, the user reviews the new diff. Conflicts leave the worktree available for revision.
 
 ## 3. Saved workflows and manual handoffs
 

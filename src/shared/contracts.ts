@@ -66,7 +66,7 @@ export interface RunUsage {
 export type FinishedRunStatus = "completed" | "failed" | "cancelled";
 export type RunStatus = "running" | "stopping" | FinishedRunStatus;
 
-export type WorktreeState = "active" | "kept" | "discarded";
+export type WorktreeState = "active" | "kept" | "applied" | "discarded";
 
 /** The branch and worktree an editing run works in. */
 export interface RunWorktree {
@@ -99,6 +99,18 @@ export interface RunDiff {
   truncated?: boolean;
 }
 
+export interface WorktreeApplyReview {
+  token: string;
+  repository: string;
+  branch: string;
+  targetCommit: string;
+  patch: string;
+}
+
+export type WorktreeApplyResult =
+  | { status: "stale"; review: WorktreeApplyReview }
+  | { status: "applied"; branch: string; commit: string };
+
 export interface FreebuffExchange {
   prompt?: string;
   reply: string;
@@ -116,7 +128,8 @@ export type FreebuffReview =
   | { available: true; diff: RunDiff; transcriptReady: boolean; savedExchanges: FreebuffExchange[] };
 
 export type RunEventData =
-  | { type: "started" | "stopping" | "message" | "tool_call" | "tool_result" | "notice" | "error"; text: string }
+  | { type: "started" | "stopping" | "tool_call" | "tool_result" | "notice" | "error"; text: string }
+  | { type: "message"; text: string; updatedAt?: string }
   | { type: "finished"; status: FinishedRunStatus; text: string }
   | { type: "test_result"; text: string; passed: boolean }
   | ({ type: "usage" } & RunUsage);
@@ -245,6 +258,8 @@ export type WorkflowRunStatus = "running" | "waiting" | "stopping" | FinishedWor
 
 export interface WorkflowStepRun {
   stepId: string;
+  /** Run revision when this attempt began, including ties in wall-clock time. */
+  order?: number;
   status: WorkflowStepStatus;
   runId?: string;
   startedAt?: string;
@@ -252,6 +267,7 @@ export interface WorkflowStepRun {
   /** Rejections handled at this gate. */
   revisions?: number;
   detail?: string;
+  feedback?: string;
   freebuffReply?: string;
   usage?: RunUsage;
 }
@@ -269,6 +285,7 @@ export interface WorkflowRun {
   finishedAt?: string;
   currentIndex: number;
   steps: WorkflowStepRun[];
+  previousAttempts?: WorkflowStepRun[];
   worktree?: RunWorktree;
   diff?: RunDiff;
   error?: string;
@@ -420,6 +437,8 @@ export interface IpcCalls {
   "open-reply-link": (url: string) => void;
   "stop-run": (runId: string) => void;
   "keep-worktree": (worktreeId: string) => boolean;
+  "review-worktree-apply": (worktreeId: string) => WorktreeApplyReview;
+  "apply-worktree": (request: { id: string; token: string }) => WorktreeApplyResult;
   "discard-worktree": (worktreeId: string) => boolean;
   "sidebar-menu": (request: SidebarMenuRequest) => boolean;
   "list-workflows": () => SavedWorkflow[];
@@ -481,6 +500,8 @@ export interface HoneycombApi {
   openReplyLink: Invoke<"open-reply-link">;
   stopRun: Invoke<"stop-run">;
   keepWorktree: Invoke<"keep-worktree">;
+  reviewWorktreeApply: Invoke<"review-worktree-apply">;
+  applyWorktree: Invoke<"apply-worktree">;
   discardWorktree: Invoke<"discard-worktree">;
   showSidebarMenu: Invoke<"sidebar-menu">;
   listWorkflows: Invoke<"list-workflows">;
