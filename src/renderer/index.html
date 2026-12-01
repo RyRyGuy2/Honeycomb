@@ -140,6 +140,9 @@
             </p>
             <div class="composer-actions">
               <div class="composer-options">
+                <details class="composer-menu" id="composer-settings-menu">
+                  <summary>Settings</summary>
+                  <div class="composer-menu-panel" aria-label="Chat settings">
                 <button type="button" id="smart-mode" class="button button-small" aria-pressed="false">Smart</button>
                 <div id="composer-access" hidden>
                   <label class="visually-hidden" for="project-access">Project access</label>
@@ -148,6 +151,8 @@
                     <option value="edit" id="project-access-edit">Edit in worktree</option>
                   </select>
                 </div>
+                  </div>
+                </details>
                 <label class="visually-hidden" for="provider">Connector</label>
                 <select id="provider" class="composer-select">
                   <option value="codex">Codex</option>

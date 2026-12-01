@@ -1085,3 +1085,15 @@ textarea.workflow-input { resize: vertical; line-height: 1.5; }
   overflow: auto;
   padding: .5rem;
 }
+
+.composer-menu { position: relative; min-width: 0; max-width: 100%; }
+.composer-menu > summary { cursor: pointer; color: var(--muted); font-size: 12px; font-weight: 620; padding: 6px 8px; border-radius: 6px; max-width: 330px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.composer-menu > summary:hover, .composer-menu[open] > summary { color: var(--text); background: var(--control); }
+.composer-menu > summary:focus-visible { outline: 2px solid var(--accent-hover); outline-offset: 2px; }
+.composer-menu-panel { position: absolute; bottom: calc(100% + 10px); left: 0; z-index: 20; display: grid; gap: 12px; padding: 14px; width: min(300px, 65vw); border: 1px solid var(--border); border-radius: 10px; background: var(--workspace); box-shadow: 0 8px 28px #0003; }
+.composer-menu-panel .composer-select, .composer-menu-panel #chat-model { width: 100%; max-width: 100%; }
+.composer-menu-panel label.visually-hidden { position: static; width: auto; height: auto; margin: 0; overflow: visible; clip: auto; clip-path: none; white-space: normal; color: var(--muted); font-size: 12px; }
+.composer-menu-panel #smart-mode { justify-self: start; }
+@media (max-width: 600px) { .composer-menu > summary { max-width: 150px; } }
+
+#composer-settings-menu .composer-menu-panel { left: auto; right: 0; }
