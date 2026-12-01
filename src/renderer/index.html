@@ -140,19 +140,9 @@
             </p>
             <div class="composer-actions">
               <div class="composer-options">
-                <details class="composer-menu" id="composer-settings-menu">
-                  <summary>Settings</summary>
-                  <div class="composer-menu-panel" aria-label="Chat settings">
-                <button type="button" id="smart-mode" class="button button-small" aria-pressed="false">Smart</button>
-                <div id="composer-access" hidden>
-                  <label class="visually-hidden" for="project-access">Project access</label>
-                  <select id="project-access" class="composer-select">
-                    <option value="review">Read-only</option>
-                    <option value="edit" id="project-access-edit">Edit in worktree</option>
-                  </select>
-                </div>
-                  </div>
-                </details>
+                <details class="composer-menu" id="composer-model-menu">
+                  <summary id="composer-model-summary">Model</summary>
+                  <div class="composer-menu-panel" aria-label="Model settings">
                 <label class="visually-hidden" for="provider">Connector</label>
                 <select id="provider" class="composer-select">
                   <option value="codex">Codex</option>
@@ -172,6 +162,21 @@
                 <select id="thinking-level" class="composer-select">
                   <option value="">Thinking: default</option>
                 </select>
+                  </div>
+                </details>
+                <details class="composer-menu" id="composer-settings-menu">
+                  <summary>Settings</summary>
+                  <div class="composer-menu-panel" aria-label="Chat settings">
+                <button type="button" id="smart-mode" class="button button-small" aria-pressed="false">Smart</button>
+                <div id="composer-access" hidden>
+                  <label class="visually-hidden" for="project-access">Project access</label>
+                  <select id="project-access" class="composer-select">
+                    <option value="review">Read-only</option>
+                    <option value="edit" id="project-access-edit">Edit in worktree</option>
+                  </select>
+                </div>
+                  </div>
+                </details>
               </div>
               <button type="submit" id="run-task" class="button button-primary" disabled>
                 <span id="send-label">Run task</span> <span aria-hidden="true">→</span>

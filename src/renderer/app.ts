@@ -368,6 +368,11 @@ function renderControls() {
     get("send-label").textContent = "Send follow-up";
     message = actionError || (accepting ? "Follow-ups reach Smart at its next decision point; the current worker continues." : "This Smart run has ended. Start a new chat to send another task.");
   }
+  get("composer-model-summary").textContent = [
+    providerField.selectedOptions[0]?.textContent,
+    !get("chat-model-control").hidden ? chatModelField.selectedOptions[0]?.textContent : "",
+    !thinkingField.hidden ? thinkingField.selectedOptions[0]?.textContent : "",
+  ].filter(Boolean).join(" · ") || "Model";
   if (chatStatus.textContent !== message) chatStatus.textContent = message;
 }
 
