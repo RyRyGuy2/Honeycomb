@@ -211,6 +211,17 @@ export interface StartRunRequest {
   timeoutMs?: number;
 }
 
+export interface ResumeCheckpointRequest {
+  checkpointId: string;
+  providerId: CliProviderId;
+  model: string;
+  effort: string;
+  brief: string;
+  includeResult: boolean;
+  includeFiles: boolean;
+  includeTests: boolean;
+}
+
 export interface ContinueRunRequest {
   sourceRunId: string;
   providerId: CliProviderId;
@@ -456,6 +467,9 @@ export interface IpcCalls {
   "select-project": (path: string) => ProjectFolder;
   "start-run": (request: StartRunRequest) => string;
   "continue-run": (request: ContinueRunRequest) => string;
+  "list-checkpoints": () => import("./checkpoints.js").Checkpoint[];
+  "export-checkpoint": (id: string) => boolean;
+  "resume-checkpoint": (request: ResumeCheckpointRequest) => string;
   "open-reply-link": (url: string) => void;
   "stop-run": (runId: string) => void;
   "keep-worktree": (worktreeId: string) => boolean;
@@ -520,6 +534,9 @@ export interface HoneycombApi {
   selectProject: Invoke<"select-project">;
   startRun: Invoke<"start-run">;
   continueRun: Invoke<"continue-run">;
+  listCheckpoints: Invoke<"list-checkpoints">;
+  exportCheckpoint: Invoke<"export-checkpoint">;
+  resumeCheckpoint: Invoke<"resume-checkpoint">;
   openReplyLink: Invoke<"open-reply-link">;
   stopRun: Invoke<"stop-run">;
   keepWorktree: Invoke<"keep-worktree">;

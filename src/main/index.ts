@@ -15,6 +15,7 @@ import { opencode, parseOpenCodeModel } from "../providers/opencode.js";
 import { parseEffort } from "../providers/stream.js";
 import { COPILOT_ID, COPILOT_NAME, createWindowsCopilot } from "../providers/windows-copilot.js";
 import { createChatProfileStore, parseChatModel } from "../service/chat-profiles.js";
+import { createCheckpointStore } from "../service/checkpoints.js";
 import { applyFactoryReset, requestFactoryReset } from "../service/factory-reset.js";
 import { runProcess } from "../service/process.js";
 import { FREEBUFF_EXPORT_PATTERN, findFreebuffCommand, findFreebuffTerminal, findFreebuffTranscript, openFreebuffTerminal, readFreebuffTranscript, readSavedFreebuffExchange, readSavedFreebuffExchanges } from "../service/freebuff.js";
@@ -31,9 +32,10 @@ import { createWorkflowRunStore } from "../service/workflow-runs.js";
 import { createWorkflowStore } from "../service/workflows.js";
 import { createWorkspaceStore } from "../service/workspace.js";
 import { createWorktreeManager, samePath } from "../service/worktree.js";
-import type { CliProviderId, FreebuffContext, IpcCalls, ProjectFolder, SmartRunRequest, SmartSettings, WorkflowChange, WorkflowDefinition, WorkspaceMode } from "../shared/contracts.js";
+import type { CliProviderId, FreebuffContext, IpcCalls, ProjectFolder, Run, SmartRunRequest, SmartSettings, WorkflowChange, WorkflowDefinition, WorkspaceMode } from "../shared/contracts.js";
 import { CLI_PROVIDER_IDS } from "../shared/contracts.js";
 import { conversationContext, runMode } from "../shared/conversations.js";
+import { checkpointContinuationSource, checkpointFromRun } from "../shared/checkpoints.js";
 import { MAX_CONTINUATION_BRIEF, buildContinuationPacket, continuationSource } from "../shared/continuation.js";
 import { isCliProvider, supportsWorktreeEditing } from "../shared/editing.js";
 import { asRecord } from "../shared/records.js";
@@ -55,6 +57,7 @@ const RENDERER_ASSETS = new Map<string, readonly [filename: string, contentType:
   ["/shared/editing.js", ["../shared/editing.js", "text/javascript"]],
   ["/shared/contracts.js", ["../shared/contracts.js", "text/javascript"]],
   ["/shared/continuation.js", ["../shared/continuation.js", "text/javascript"]],
+  ["/shared/checkpoints.js", ["../shared/checkpoints.js", "text/javascript"]],
   ["/shared/workflows.js", ["../shared/workflows.js", "text/javascript"]],
   ["/markdown-it.js", ["markdown-it.js", "text/javascript"]],
   ["/honeycomb-logo.svg", ["honeycomb-logo.svg", "image/svg+xml"]],
@@ -79,7 +82,7 @@ let resetting = false;
 let pendingMutations = 0;
 const readOnlyCalls = new Set<keyof IpcCalls>([
   "state", "inspect-providers", "chat-profiles", "list-models", "list-opencode-efforts",
-  "review-freebuff", "list-workflows", "list-workflow-runs",
+  "review-freebuff", "list-workflows", "list-workflow-runs", "list-checkpoints",
   "smart-settings", "connector-quotas",
 ]);
 const selectedModels: Record<CliProviderId, string> = { codex: "", opencode: "", claude: "", antigravity: "", "github-copilot": "" };
@@ -94,6 +97,28 @@ const connectorJobs = new Set<Promise<unknown>>();
 const getOpenCodePath = () => managedOpenCodePath(app.getPath("userData"));
 const modelFile = (providerId: CliProviderId) => join(app.getPath("userData"), `${providerId}-model`);
 const workspace = createWorkspaceStore(() => join(app.getPath("userData"), "workspace.json"));
+const checkpoints = createCheckpointStore(() => join(app.getPath("userData"), "checkpoints.json"));
+const checkpointTimers = new Map<string, ReturnType<typeof setTimeout>>();
+
+function checkpointGoal(run: Run) {
+  return (run.conversationId ? runs.conversation(run.conversationId)[0]?.prompt : undefined) ?? run.prompt;
+}
+
+/** Planner and workflow steps already have durable run records, so they are not duplicated here. */
+function saveCheckpoint(run: Run) {
+  if (run.workflowPlanner || run.workflowRunId) return;
+  const timer = checkpointTimers.get(run.id);
+  if (timer) clearTimeout(timer);
+  checkpointTimers.delete(run.id);
+  void checkpoints.save(checkpointFromRun(run, checkpointGoal(run)));
+}
+
+function scheduleCheckpoint(run: Run) {
+  if (run.workflowPlanner || run.workflowRunId) return;
+  const existing = checkpointTimers.get(run.id);
+  if (existing) clearTimeout(existing);
+  checkpointTimers.set(run.id, setTimeout(() => saveCheckpoint(run), 4_000));
+}
 const copilot = createWindowsCopilot((text) => clipboard.writeText(text));
 const copilotWeb = createCopilotWeb();
 const chatProfiles = createChatProfileStore(() => join(app.getPath("userData"), "chat-connections.json"), {
@@ -122,6 +147,8 @@ function send(channel: string, value: unknown) {
 const runs = createRunService((run) => {
   send("honeycomb:run-changed", run);
   if (run.revision === 1 || run.finishedAt) void workspace.save(workspaceState());
+  if (run.revision === 1 || run.finishedAt) saveCheckpoint(run);
+  else scheduleCheckpoint(run);
 }, (providerId) => ({
   executable: providerId === "opencode" ? getOpenCodePath() : undefined,
   model: selectedModels[providerId],
@@ -717,6 +744,83 @@ function registerHandlers() {
       continuedFrom: { runId: source.id, providerId: source.providerId, providerName: source.providerName, worktreeId: record.id },
     });
   });
+  handle("list-checkpoints", () => checkpoints.list());
+  handle("export-checkpoint", async (id, window) => {
+    if (typeof id !== "string") throw new Error("Invalid checkpoint.");
+    const checkpoint = await checkpoints.find(id);
+    const markdown = await checkpoints.exportMarkdown(id);
+    if (!checkpoint || !markdown) throw new Error("This checkpoint is no longer available.");
+    const name = (checkpoint.task.split("\n")[0] ?? "honeycomb-handoff").replace(/[^\w.-]+/g, "-").replace(/^-+|-+$/g, "") || "honeycomb-handoff";
+    const selection = await dialog.showSaveDialog(window, {
+      title: "Export handoff",
+      defaultPath: join(app.getPath("documents"), `${name.slice(0, 60)}.md`),
+      filters: [{ name: "Markdown", extensions: ["md"] }],
+    });
+    if (selection.canceled || !selection.filePath || window.isDestroyed()) return false;
+    await writeFile(selection.filePath, markdown, { mode: 0o600 });
+    return true;
+  });
+  handle("resume-checkpoint", async (value) => {
+    if (mode !== "code" || !folder) throw new Error("Open the project in Code before resuming a checkpoint.");
+    if (runs.hasActiveRun() || workflowIsBusy()) throw new Error("Finish or stop the active run before resuming.");
+    const payload = asRecord(value) ?? {};
+    const checkpoint = typeof payload.checkpointId === "string" ? await checkpoints.find(payload.checkpointId) : undefined;
+    if (!checkpoint) throw new Error("This checkpoint is no longer available.");
+    const reference = checkpoint.worktree;
+    if (!reference) throw new Error("This checkpoint has no worktree to resume.");
+    const record = worktrees.find(reference.id);
+    if (!record || record.state === "discarded" || record.state === "applied") {
+      throw new Error("This checkpoint's worktree is no longer available. Export the handoff instead.");
+    }
+    if (!samePath(record.repository, folder.path) || (checkpoint.project && !samePath(checkpoint.project.path, folder.path))) {
+      throw new Error("This checkpoint belongs to a different project.");
+    }
+    if (worktrees.isChanging(record.id)) throw new Error("Wait for the worktree action to finish.");
+    if (!await worktrees.exists(record)) throw new Error("The worktree for this checkpoint is no longer available.");
+    if (runs.history().some((run) => run.worktree?.id === record.id && (run.status === "running" || run.status === "stopping"))) {
+      throw new Error("Wait for the previous writer to finish before resuming.");
+    }
+    const providerId = payload.providerId;
+    if (!isCliProvider(providerId)) throw new Error("Choose a CLI connector to resume.");
+    if (!supportsWorktreeEditing(providerId)) throw new Error("Choose Codex, OpenCode or Claude Code to edit in this worktree.");
+    const model = typeof payload.model === "string" ? payload.model.trim() : "";
+    const effort = typeof payload.effort === "string" ? payload.effort.trim() : "";
+    const brief = typeof payload.brief === "string" ? payload.brief.trim() : "";
+    if (model.length > 200 || model.includes("\0")) throw new Error("Invalid model.");
+    if (effort.length > 40 || effort.includes("\0")) throw new Error("Invalid thinking level.");
+    if (brief.length > MAX_CONTINUATION_BRIEF || brief.includes("\0")) {
+      throw new Error(`Instructions for the next connector must be ${MAX_CONTINUATION_BRIEF} characters or fewer.`);
+    }
+    // The worktree is authoritative, not the saved file list.
+    const diff = await worktrees.diff(record);
+    if (!diff.files.length && checkpoint.changedFiles.length) {
+      throw new Error("The worktree no longer contains the changes recorded in this checkpoint.");
+    }
+    const source = checkpointContinuationSource(checkpoint);
+    const packet = buildContinuationPacket({
+      ...source,
+      changedFiles: diff.files.map((file) => `${file.status} ${file.path}`),
+      fileCount: diff.files.length,
+    }, {
+      brief,
+      includeResult: payload.includeResult !== false,
+      includeFiles: payload.includeFiles !== false,
+      includeTests: payload.includeTests !== false,
+    });
+    const project = folder;
+    if (mode !== "code" || folder?.path !== project.path || !samePath(project.path, record.repository)) {
+      throw new Error("The selected project changed. Try again.");
+    }
+    return runs.start(project, {
+      providerId, prompt: packet, mode: "code", edit: true, worktreeId: record.id,
+      modelOverride: model, effort,
+      continuedFrom: {
+        runId: checkpoint.sourceRunId,
+        providerId: (checkpoint.providerId ?? providerId) as CliProviderId,
+        providerName: checkpoint.providerName ?? providerId, worktreeId: record.id,
+      },
+    });
+  });
   handle("open-reply-link", (value) => {
     if (typeof value !== "string") throw new Error("Invalid link.");
     const url = new URL(value);
@@ -1051,6 +1155,7 @@ app.whenReady().then(async () => {
   }
   workflowRuns.restore(savedWorkflows);
   smartWorkflows.restore(savedSmart);
+  await checkpoints.markInterrupted().catch((error) => console.error("Could not update checkpoints", error));
   void smartRunStore.save(smartWorkflows.history());
   try {
     smartSettings = parseSmartSettings(JSON.parse(await readFile(smartSettingsPath(), "utf8")));

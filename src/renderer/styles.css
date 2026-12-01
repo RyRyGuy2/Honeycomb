@@ -1051,6 +1051,9 @@ textarea.workflow-input { resize: vertical; line-height: 1.5; }
 .continue-dialog .continue-context legend { padding: 0 4px; color: var(--muted); }
 .continue-dialog .continue-context label { display: inline-flex; gap: 6px; align-items: center; }
 .continue-dialog .diff-patch { max-height: 30vh; }
+.checkpoint-item { display: grid; gap: 4px; padding: 7px 0; border-top: 1px solid var(--border); }
+.checkpoint-item:first-child { border-top: 0; }
+.checkpoint-task { font-weight: 620; overflow-wrap: anywhere; }
 .apply-dialog [role="status"] { white-space: pre-wrap; }
 .freebuff-terminal-dialog {
   background: var(--surface, #242424);

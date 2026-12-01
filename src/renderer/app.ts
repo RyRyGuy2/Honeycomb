@@ -5,6 +5,8 @@ import type {
 } from "../shared/contracts.js";
 import { configuredConnectors } from "../shared/connectors.js";
 import { compareTurns, conversationContext, conversationId, runMode } from "../shared/conversations.js";
+import { checkpointContinuationSource } from "../shared/checkpoints.js";
+import type { Checkpoint } from "../shared/checkpoints.js";
 import { buildContinuationPacket, continuationSource } from "../shared/continuation.js";
 import type { ContinuationOptions } from "../shared/continuation.js";
 import { isCliProvider, supportsWorktreeEditing } from "../shared/editing.js";
@@ -772,7 +774,9 @@ const continueChecks = {
   includeTests: get("continue-include-tests", HTMLInputElement),
 };
 let continueRunId = "";
+let continueCheckpointId: string | undefined;
 let continueStarting = false;
+let recoverableCheckpoints: Checkpoint[] = [];
 
 function continueOptions(): ContinuationOptions {
   return {
@@ -783,25 +787,40 @@ function continueOptions(): ContinuationOptions {
   };
 }
 
-function refreshContinuePreview() {
+function continueContext() {
+  if (continueCheckpointId) {
+    const checkpoint = recoverableCheckpoints.find((entry) => entry.id === continueCheckpointId);
+    if (!checkpoint) return undefined;
+    return {
+      source: checkpointContinuationSource(checkpoint),
+      label: `${checkpoint.providerName ?? "Unknown connector"} · ${checkpoint.status} checkpoint`,
+    };
+  }
   const run = runs.get(continueRunId);
-  if (!run?.worktree) {
-    continuePacket.textContent = "The source run is no longer available.";
+  if (!run?.worktree) return undefined;
+  const goal = chatTurns(run.conversationId ?? run.id)[0]?.prompt ?? run.prompt;
+  return {
+    source: continuationSource(run, goal),
+    label: `${run.providerName} · ${run.worktree.branch} · from ${commitLabel(run.worktree.baseCommit)}`,
+  };
+}
+
+function refreshContinuePreview() {
+  const context = continueContext();
+  if (!context) {
+    continuePacket.textContent = "The source run or checkpoint is no longer available.";
     continueStart.disabled = true;
     return;
   }
-  const goal = chatTurns(run.conversationId ?? run.id)[0]?.prompt ?? run.prompt;
-  const source = continuationSource(run, goal);
+  const { source } = context;
   continuePacket.textContent = buildContinuationPacket(source, continueOptions());
-  continueSourceLabel.textContent = `${run.providerName} · ${source.branch} · from ${commitLabel(source.baseCommit)}`;
+  continueSourceLabel.textContent = context.label;
   continueStatus.textContent = `The next connector runs in ${source.worktreePath || "this worktree"}. `
     + "The previous writer must be finished, and the project access is edit in the shared worktree.";
   continueStart.disabled = continueStarting || !continueProvider.value;
 }
 
-function openContinueDialog(run: Run) {
-  if (!run.worktree) return;
-  continueRunId = run.id;
+function showContinueDialog() {
   continueStarting = false;
   continueModel.value = "";
   continueEffort.value = "";
@@ -822,23 +841,38 @@ function openContinueDialog(run: Run) {
   continueBrief.focus();
 }
 
+function openContinueDialog(run: Run) {
+  if (!run.worktree) return;
+  continueCheckpointId = undefined;
+  continueRunId = run.id;
+  showContinueDialog();
+}
+
+function openResumeDialog(checkpoint: Checkpoint) {
+  continueCheckpointId = checkpoint.id;
+  continueRunId = "";
+  showContinueDialog();
+}
+
 async function startContinuation() {
-  const run = runs.get(continueRunId);
-  if (!run || !continueProvider.value || continueStarting) return;
+  if (!continueContext() || !continueProvider.value || continueStarting) return;
   continueStarting = true;
   refreshContinuePreview();
   continueStatus.textContent = `Starting ${providerNames[continueProvider.value as CliProviderId]} in the shared worktree…`;
+  const selection = {
+    providerId: continueProvider.value as CliProviderId,
+    model: continueModel.value.trim(),
+    effort: continueEffort.value.trim(),
+    brief: continueBrief.value.trim(),
+    includeResult: continueChecks.includeResult.checked,
+    includeFiles: continueChecks.includeFiles.checked,
+    includeTests: continueChecks.includeTests.checked,
+  };
   try {
-    const id = await api.continueRun({
-      sourceRunId: run.id,
-      providerId: continueProvider.value as CliProviderId,
-      model: continueModel.value.trim(),
-      effort: continueEffort.value.trim(),
-      brief: continueBrief.value.trim(),
-      includeResult: continueChecks.includeResult.checked,
-      includeFiles: continueChecks.includeFiles.checked,
-      includeTests: continueChecks.includeTests.checked,
-    });
+    const id = continueCheckpointId
+      ? await api.resumeCheckpoint({ checkpointId: continueCheckpointId, ...selection })
+      : await api.continueRun({ sourceRunId: continueRunId, ...selection });
+    continueCheckpointId = undefined;
     continueDialog.close();
     selectedChatId = id;
     renderChats();
@@ -848,6 +882,52 @@ async function startContinuation() {
     continueStarting = false;
     refreshContinuePreview();
   }
+}
+
+async function refreshCheckpoints() {
+  try {
+    recoverableCheckpoints = await api.listCheckpoints();
+  } catch {
+    recoverableCheckpoints = [];
+  }
+  renderCheckpointHistory();
+}
+
+async function exportCheckpoint(id: string) {
+  const status = get("checkpoint-status");
+  try {
+    status.textContent = "Preparing the handoff…";
+    status.textContent = await api.exportCheckpoint(id) ? "Handoff exported." : "Export canceled.";
+  } catch (error) {
+    status.textContent = actionMessage(error, "Could not export the handoff.");
+  }
+}
+
+function renderCheckpointHistory() {
+  const section = get("checkpoint-history");
+  const list = get("checkpoint-list");
+  section.hidden = !recoverableCheckpoints.length;
+  if (!recoverableCheckpoints.length) {
+    list.replaceChildren();
+    return;
+  }
+  list.replaceChildren(...recoverableCheckpoints.slice(0, 4).map((checkpoint) => {
+    const item = element("div", "checkpoint-item");
+    item.append(element("p", "checkpoint-task", checkpoint.task.split("\n")[0]?.trim() || "Untitled task"));
+    const worktree = checkpoint.worktree ? checkpoint.worktree.state : "no worktree";
+    item.append(element("p", "diff-meta", `${checkpoint.providerName ?? "Unknown"} · ${checkpoint.status} · ${worktree} · ${checkpoint.changedFiles.length} changed`));
+    const actions = element("div", "diff-actions");
+    const resume = element("button", "button button-small", "Resume checkpoint");
+    resume.type = "button";
+    resume.disabled = !checkpoint.worktree || checkpoint.worktree.state === "applied" || checkpoint.worktree.state === "discarded";
+    resume.addEventListener("click", () => openResumeDialog(checkpoint));
+    const exportButton = element("button", "button button-small", "Export handoff (.md)");
+    exportButton.type = "button";
+    exportButton.addEventListener("click", () => void exportCheckpoint(checkpoint.id));
+    actions.append(resume, exportButton);
+    item.append(actions);
+    return item;
+  }));
 }
 
 continueProvider.addEventListener("change", refreshContinuePreview);
@@ -3790,6 +3870,7 @@ window.addEventListener("focus", refreshLatestFreebuff);
 
 api.onRunChanged((run) => {
   const previous = runs.get(run.id);
+  if (!previous?.finishedAt && run.finishedAt) void refreshCheckpoints();
   if (!remember(run)) return;
   const inspected = currentWorkflowRun();
   if (previous?.status !== run.status && inspected?.status === "waiting" && inspected.smart && !inspected.smart.pending) renderWorkflowPanel();
@@ -3832,4 +3913,5 @@ api.getState().then((state) => {
   renderWorkspaceMode();
   void loadWorkflows();
   void loadWorkflowRuns();
+  void refreshCheckpoints();
 }).catch(showError);
