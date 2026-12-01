@@ -173,6 +173,116 @@ export function validateWorkflow(value: unknown): WorkflowDefinition {
   return { id, name, description, steps };
 }
 
+function buildHoneycombSteps(withContribution: boolean): WorkflowStep[] {
+  const plan: WorkflowAgentStep = {
+    id: "plan",
+    kind: "agent",
+    title: "Plan — Codex",
+    providerId: "codex",
+    model: "",
+    effort: "",
+    mode: "code",
+    edit: false,
+    prompt: "Read the master plan, docs/bootstrap-progress.md and the relevant source. Select one small, independent "
+      + "milestone that can be reviewed on its own. Report acceptance criteria, exact files to change, focused tests to run "
+      + "and the main risks. Do not edit files.",
+    inputs: [],
+    output: "plan",
+    timeoutMs: 10 * 60_000,
+  };
+  const implement: WorkflowAgentStep = {
+    id: "implement",
+    kind: "agent",
+    title: "Implement — OpenCode",
+    providerId: "opencode",
+    model: "",
+    effort: "",
+    mode: "code",
+    edit: true,
+    prompt: "Implement only the planned milestone in this worktree. Inspect the actual files before editing, keep "
+      + "unrelated changes out, and run the targeted tests. Report the files you changed and the exact test results "
+      + "you observed. If the work cannot be finished safely, stop and explain what remains instead of guessing.",
+    inputs: ["plan"],
+    output: "implementation",
+    timeoutMs: 15 * 60_000,
+  };
+  const contribution: WorkflowAgentStep = {
+    id: "contribution",
+    kind: "agent",
+    title: "Optional contribution — Freebuff",
+    providerId: "freebuff",
+    model: "",
+    effort: "",
+    mode: "chat",
+    edit: false,
+    prompt: "Independently review the current worktree changes. Report concrete defects or confirm the acceptance "
+      + "criteria. Do not rely on the earlier summary; ask for the files you need. Keep the reply focused so it can be "
+      + "pasted back into Honeycomb.",
+    inputs: ["implement"],
+    output: "contribution",
+    timeoutMs: 5 * 60_000,
+  };
+  const review: WorkflowAgentStep = {
+    id: "review",
+    kind: "agent",
+    title: "Review — Codex",
+    providerId: "codex",
+    model: "",
+    effort: "",
+    mode: "code",
+    edit: false,
+    prompt: "Review the actual diff and test evidence for this milestone. Read the changed files instead of trusting "
+      + "earlier summaries. Report defects, missing acceptance criteria and specific fixes. Do not edit files.",
+    inputs: withContribution ? ["implement", "contribution"] : ["implement"],
+    output: "review",
+    timeoutMs: 10 * 60_000,
+  };
+  const revision: WorkflowAgentStep = {
+    id: "revision",
+    kind: "agent",
+    title: "Revision — OpenCode",
+    providerId: "opencode",
+    model: "",
+    effort: "",
+    mode: "code",
+    edit: true,
+    prompt: "Address the review feedback with the smallest correct change in this worktree. Run the affected tests and "
+      + "report the results you observed. Do not widen the scope beyond the milestone.",
+    inputs: ["plan", "review"],
+    output: "revision",
+    timeoutMs: 15 * 60_000,
+  };
+  const gate: WorkflowGateStep = {
+    id: "approve",
+    kind: "gate",
+    title: "Human approval",
+    feedbackStepId: "revision",
+    maxRevisions: 2,
+  };
+  return withContribution ? [plan, implement, contribution, review, revision, gate] : [plan, implement, review, revision, gate];
+}
+
+/**
+ * Built-in templates that are valid against the current workflow schema. They are offered
+ * as templates, not saved automatically, so the owner keeps control of their workflow list.
+ */
+export function builtinWorkflows(): WorkflowDefinition[] {
+  return [
+    {
+      id: "build-honeycomb",
+      name: "Build Honeycomb",
+      description: "Plan with Codex, implement with OpenCode, optionally contribute with Freebuff, review, revise up to two times, then approve the diff. Pick a free OpenCode model when one is available.",
+      steps: buildHoneycombSteps(true),
+    },
+    {
+      id: "build-honeycomb-local",
+      name: "Build Honeycomb (no Freebuff)",
+      description: "The same reviewed milestone loop without the manual Freebuff contribution step.",
+      steps: buildHoneycombSteps(false),
+    },
+  ];
+}
+
 /** Copies only the definition fields, so store metadata like `updatedAt` never leaks into an edit draft. */
 export function cloneWorkflow(workflow: WorkflowDefinition): WorkflowDefinition {
   const { id, name, description, steps } = workflow;

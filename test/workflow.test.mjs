@@ -8,7 +8,7 @@ import { workflowPlanPrompt, workflowPlanReply } from "../dist/service/workflow-
 import { createWorkflowRunStore } from "../dist/service/workflow-runs.js";
 import { createWorkflowStore } from "../dist/service/workflows.js";
 import {
-  MAX_HANDOFF, MAX_STEP_PROMPT, cloneWorkflow, resolveWorkflowCommand, runSummary, validateWorkflow, workflowAttempts, workflowStepPrompt,
+  MAX_HANDOFF, MAX_STEP_PROMPT, builtinWorkflows, cloneWorkflow, resolveWorkflowCommand, runSummary, validateWorkflow, workflowAttempts, workflowStepPrompt,
 } from "../dist/shared/workflows.js";
 
 const project = { name: "Example", path: process.cwd() };
@@ -92,6 +92,35 @@ async function until(check, label = "condition") {
   }
   assert.fail(`Timed out waiting for ${label}`);
 }
+
+test("the Build Honeycomb templates validate against the current workflow schema", () => {
+  const [withFreebuff, withoutFreebuff] = builtinWorkflows();
+  for (const template of [withFreebuff, withoutFreebuff]) {
+    const parsed = validateWorkflow(template);
+    assert.equal(parsed.steps[0].providerId, "codex");
+    assert.equal(parsed.steps[0].edit, false, "planning is read-only");
+    const implement = parsed.steps.find((step) => step.id === "implement");
+    const review = parsed.steps.find((step) => step.id === "review");
+    const revision = parsed.steps.find((step) => step.id === "revision");
+    const gate = parsed.steps.find((step) => step.id === "approve");
+    assert.equal(implement.providerId, "opencode");
+    assert.equal(implement.edit, true);
+    assert.equal(review.providerId, "codex");
+    assert.equal(review.edit, false);
+    assert.equal(revision.edit, true);
+    assert.equal(gate.kind, "gate");
+    assert.equal(gate.feedbackStepId, "revision");
+    assert.equal(gate.maxRevisions, 2);
+    assert.equal(gate.judgeStepId, undefined, "the final gate is human approval");
+    assert.equal(parsed.steps.at(-1).kind, "gate");
+  }
+  assert.ok(withFreebuff.steps.some((step) => step.kind === "agent" && step.providerId === "freebuff"));
+  assert.equal(withoutFreebuff.steps.some((step) => step.kind === "agent" && step.providerId === "freebuff"), false);
+  assert.notEqual(withFreebuff.id, withoutFreebuff.id);
+  for (const step of withFreebuff.steps) {
+    if (step.kind === "agent") assert.ok(step.prompt.length <= MAX_STEP_PROMPT);
+  }
+});
 
 test("validation keeps a blank model and trims the definition", () => {
   const parsed = validateWorkflow(workflow());

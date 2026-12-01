@@ -1051,6 +1051,11 @@ textarea.workflow-input { resize: vertical; line-height: 1.5; }
 .continue-dialog .continue-context legend { padding: 0 4px; color: var(--muted); }
 .continue-dialog .continue-context label { display: inline-flex; gap: 6px; align-items: center; }
 .continue-dialog .diff-patch { max-height: 30vh; }
+.workflow-templates-title { font-size: 15px; margin-bottom: 4px; }
+.workflow-template-list { display: grid; gap: 12px; margin-top: 10px; }
+.workflow-template { display: grid; gap: 6px; padding: 12px; border: 1px solid var(--border); border-radius: 8px; }
+.workflow-template h3 { font-size: 14px; }
+.workflow-template .diff-meta { overflow-wrap: anywhere; }
 .checkpoint-item { display: grid; gap: 4px; padding: 7px 0; border-top: 1px solid var(--border); }
 .checkpoint-item:first-child { border-top: 0; }
 .checkpoint-task { font-weight: 620; overflow-wrap: anywhere; }

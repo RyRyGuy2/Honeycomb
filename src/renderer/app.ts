@@ -162,6 +162,7 @@ type WorkflowView =
   | { kind: "run"; runId: string };
 
 let workflows: SavedWorkflow[] = [];
+let workflowTemplates: WorkflowDefinition[] = [];
 const workflowRuns = new Map<string, WorkflowRun>();
 const smartUi = createSmartUi(api, { connectors: () => connectors, runs: () => runs.values(), workflows: () => workflowRuns.values() });
 let smartSelected = false;
@@ -2518,6 +2519,58 @@ async function loadWorkflows() {
     workflows = [];
   }
   renderWorkflowSidebar();
+  renderWorkflowTemplates();
+}
+
+async function loadWorkflowTemplates() {
+  try {
+    workflowTemplates = await api.workflowTemplates();
+  } catch {
+    workflowTemplates = [];
+  }
+  renderWorkflowTemplates();
+}
+
+function renderWorkflowTemplates() {
+  const section = get("workflow-templates");
+  const list = get("workflow-template-list");
+  section.hidden = !workflowTemplates.length;
+  if (!workflowTemplates.length) {
+    list.replaceChildren();
+    return;
+  }
+  list.replaceChildren(...workflowTemplates.map((template) => {
+    const added = workflows.some((workflow) => workflow.id === template.id);
+    const card = element("div", "workflow-template");
+    card.append(
+      element("h3", "", template.name),
+      element("p", "workflow-note", template.description),
+      element("p", "diff-meta", template.steps.map((step) => step.title).join(" → ")),
+    );
+    const button = element("button", "button button-small", added ? "Open saved template" : "Add to my workflows");
+    button.type = "button";
+    button.addEventListener("click", () => void addWorkflowTemplate(template, added));
+    card.append(button);
+    return card;
+  }));
+}
+
+async function addWorkflowTemplate(template: WorkflowDefinition, added: boolean) {
+  workflowError = "";
+  workflowNote = "";
+  if (!added) {
+    try {
+      workflows = [...workflows.filter((workflow) => workflow.id !== template.id), await api.saveWorkflow(template)];
+      workflowNote = `Added ${template.name}. Choose a project, then run it from the workflow.`;
+    } catch (error) {
+      workflowError = workflowErrorText(error);
+      renderWorkflows();
+      return;
+    }
+  }
+  workflowView = { kind: "detail", id: template.id };
+  await loadWorkflows();
+  renderWorkflows();
 }
 
 async function refreshWorkflows() {
@@ -2528,6 +2581,7 @@ async function refreshWorkflows() {
   try {
     workflows = await api.listWorkflows();
     await loadWorkflowRuns();
+    renderWorkflowTemplates();
     workflowNote = "Saved workflows reloaded.";
   } catch (error) {
     workflowError = workflowErrorText(error);
@@ -3912,6 +3966,7 @@ api.getState().then((state) => {
   selectedChatId ??= recentChatId();
   renderWorkspaceMode();
   void loadWorkflows();
+  void loadWorkflowTemplates();
   void loadWorkflowRuns();
   void refreshCheckpoints();
 }).catch(showError);

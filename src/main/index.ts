@@ -39,7 +39,7 @@ import { checkpointContinuationSource, checkpointFromRun } from "../shared/check
 import { MAX_CONTINUATION_BRIEF, buildContinuationPacket, continuationSource } from "../shared/continuation.js";
 import { isCliProvider, supportsWorktreeEditing } from "../shared/editing.js";
 import { asRecord } from "../shared/records.js";
-import { boundedText, isWorkflowId, MAX_FREEBUFF_REPLY, resolveWorkflowCommand, validateWorkflow, workflowRequiresProject } from "../shared/workflows.js";
+import { boundedText, builtinWorkflows, isWorkflowId, MAX_FREEBUFF_REPLY, resolveWorkflowCommand, validateWorkflow, workflowRequiresProject } from "../shared/workflows.js";
 
 const APP_URL = "honeycomb://app/";
 const APP_ICON = fileURLToPath(new URL("./honeycomb-icon.png", import.meta.url));
@@ -82,7 +82,7 @@ let resetting = false;
 let pendingMutations = 0;
 const readOnlyCalls = new Set<keyof IpcCalls>([
   "state", "inspect-providers", "chat-profiles", "list-models", "list-opencode-efforts",
-  "review-freebuff", "list-workflows", "list-workflow-runs", "list-checkpoints",
+  "review-freebuff", "list-workflows", "workflow-templates", "list-workflow-runs", "list-checkpoints",
   "smart-settings", "connector-quotas",
 ]);
 const selectedModels: Record<CliProviderId, string> = { codex: "", opencode: "", claude: "", antigravity: "", "github-copilot": "" };
@@ -870,6 +870,7 @@ function registerHandlers() {
     return true;
   });
   handle("list-workflows", () => workflowStore.list());
+  handle("workflow-templates", () => builtinWorkflows());
   handle("plan-workflow", async (value) => {
     if (runs.hasActiveRun() || workflowIsBusy()) throw new Error("Finish or stop the current run before planning.");
     const payload = asRecord(value);

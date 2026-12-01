@@ -478,6 +478,7 @@ export interface IpcCalls {
   "discard-worktree": (worktreeId: string) => boolean;
   "sidebar-menu": (request: SidebarMenuRequest) => boolean;
   "list-workflows": () => SavedWorkflow[];
+  "workflow-templates": () => WorkflowDefinition[];
   "plan-workflow": (request: WorkflowPlanRequest) => WorkflowPlanReply;
   "save-workflow": (workflow: WorkflowDefinition) => SavedWorkflow;
   "delete-workflow": (id: string) => boolean;
@@ -545,6 +546,7 @@ export interface HoneycombApi {
   discardWorktree: Invoke<"discard-worktree">;
   showSidebarMenu: Invoke<"sidebar-menu">;
   listWorkflows: Invoke<"list-workflows">;
+  workflowTemplates: Invoke<"workflow-templates">;
   planWorkflow: Invoke<"plan-workflow">;
   saveWorkflow: Invoke<"save-workflow">;
   deleteWorkflow: Invoke<"delete-workflow">;

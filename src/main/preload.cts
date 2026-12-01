@@ -50,6 +50,7 @@ const api: HoneycombApi = {
   discardWorktree: (worktreeId) => invoke("discard-worktree", worktreeId),
   showSidebarMenu: (request) => invoke("sidebar-menu", request),
   listWorkflows: () => invoke("list-workflows"),
+  workflowTemplates: () => invoke("workflow-templates"),
   planWorkflow: (request) => invoke("plan-workflow", request),
   saveWorkflow: (workflow) => invoke("save-workflow", workflow),
   deleteWorkflow: (id) => invoke("delete-workflow", id),
