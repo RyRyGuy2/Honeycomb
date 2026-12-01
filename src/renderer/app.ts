@@ -334,9 +334,6 @@ function renderControls() {
   runButton.disabled = workflowInvocation ? busy || workflowBusy || choosing : needsProject || busy || choosing || !promptField.value.trim() ||
     (smartSelected ? !isCliProvider(providerField.value) || modelPending || provider?.status !== "detected"
       : webSigningIn || (!freebuff && (modelPending || provider?.status !== "detected" || (modelRequired && !chatModelField.value))));
-  const preview = get("smart-preview", HTMLButtonElement);
-  preview.hidden = !smartSelected || workflowInvocation;
-  preview.disabled = runButton.disabled;
   const freshFreebuff = document.querySelector<HTMLButtonElement>("[data-freebuff-fresh]");
   if (freshFreebuff) freshFreebuff.disabled = !freebuff || runButton.disabled;
   const canEdit = mode === "code" && (smartSelected || supportsWorktreeEditing(providerId));
@@ -369,7 +366,6 @@ function renderControls() {
     const accepting = workflow.status === "running" || workflow.status === "waiting";
     runButton.disabled = starting || !accepting || !promptField.value.trim() || promptField.value.trim().length > 2_000;
     get("send-label").textContent = "Send follow-up";
-    preview.hidden = true;
     message = actionError || (accepting ? "Follow-ups reach Smart at its next decision point; the current worker continues." : "This Smart run has ended. Start a new chat to send another task.");
   }
   if (chatStatus.textContent !== message) chatStatus.textContent = message;
@@ -1919,7 +1915,6 @@ async function connectorAction(providerId: ProviderId, action: () => Promise<voi
 async function saveModel(picker: HTMLSelectElement) {
   const fromChat = picker === chatModelField;
   const providerId = fromChat ? chatProviderId() : selectedConnectorId;
-  if (fromChat) get("smart-preview-result").hidden = true;
   if (fromChat && mode === "chat" && providerId === "codex") {
     codexChatModel = picker.value;
     actionError = "";
@@ -3760,22 +3755,18 @@ promptField.addEventListener("keydown", (event) => {
 
 promptField.addEventListener("input", () => {
   actionError = "";
-  get("smart-preview-result").hidden = true;
   renderControls();
 });
 
 get("smart-mode").addEventListener("click", () => {
   smartSelected = !smartSelected;
   actionError = "";
-  get("smart-preview-result").hidden = true;
   renderChatProviders();
   renderComposerProvider();
   promptField.focus();
 });
-get("smart-preview").addEventListener("click", () => void runSmartFromChat(true));
 providerField.addEventListener("change", () => {
   actionError = "";
-  get("smart-preview-result").hidden = true;
   if (providerField.value === "freebuff" && draftKey && !pendingFreebuff()) {
     const worktree = latestActiveFreebuff();
     if (worktree) freebuffAttachments.set(draftKey, { worktreeId: worktree.id, source: "saved" });
@@ -3798,7 +3789,6 @@ accessPicker.addEventListener("change", () => {
   renderControls();
 });
 thinkingField.addEventListener("change", () => {
-  get("smart-preview-result").hidden = true;
   const provider = chatProviderId();
   const space = mode === "chat" && provider === "codex" ? "chat-codex" : provider;
   selectedEfforts.set(space + ":" + chatModelField.value, thinkingField.value);
@@ -3858,7 +3848,7 @@ get("composer").addEventListener("submit", (event) => {
     return;
   }
   if (smartSelected) {
-    void runSmartFromChat(false);
+    void runSmartFromChat();
     return;
   }
   if (providerField.value === "freebuff") {
@@ -3868,7 +3858,7 @@ get("composer").addEventListener("submit", (event) => {
   else void startTask();
 });
 
-async function runSmartFromChat(preview: boolean) {
+async function runSmartFromChat() {
   if (starting || runButton.disabled) return;
   const connector = providerField.value;
   if (!isCliProvider(connector)) return;
@@ -3882,28 +3872,12 @@ async function runSmartFromChat(preview: boolean) {
   };
   starting = true;
   actionError = "";
-  const result = get("smart-preview-result");
-  result.hidden = true;
   renderControls();
   try {
-    if (preview) {
-      const plan = await api.previewSmart(request);
-      if (promptField.value !== draft) return;
-      const choice = plan.choice;
-      const worker = choice
-        ? `${providerNames[choice.connector]} · ${choice.model || "CLI default"}${choice.effort ? ` · ${effortLabel(choice.effort)}` : ""}. ${choice.reason}`
-        : plan.reply ?? "Smart did not select a first step.";
-      const orchestrator = plan.orchestrator;
-      const fallback = orchestrator && (orchestrator.connector !== request.orchestrator.connector || orchestrator.model !== request.orchestrator.model);
-      result.textContent = orchestrator
-        ? `Orchestrator: ${orchestratorLabel(orchestrator)}${fallback ? " (quota fallback)" : ""}. ${worker}` : worker;
-      result.hidden = false;
-    } else {
       const id = await api.startSmart(request);
       if (promptField.value === draft) promptField.value = "";
       if (!workflowRuns.has(id)) await loadWorkflowRuns();
       openChatWorkflow(id);
-    }
   } catch (error) {
     showError(error);
   } finally {
