@@ -1,34 +1,132 @@
 # Honeycomb dogfood bootstrap — progress ledger
 
-This ledger tracks the narrow bootstrap described in `Honeycomb_Bootstrap_Plan.md`.
-It is local working state, not a promise that the master plan is done.
+Narrow bootstrap from `Honeycomb_Bootstrap_Plan.md`. This is local working state,
+not a claim that the master plan is complete. All work stayed on `dev`; nothing was
+pushed, merged into another branch, stashed, reset, or reverted.
 
 ## Baseline — 2026-11-30
 
-- Branch: `dev`, HEAD `02acd92` ("Add workflow command copy button").
-- Working tree: 19 tracked files modified, no untracked files. These were the
-  owner's in-progress merge/apply, streaming, Smart quota and workflow-timeline
-  changes. They were preserved and checkpointed in one commit (see below) because
-  the edits interleave inside shared files (`contracts.ts`, `main/index.ts`,
-  `renderer/app.ts`) and no smaller commit would compile.
+- Branch `dev`, HEAD `02acd92`. Working tree had 19 tracked modifications from the
+  owner (no untracked files). They were preserved.
 - `npm run typecheck`: pass.
 - `npm test`: 88 tests, 88 pass, 0 fail.
-- Already present before this session:
-  - `reviewApply` / `apply` with a review token, stale-review refresh, dirty and
-    moved-branch checks, conflict reporting, and `applied` worktree state.
-  - Incremental `message` events with `updatedAt`, live workflow step clock.
-  - Per-model OpenCode free-usage-limit handling in Smart routing.
-  - Workflow attempt history (`previousAttempts`, `order`, gate `feedback`).
+- Existing in-progress work: reviewed apply/merge with approval token and stale
+  refresh, incremental `message` updates, per-model OpenCode limit fallback, and
+  workflow attempt history.
 
-## Baseline checkpoint commit
+## Completed slices
 
-Preserved the owner's in-progress work as a checkpoint before new slices. No files
-were reverted, stashed, or reset.
+### 0. Baseline checkpoint — `a05fe05`
 
-## Remaining bootstrap gaps at baseline
+"Checkpoint reviewed apply, streaming and workflow timeline". The owner's
+pre-existing edits interleave across `contracts.ts`, `main/index.ts` and
+`renderer/app.ts`, so splitting them would have produced non-compiling commits.
+They were committed together, explicitly, before new work. No owner work was
+discarded.
 
-- P1: no cross-provider **Continue with…** action; a chat is locked to one provider.
-- P2: no durable checkpoint service, Markdown handoff export, or resume flow.
-- P3: no **Build Honeycomb** built-in workflow template.
-- P0: run time limits are configurable in the run contract but not exposed in the
-  Chats composer; tracked below as a known gap rather than a blocker.
+### 1. P1 cross-provider continuation — `466f2c2`
+
+"Continue a run with another connector in the same worktree".
+
+- New `src/shared/continuation.ts`: bounded packet with instructions first,
+  original goal, subtask, worktree/base, changed-file references, recorded tests,
+  optional prior result marked untrusted, and the user's next brief. Each excerpt
+  is bounded and the packet is capped.
+- `Continue with…` on a finished run in Chats. The dialog picks connector, model
+  and thinking level, edits the brief, toggles context, and previews the packet.
+- `continue-run` verifies: source run finished, worktree recorded and existing,
+  not applied/discarded/changing, same project, destination connector can edit.
+  Re-reads the worktree diff before building the packet. Starts a new run in the
+  same worktree with `continuedFrom` provenance, shown in the transcript.
+- `runs.start` now rejects a shared worktree from another project and provenance
+  pointing at a different worktree.
+- Freebuff is excluded from continuation editing; its manual handoff remains.
+
+Verification: `npm run typecheck` pass; `npm test` 95/95 pass, including 7 new
+tests (packet ordering/bounds, omitted context, cross-project rejection, provenance,
+mismatched worktree, applied worktree, bounded result).
+
+### 2. P2 durable checkpoints — `1bd662d`
+
+"Add durable checkpoints with Markdown handoff export and resume".
+
+- `src/shared/checkpoints.ts`: versioned checkpoint model, redaction of common
+  credential shapes, bounded import validation, Markdown export, and adaptation to
+  the continuation packet.
+- `src/service/checkpoints.ts`: atomic `checkpoints.json` in userData, serialized
+  writes, corrupt files ignored, same-run upsert, 40-record cap,
+  `markInterrupted()` on restart.
+- Main saves on run start and terminal state, and debounces progress 4 s. Planner
+  and workflow steps are excluded because they already have durable stores.
+- **Recoverable checkpoints** in the Chats details sidebar: **Export handoff
+  (.md)** through a save dialog, and **Resume checkpoint** reusing the Continue
+  dialog and packet preview.
+- `resume-checkpoint` requires the same project, an active/kept existing worktree,
+  no running writer, and an editing-capable connector. It treats the worktree diff
+  as authoritative and refuses when recorded changes disappeared.
+- Observed rate-limit errors are recorded as `quota.observed`; unknown provider
+  quota is never treated as unlimited.
+
+Verification: `npm run typecheck` pass; `npm test` 101/101 pass, including 6 new
+tests (state capture, blockers/limit, Markdown redaction, import validation,
+store round-trip/interrupt/export, corrupt file).
+
+### 3. P3 Build Honeycomb template — `247e49e`
+
+"Add Build Honeycomb workflow templates".
+
+- `builtinWorkflows()` in `src/shared/workflows.ts` uses only current schema
+  fields: plan (Codex, read-only), implement (OpenCode, edit), optional Freebuff
+  (chat), review (Codex, read-only), revision (OpenCode, edit), human gate with
+  `maxRevisions: 2`. Two templates: with and without the Freebuff step.
+- `workflow-templates` IPC is read-only. Templates appear under **Templates** in
+  Workflows and are saved only when the owner chooses one.
+- Per-step models/effort stay blank so the connector default applies; the
+  description asks for a free OpenCode model when available.
+
+Verification: `npm run typecheck` pass; `npm test` 102/102 pass, including a test
+that both templates validate, planning/review are read-only, the worker edits, the
+gate is human with two revisions, and Freebuff is optional.
+
+## Final verification
+
+- `npm run typecheck`: pass.
+- `npm test`: 102 tests, 102 pass, 0 fail.
+- `npm run build`: pass.
+- No secrets or private session data added to the repository. Checkpoints and
+  exports live in userData or a user-chosen path.
+
+## Definition of ready — status
+
+| Item | Status |
+| --- | --- |
+| Open Honeycomb’s repo and detect connectors | Existing capability; not re-run live |
+| Codex/OpenCode edits and follow-ups in a worktree | Existing tests pass |
+| Review diff and commit/merge with approval | Existing apply tests pass |
+| Stream and cancel without losing changes | Existing stream/cancel tests pass |
+| Transfer a task across Codex and OpenCode | Implemented; covered by fixtures, not a live provider run |
+| Human-present Freebuff handoff | Existing workflow handoff test passes; not run live |
+| Export Markdown checkpoint without a model | Implemented and tested |
+| Resume with a different provider and worktree | Implemented; packet/validation tested, handler not smoke-tested live |
+| Run Build Honeycomb and approve/reject | Template validates; not run live |
+| Typecheck, build and tests | Pass (102 tests) |
+
+## Known gaps (explicit, not claimed as done)
+
+- The Chats composer does not expose the per-run time limit even though the run
+  contract and workflow steps accept `timeoutMs`.
+- The 85% proactive quota checkpoint is not added to plain chat runs. Existing
+  Smart routing keeps its quota fallback; plain runs record an observed limit and
+  offer **Continue with…** after it happens.
+- Checkpoint import is validated in shared/store code but has no UI; only export
+  and resume are exposed.
+- No live Codex/OpenCode/Freebuff smoke test was run. Live validation with real
+  credentials and data sharing remains outstanding.
+- The new dialogs were not visually inspected in a running Electron window.
+
+## Next slice
+
+Expose the run time limit in Chats (elapsed time, stop, retry already exist), then
+use **Build Honeycomb** on one small real milestone, e.g. the fallback project
+context provider described in the bootstrap plan. Keep each milestone reviewed and
+merged separately.

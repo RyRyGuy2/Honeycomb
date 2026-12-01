@@ -39,6 +39,8 @@ Run history lives in memory. The app reports provider-supplied token counts and 
 
 **Apply reviewed changes** shows the diff against the project’s checked-out branch. Approval binds to the worktree snapshot, its base, and the target branch and commit. If any of them change, the user reviews the new diff. Conflicts leave the worktree available for revision.
 
+A finished run offers **Continue with…** so another Codex, OpenCode or Claude Code run can continue the same worktree. The handoff is a bounded task packet, not a transcript dump, and rejects stale, applied or cross-project worktrees. Freebuff stays a manual handoff in its own worktree.
+
 ## 3. Saved workflows and manual handoffs
 
 See [`workflow-builder-design.md`](./workflow-builder-design.md), [`workflow-builder-implementation-plan.md`](./workflow-builder-implementation-plan.md), and [`workflow-builder-implementation-prompt.md`](./workflow-builder-implementation-prompt.md).
@@ -47,6 +49,8 @@ See [`workflow-builder-design.md`](./workflow-builder-design.md), [`workflow-bui
 - Pass a short result and the relevant files to the next step. Validate dependencies, connector capabilities, and time limits before starting. Add parallel branches only after a linear workflow works end to end.
 
 **Done when** a saved workflow can be reopened and run in a chosen project, with visible status and a user decision at the review gate.
+
+**Templates.** Workflows offers built-in **Build Honeycomb** templates using the same schema: plan read-only with Codex, implement with OpenCode, an optional manual Freebuff contribution (or a separate template without it), read-only review, at most two revisions, then human approval. A template is copied into the saved workflow list only when the owner adds it.
 
 ## 4. Delegation and shared limits
 
