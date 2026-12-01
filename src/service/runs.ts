@@ -16,6 +16,7 @@ import { compareTurns, conversationContext, conversationId, followUpPrompt, runM
 import { supportsWorktreeEditing } from "../shared/editing.js";
 import { asRecord } from "../shared/records.js";
 import { MAX_PLAN_PROMPT } from "./workflow-planner.js";
+import { samePath } from "./worktree.js";
 import type { WorktreeManager } from "./worktree.js";
 
 const MAX_PROMPT_LENGTH = 8_000;
@@ -339,6 +340,20 @@ export function createRunService(
       }
       const sharedWorktreeId = payload?.worktreeId;
       if (sharedWorktreeId !== undefined && typeof sharedWorktreeId !== "string") throw new Error("Invalid worktree.");
+      const continuationValue = payload?.continuedFrom;
+      let continuedFrom;
+      if (continuationValue !== undefined) {
+        const entry = asRecord(continuationValue);
+        if (!entry || typeof entry.runId !== "string" || typeof entry.providerId !== "string" ||
+            typeof entry.providerName !== "string" || typeof entry.worktreeId !== "string" ||
+            entry.runId.length > 100 || entry.providerName.length > 100) {
+          throw new Error("Invalid continuation.");
+        }
+        continuedFrom = {
+          runId: entry.runId, providerId: entry.providerId as Run["providerId"],
+          providerName: entry.providerName, worktreeId: entry.worktreeId,
+        };
+      }
       const workflowRunId = payload?.workflowRunId;
       if (workflowRunId !== undefined && typeof workflowRunId !== "string") throw new Error("Invalid workflow run.");
       const modelValue = payload?.modelOverride;
@@ -368,11 +383,15 @@ export function createRunService(
         if (mode !== "code") throw new Error("Switch to Code to work in a Git worktree.");
         const record = worktrees?.find(sharedWorktreeId);
         if (!record || record.state === "discarded" || record.state === "applied") throw new Error("The workflow worktree is no longer available.");
+        if (!folder || !samePath(record.repository, folder.path)) throw new Error("This worktree belongs to a different project.");
         worktree = { id: record.id, branch: record.branch, path: record.path, baseCommit: record.baseCommit, state: record.state };
       } else if (edit) {
         worktree = turns.find((turn) => turn.worktree && (turn.worktree.state === "active" || turn.worktree.state === "kept"))?.worktree;
       }
       if (worktree && worktrees?.isChanging(worktree.id)) throw new Error("Wait for the worktree action to finish.");
+      if (continuedFrom && worktree?.id !== continuedFrom.worktreeId) {
+        throw new Error("Continue with a run that used this worktree.");
+      }
       const run: Run = {
         id: randomUUID(),
         ...(thread === undefined ? {} : { conversationId: thread, turnIndex: turns.length, context: context?.summary }),
@@ -386,6 +405,7 @@ export function createRunService(
         ...(edit ? { edit: true } : {}),
         ...(worktree ? { worktree: { ...worktree } } : {}),
         ...(workflowRunId === undefined ? {} : { workflowRunId }),
+        ...(continuedFrom ? { continuedFrom } : {}),
         ...(workflowPlanner ? { workflowPlanner: true as const } : {}),
         ...(effectiveModel ? { model: effectiveModel } : {}),
         ...(modelOverride ? { modelOverride } : {}),

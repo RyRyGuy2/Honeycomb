@@ -35,6 +35,7 @@ const api: HoneycombApi = {
   setMode: (mode) => invoke("set-mode", mode),
   selectProject: (path) => invoke("select-project", path),
   startRun: (request) => invoke("start-run", request),
+  continueRun: (request) => invoke("continue-run", request),
   openReplyLink: (url) => invoke("open-reply-link", url),
   stopRun: (runId) => invoke("stop-run", runId),
   keepWorktree: (worktreeId) => invoke("keep-worktree", worktreeId),

@@ -30,10 +30,11 @@ import type { PlannerCatalog } from "../service/workflow-planner.js";
 import { createWorkflowRunStore } from "../service/workflow-runs.js";
 import { createWorkflowStore } from "../service/workflows.js";
 import { createWorkspaceStore } from "../service/workspace.js";
-import { createWorktreeManager } from "../service/worktree.js";
+import { createWorktreeManager, samePath } from "../service/worktree.js";
 import type { CliProviderId, FreebuffContext, IpcCalls, ProjectFolder, SmartRunRequest, SmartSettings, WorkflowChange, WorkflowDefinition, WorkspaceMode } from "../shared/contracts.js";
 import { CLI_PROVIDER_IDS } from "../shared/contracts.js";
 import { conversationContext, runMode } from "../shared/conversations.js";
+import { MAX_CONTINUATION_BRIEF, buildContinuationPacket, continuationSource } from "../shared/continuation.js";
 import { isCliProvider, supportsWorktreeEditing } from "../shared/editing.js";
 import { asRecord } from "../shared/records.js";
 import { boundedText, isWorkflowId, MAX_FREEBUFF_REPLY, resolveWorkflowCommand, validateWorkflow, workflowRequiresProject } from "../shared/workflows.js";
@@ -53,6 +54,7 @@ const RENDERER_ASSETS = new Map<string, readonly [filename: string, contentType:
   ["/shared/chat-presets.js", ["../shared/chat-presets.js", "text/javascript"]],
   ["/shared/editing.js", ["../shared/editing.js", "text/javascript"]],
   ["/shared/contracts.js", ["../shared/contracts.js", "text/javascript"]],
+  ["/shared/continuation.js", ["../shared/continuation.js", "text/javascript"]],
   ["/shared/workflows.js", ["../shared/workflows.js", "text/javascript"]],
   ["/markdown-it.js", ["markdown-it.js", "text/javascript"]],
   ["/honeycomb-logo.svg", ["honeycomb-logo.svg", "image/svg+xml"]],
@@ -665,6 +667,55 @@ function registerHandlers() {
     if (workflowIsBusy()) throw new Error("Finish or stop the running workflow first.");
     const { providerId, prompt, conversationId, effort, model, edit } = payload;
     return runs.start(project, { providerId, prompt, conversationId, effort, model, edit, mode: workspaceMode }, freebuffContext);
+  });
+  handle("continue-run", async (value) => {
+    if (mode !== "code" || !folder) throw new Error("Choose a project in Code to continue a run.");
+    if (runs.hasActiveRun() || workflowIsBusy()) throw new Error("Finish or stop the active run before continuing.");
+    const payload = asRecord(value) ?? {};
+    const source = typeof payload.sourceRunId === "string" ? runs.runById(payload.sourceRunId) : undefined;
+    if (!source) throw new Error("This run is no longer recorded.");
+    if (source.status === "running" || source.status === "stopping") throw new Error("Wait for the run to finish before continuing it.");
+    const reference = source.worktree;
+    if (!reference) throw new Error("Only a run with an editing worktree can be continued.");
+    const record = worktrees.find(reference.id);
+    if (!record || record.state === "discarded" || record.state === "applied") {
+      throw new Error("This worktree is no longer available to continue.");
+    }
+    if (!samePath(record.repository, folder.path)) throw new Error("This worktree belongs to a different project.");
+    if (worktrees.isChanging(record.id)) throw new Error("Wait for the worktree action to finish.");
+    if (!await worktrees.exists(record)) throw new Error("The worktree for this run is no longer available.");
+    const providerId = payload.providerId;
+    if (!isCliProvider(providerId)) throw new Error("Choose a CLI connector to continue.");
+    if (!supportsWorktreeEditing(providerId)) {
+      throw new Error("Choose Codex, OpenCode or Claude Code to edit in this worktree. Freebuff keeps its manual handoff.");
+    }
+    const model = typeof payload.model === "string" ? payload.model.trim() : "";
+    const effort = typeof payload.effort === "string" ? payload.effort.trim() : "";
+    const brief = typeof payload.brief === "string" ? payload.brief.trim() : "";
+    if (model.length > 200 || model.includes("\0")) throw new Error("Invalid model.");
+    if (effort.length > 40 || effort.includes("\0")) throw new Error("Invalid thinking level.");
+    if (brief.length > MAX_CONTINUATION_BRIEF || brief.includes("\0")) {
+      throw new Error(`Instructions for the next connector must be ${MAX_CONTINUATION_BRIEF} characters or fewer.`);
+    }
+    // Read the worktree again so the packet describes the files as they are now, not a cached diff.
+    const diff = await worktrees.diff(record);
+    const turns = source.conversationId ? runs.conversation(source.conversationId) : [source];
+    const goal = turns[0]?.prompt ?? source.prompt;
+    const packet = buildContinuationPacket(continuationSource({ ...source, diff }, goal), {
+      brief,
+      includeResult: payload.includeResult !== false,
+      includeFiles: payload.includeFiles !== false,
+      includeTests: payload.includeTests !== false,
+    });
+    const project = folder;
+    if (mode !== "code" || folder?.path !== project.path || !samePath(project.path, record.repository)) {
+      throw new Error("The selected project changed. Try again.");
+    }
+    return runs.start(project, {
+      providerId, prompt: packet, mode: "code", edit: true, worktreeId: record.id,
+      modelOverride: model, effort,
+      continuedFrom: { runId: source.id, providerId: source.providerId, providerName: source.providerName, worktreeId: record.id },
+    });
   });
   handle("open-reply-link", (value) => {
     if (typeof value !== "string") throw new Error("Invalid link.");

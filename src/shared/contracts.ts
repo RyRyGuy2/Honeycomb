@@ -146,6 +146,14 @@ export interface ConversationContextSummary {
   shortenedTurns: number;
 }
 
+/** Provenance for a run started by continuing a finished run in the same worktree. */
+export interface RunContinuation {
+  runId: string;
+  providerId: ProviderId;
+  providerName: string;
+  worktreeId: string;
+}
+
 export interface Run {
   id: string;
   conversationId?: string;
@@ -165,6 +173,8 @@ export interface Run {
   diff?: RunDiff;
   /** The workflow run that started this turn, when it came from a workflow step. */
   workflowRunId?: string;
+  /** Set when this run continues another run's work in the same worktree. */
+  continuedFrom?: RunContinuation;
   workflowPlanner?: true;
   /** Effective model when a connector or chat connection supplies one. */
   model?: string;
@@ -199,6 +209,17 @@ export interface StartRunRequest {
   modelOverride?: string;
   /** Time limit for this run. */
   timeoutMs?: number;
+}
+
+export interface ContinueRunRequest {
+  sourceRunId: string;
+  providerId: CliProviderId;
+  model: string;
+  effort: string;
+  brief: string;
+  includeResult: boolean;
+  includeFiles: boolean;
+  includeTests: boolean;
 }
 
 export type WorkflowStepKind = "agent" | "gate";
@@ -434,6 +455,7 @@ export interface IpcCalls {
   "set-mode": (mode: WorkspaceMode) => void;
   "select-project": (path: string) => ProjectFolder;
   "start-run": (request: StartRunRequest) => string;
+  "continue-run": (request: ContinueRunRequest) => string;
   "open-reply-link": (url: string) => void;
   "stop-run": (runId: string) => void;
   "keep-worktree": (worktreeId: string) => boolean;
@@ -497,6 +519,7 @@ export interface HoneycombApi {
   setMode: Invoke<"set-mode">;
   selectProject: Invoke<"select-project">;
   startRun: Invoke<"start-run">;
+  continueRun: Invoke<"continue-run">;
   openReplyLink: Invoke<"open-reply-link">;
   stopRun: Invoke<"stop-run">;
   keepWorktree: Invoke<"keep-worktree">;

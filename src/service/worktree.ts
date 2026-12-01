@@ -125,6 +125,11 @@ async function pathExists(path: string) {
   }
 }
 
+/** Compares project paths the same way for every worktree record check. */
+export function samePath(a: string, b: string) {
+  return normalizePath(a) === normalizePath(b);
+}
+
 function normalizePath(path: string) {
   return process.platform === "win32" ? resolve(path).toLowerCase() : resolve(path);
 }

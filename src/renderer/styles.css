@@ -1045,6 +1045,12 @@ textarea.workflow-input { resize: vertical; line-height: 1.5; }
 .apply-dialog[open] { display: grid; gap: 12px; }
 .apply-dialog::backdrop { background: rgb(0 0 0 / 55%); }
 .apply-dialog .diff-patch { max-height: 55vh; overflow: auto; }
+.continue-dialog { width: min(760px, 92vw); }
+.continue-dialog .workflow-field-row { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 10px; }
+.continue-dialog .continue-context { display: flex; flex-wrap: wrap; gap: 6px 18px; margin: 0; padding: 8px 10px; border: 1px solid var(--border); border-radius: 6px; }
+.continue-dialog .continue-context legend { padding: 0 4px; color: var(--muted); }
+.continue-dialog .continue-context label { display: inline-flex; gap: 6px; align-items: center; }
+.continue-dialog .diff-patch { max-height: 30vh; }
 .apply-dialog [role="status"] { white-space: pre-wrap; }
 .freebuff-terminal-dialog {
   background: var(--surface, #242424);

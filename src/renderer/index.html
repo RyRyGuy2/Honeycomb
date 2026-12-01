@@ -371,6 +371,40 @@
         <p id="factory-reset-status" class="chat-status" role="status"></p>
       </section>
     </main>
+    <dialog id="continue-dialog" class="apply-dialog continue-dialog" aria-labelledby="continue-title">
+      <h2 id="continue-title">Continue with another connector</h2>
+      <p id="continue-source" class="diff-meta"></p>
+      <div class="workflow-field-row">
+        <label class="model-field">Connector
+          <select id="continue-provider" class="connector-input"></select>
+        </label>
+        <label class="model-field">Model
+          <input id="continue-model" class="connector-input" maxlength="200" placeholder="Connector default">
+        </label>
+        <label class="model-field">Thinking level
+          <input id="continue-effort" class="connector-input" maxlength="40" placeholder="Connector default">
+        </label>
+      </div>
+      <label class="model-field" for="continue-brief">Instructions for the next connector
+        <textarea id="continue-brief" class="workflow-input" rows="3" maxlength="4000"
+          placeholder="Continue the remaining work. Verify the current state before editing."></textarea>
+      </label>
+      <fieldset class="continue-context">
+        <legend>Context to send</legend>
+        <label><input type="checkbox" id="continue-include-result" checked> Previous result</label>
+        <label><input type="checkbox" id="continue-include-files" checked> Changed files</label>
+        <label><input type="checkbox" id="continue-include-tests" checked> Recorded tests</label>
+      </fieldset>
+      <p id="continue-status" class="diff-note" role="status"></p>
+      <details class="tool-activity">
+        <summary>Preview task packet</summary>
+        <pre id="continue-packet" class="diff-patch" tabindex="0" aria-label="Task packet preview"></pre>
+      </details>
+      <div class="workflow-actions">
+        <button type="button" id="continue-close" class="button" autofocus>Cancel</button>
+        <button type="button" id="continue-start" class="button button-primary">Start in this worktree</button>
+      </div>
+    </dialog>
     <dialog id="apply-dialog" class="apply-dialog" aria-labelledby="apply-title">
       <h2 id="apply-title">Apply reviewed changes</h2>
       <p id="apply-target" class="diff-meta"></p>

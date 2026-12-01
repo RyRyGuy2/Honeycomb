@@ -5,6 +5,8 @@ import type {
 } from "../shared/contracts.js";
 import { configuredConnectors } from "../shared/connectors.js";
 import { compareTurns, conversationContext, conversationId, runMode } from "../shared/conversations.js";
+import { buildContinuationPacket, continuationSource } from "../shared/continuation.js";
+import type { ContinuationOptions } from "../shared/continuation.js";
 import { isCliProvider, supportsWorktreeEditing } from "../shared/editing.js";
 import { chatPresets, isChatPreset } from "../shared/chat-presets.js";
 import { copilotClipboardMarkdown, copilotCodeBlock } from "./copilot-clipboard.js";
@@ -754,6 +756,116 @@ applyConfirm.addEventListener("click", () => void loadApplyReview(applyId, true)
 applyClose.addEventListener("click", () => applyDialog.close());
 applyDialog.addEventListener("cancel", (event) => { if (applyClose.disabled) event.preventDefault(); });
 
+const continueDialog = get("continue-dialog", HTMLDialogElement);
+const continueProvider = get("continue-provider", HTMLSelectElement);
+const continueModel = get("continue-model", HTMLInputElement);
+const continueEffort = get("continue-effort", HTMLInputElement);
+const continueBrief = get("continue-brief", HTMLTextAreaElement);
+const continueStart = get("continue-start", HTMLButtonElement);
+const continueClose = get("continue-close", HTMLButtonElement);
+const continueStatus = get("continue-status");
+const continuePacket = get("continue-packet");
+const continueSourceLabel = get("continue-source");
+const continueChecks = {
+  includeResult: get("continue-include-result", HTMLInputElement),
+  includeFiles: get("continue-include-files", HTMLInputElement),
+  includeTests: get("continue-include-tests", HTMLInputElement),
+};
+let continueRunId = "";
+let continueStarting = false;
+
+function continueOptions(): ContinuationOptions {
+  return {
+    brief: continueBrief.value,
+    includeResult: continueChecks.includeResult.checked,
+    includeFiles: continueChecks.includeFiles.checked,
+    includeTests: continueChecks.includeTests.checked,
+  };
+}
+
+function refreshContinuePreview() {
+  const run = runs.get(continueRunId);
+  if (!run?.worktree) {
+    continuePacket.textContent = "The source run is no longer available.";
+    continueStart.disabled = true;
+    return;
+  }
+  const goal = chatTurns(run.conversationId ?? run.id)[0]?.prompt ?? run.prompt;
+  const source = continuationSource(run, goal);
+  continuePacket.textContent = buildContinuationPacket(source, continueOptions());
+  continueSourceLabel.textContent = `${run.providerName} · ${source.branch} · from ${commitLabel(source.baseCommit)}`;
+  continueStatus.textContent = `The next connector runs in ${source.worktreePath || "this worktree"}. `
+    + "The previous writer must be finished, and the project access is edit in the shared worktree.";
+  continueStart.disabled = continueStarting || !continueProvider.value;
+}
+
+function openContinueDialog(run: Run) {
+  if (!run.worktree) return;
+  continueRunId = run.id;
+  continueStarting = false;
+  continueModel.value = "";
+  continueEffort.value = "";
+  continueBrief.value = "";
+  for (const check of Object.values(continueChecks)) check.checked = true;
+  const choices = connectors.filter((entry) => isCliProvider(entry.id) && supportsWorktreeEditing(entry.id) && entry.status === "detected");
+  continueProvider.replaceChildren(...(choices.length
+    ? choices.map((entry) => {
+      const option = element("option", "", providerNames[entry.id as CliProviderId]);
+      option.value = entry.id;
+      return option;
+    })
+    : [element("option", "", "No editing connector is installed")]));
+  continueProvider.disabled = !choices.length;
+  continueClose.textContent = "Cancel";
+  continueDialog.showModal();
+  refreshContinuePreview();
+  continueBrief.focus();
+}
+
+async function startContinuation() {
+  const run = runs.get(continueRunId);
+  if (!run || !continueProvider.value || continueStarting) return;
+  continueStarting = true;
+  refreshContinuePreview();
+  continueStatus.textContent = `Starting ${providerNames[continueProvider.value as CliProviderId]} in the shared worktree…`;
+  try {
+    const id = await api.continueRun({
+      sourceRunId: run.id,
+      providerId: continueProvider.value as CliProviderId,
+      model: continueModel.value.trim(),
+      effort: continueEffort.value.trim(),
+      brief: continueBrief.value.trim(),
+      includeResult: continueChecks.includeResult.checked,
+      includeFiles: continueChecks.includeFiles.checked,
+      includeTests: continueChecks.includeTests.checked,
+    });
+    continueDialog.close();
+    selectedChatId = id;
+    renderChats();
+  } catch (error) {
+    continueStatus.textContent = actionMessage(error, "Could not continue the run.");
+  } finally {
+    continueStarting = false;
+    refreshContinuePreview();
+  }
+}
+
+continueProvider.addEventListener("change", refreshContinuePreview);
+continueModel.addEventListener("input", refreshContinuePreview);
+continueEffort.addEventListener("input", refreshContinuePreview);
+continueBrief.addEventListener("input", refreshContinuePreview);
+for (const check of Object.values(continueChecks)) check.addEventListener("change", refreshContinuePreview);
+continueStart.addEventListener("click", () => void startContinuation());
+continueClose.addEventListener("click", () => continueDialog.close());
+continueDialog.addEventListener("cancel", (event) => { if (continueStarting) event.preventDefault(); });
+
+function continueButton(run: Run) {
+  const button = element("button", "button button-small", "Continue with…");
+  button.type = "button";
+  button.addEventListener("click", () => openContinueDialog(run));
+  return button;
+}
+
 function diffPatch(patch: string) {
   const pre = element("pre", "diff-patch");
   if (!patch.trim()) {
@@ -771,7 +883,7 @@ function diffPatch(patch: string) {
   return pre;
 }
 
-function runChanges(run: Pick<Run, "worktree" | "diff">, latest: boolean, external = false) {
+function runChanges(run: Pick<Run, "worktree" | "diff">, latest: boolean, external = false, continuation?: Run) {
   const worktree = run.worktree;
   if (!worktree) return undefined;
   const section = element("section", "diff-review");
@@ -807,6 +919,10 @@ function runChanges(run: Pick<Run, "worktree" | "diff">, latest: boolean, extern
 
   if (latest && worktree.state !== "discarded") {
     const actions = element("div", "diff-actions");
+    if (continuation && continuation.worktree?.id === worktree.id &&
+        (worktree.state === "active" || worktree.state === "kept") && continuation.status !== "running" && continuation.status !== "stopping") {
+      actions.append(continueButton(continuation));
+    }
     if (worktree.state !== "applied") actions.append(reviewApplyButton(worktree.id));
     if (worktree.state === "active") {
       const keep = element("button", "button button-small", "Keep worktree");
@@ -1082,13 +1198,16 @@ function renderThread(turns: readonly Run[]) {
     turn.dataset.reviewable = String(reviewable);
     if (run.freebuffContext) turn.append(...freebuffMessages(run.freebuffContext));
     turn.append(feedEntry("You", run.prompt, "user"));
+    if (run.continuedFrom) {
+      turn.append(element("p", "diff-note", `Continued from ${run.continuedFrom.providerName} in ${run.worktree?.branch ?? "the shared worktree"}.`));
+    }
     for (const event of run.events) {
       if (event.type === "message") turn.append(agentReply(run.providerName, event.text));
     }
     if (run.status === "running" && run.copilotHandoff) turn.append(copilotReplyForm(run));
     const tests = runTests(run);
     if (tests) turn.append(tests);
-    const changes = runChanges(run, reviewable);
+    const changes = runChanges(run, reviewable, false, reviewable ? run : undefined);
     if (changes) turn.append(changes);
     turn.append(runActivity(run));
     if (existing) {
