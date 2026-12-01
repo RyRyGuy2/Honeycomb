@@ -66,6 +66,7 @@ const api: HoneycombApi = {
   connectorQuotas: (refresh) => invoke("connector-quotas", refresh),
   previewSmart: (request) => invoke("preview-smart", request),
   startSmart: (request) => invoke("start-smart", request),
+  messageSmart: (request) => invoke("message-smart", request),
   answerSmart: (request) => invoke("answer-smart", request),
   resumeSmart: (id) => invoke("resume-smart", id),
   rerouteSmart: (id) => invoke("reroute-smart", id),

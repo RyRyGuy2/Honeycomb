@@ -365,6 +365,13 @@ function renderControls() {
   if (!message && webSigningIn) message = "Finish signing in in the Copilot window.";
   if (!message && modelRequired && !chatModelField.value) message = "Choose a model or enter a model ID in Connectors.";
   if (!message && smartSelected) message = "This model orchestrates the workflow and chooses which agents to launch.";
+  if (workflow?.smart) {
+    const accepting = workflow.status === "running" || workflow.status === "waiting";
+    runButton.disabled = starting || !accepting || !promptField.value.trim() || promptField.value.trim().length > 2_000;
+    get("send-label").textContent = "Send follow-up";
+    preview.hidden = true;
+    message = actionError || (accepting ? "Follow-ups reach Smart at its next decision point; the current worker continues." : "This Smart run has ended. Start a new chat to send another task.");
+  }
   if (chatStatus.textContent !== message) chatStatus.textContent = message;
 }
 
@@ -2399,7 +2406,7 @@ function renderChatWorkflow() {
 
   outline.hidden = !record;
   feed.hidden = !record;
-  get("composer-area").hidden = Boolean(record);
+  get("composer-area").hidden = Boolean(record) && !record?.smart;
   get("chats").classList.toggle("workflow-chat", Boolean(record));
   if (!record) {
     delete feed.dataset.workflowId;
@@ -2432,6 +2439,7 @@ function renderChatWorkflow() {
 
   const content = element("section", "conversation-turn");
   if (record.goal) content.append(feedEntry("You", record.goal, "user"));
+  for (const message of record.smart?.messages ?? []) content.append(feedEntry("You", message.text, "user"));
   content.append(...orchestratorNotices(record));
   const replies = new Set<string>();
   for (const state of workflowAttempts(record)) {
@@ -3833,6 +3841,17 @@ async function startTask() {
 get("composer").addEventListener("submit", (event) => {
   event.preventDefault();
   if (runButton.disabled) return;
+  const workflow = selectedChatWorkflow();
+  if (workflow?.smart) {
+    const draft = promptField.value;
+    starting = true;
+    actionError = "";
+    renderControls();
+    void api.messageSmart({ runId: workflow.id, message: draft }).then(() => {
+      if (promptField.value === draft) promptField.value = "";
+    }).catch(showError).finally(() => { starting = false; renderControls(); });
+    return;
+  }
   const invocation = workflowCommand(promptField.value);
   if (invocation !== undefined) {
     void runWorkflowFromChat(invocation);

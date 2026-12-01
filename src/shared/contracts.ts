@@ -372,6 +372,7 @@ export interface SmartRunState {
   reply?: string;
   replyFrom?: SmartConnector;
   answer?: string;
+  messages?: Array<{ text: string; sentAt: string }>;
   pending?: { kind: "question"; question: string } | { kind: "freebuff"; stepId: string; prompt: string; finishWithReply?: boolean };
 }
 
@@ -494,6 +495,7 @@ export interface IpcCalls {
   "connector-quotas": (refresh: boolean) => ConnectorQuota[];
   "preview-smart": (request: SmartRunRequest) => { choice?: SmartChoice; reply?: string; orchestrator?: SmartOrchestrator };
   "start-smart": (request: SmartRunRequest) => string;
+  "message-smart": (request: { runId: string; message: string }) => void;
   "answer-smart": (request: { runId: string; answer: string }) => void;
   "resume-smart": (runId: string) => void;
   "reroute-smart": (runId: string) => void;
@@ -562,6 +564,7 @@ export interface HoneycombApi {
   connectorQuotas: Invoke<"connector-quotas">;
   previewSmart: Invoke<"preview-smart">;
   startSmart: Invoke<"start-smart">;
+  messageSmart: Invoke<"message-smart">;
   answerSmart: Invoke<"answer-smart">;
   resumeSmart: Invoke<"resume-smart">;
   rerouteSmart: Invoke<"reroute-smart">;

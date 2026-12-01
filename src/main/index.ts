@@ -978,6 +978,10 @@ function registerHandlers() {
     const { task, project, context } = await smartRequest(value);
     return smartWorkflows.start(task, project, context, smartSettings);
   });
+  handle("message-smart", (value) => {
+    const { runId, message } = asRecord(value) ?? {};
+    smartWorkflows.message(runId, message);
+  });
   handle("answer-smart", (value) => {
     const { runId, answer } = asRecord(value) ?? {};
     smartWorkflows.answer(runId, answer);

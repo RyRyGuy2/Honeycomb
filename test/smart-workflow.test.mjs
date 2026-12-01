@@ -305,3 +305,34 @@ test("uses one worktree and supplies partial-change evidence before another edit
   assert.match(requests[2].prompt, /Partial changes: modified app.ts/);
   assert.match(requests[3].prompt, /Partial changes: modified app.ts/);
 });
+
+
+test("follow-up during a direct worker reaches the next decision instead of being lost", async () => {
+  const { smart, requests } = service([
+    task({ finishWithReply: true }), "Original work done",
+    { action: "finish", reply: "Follow-up addressed" },
+  ]);
+  const id = smart.start(request, undefined, "[]", parseSmartSettings(undefined));
+  await waitFor(() => requests.length === 2);
+  smart.message(id, "Also explain the tests. No Freebuff.");
+  await waitFor(() => smart.find(id)?.status === "completed");
+  assert.equal(smart.find(id).smart.reply, "Follow-up addressed");
+  assert.match(requests[2].prompt, /Also explain the tests/);
+  assert.equal(smart.find(id).smart.freebuffDirective, "exclude");
+  assert.equal(smart.find(id).smart.messages.length, 1);
+  assert.throws(() => smart.message(id, "too late"), /no longer accepting/);
+});
+
+test("follow-up supersedes an orchestrator decision made before the message", async () => {
+  const { smart, requests } = service([
+    { action: "finish", reply: "Stale answer" },
+    { action: "finish", reply: "Updated answer" },
+  ]);
+  const id = smart.start(request, undefined, "[]", parseSmartSettings(undefined));
+  await waitFor(() => requests.length === 1);
+  assert.throws(() => smart.message(id, " "), /Enter a message/);
+  smart.message(id, "New requirement");
+  await waitFor(() => smart.find(id)?.status === "completed");
+  assert.equal(smart.find(id).smart.reply, "Updated answer");
+  assert.match(requests[1].prompt, /New requirement/);
+});

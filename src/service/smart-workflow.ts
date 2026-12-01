@@ -180,6 +180,7 @@ export function createSmartWorkflows(options: {
   }
 
   async function delegate(activity: Activity, task: SmartDelegation, catalog: readonly SmartCatalogEntry[]) {
+    const messageCount = activity.run.smart?.messages?.length ?? 0;
     const { run } = activity;
     const smart = run.smart!;
     const excluded: string[] = [];
@@ -258,7 +259,7 @@ export function createSmartWorkflows(options: {
       if (limited) activity.limited.add(modelLimited ? `${choice.connector}:${choice.model}` : choice.connector);
       void touch(run);
       if (activity.stopped || record.status === "cancelled") return "cancelled";
-      if (directReply) {
+      if (directReply && (smart.messages?.length ?? 0) === messageCount) {
         smart.reply = directReply;
         smart.replyFrom = choice.connector;
         return "completed";
@@ -284,7 +285,9 @@ export function createSmartWorkflows(options: {
         let repair = "";
         for (let attempt = 0; attempt < 2; attempt++) {
           try {
+            const messageCount = smart.messages?.length ?? 0;
             const action = await next(activity, catalog, repair);
+            if ((smart.messages?.length ?? 0) !== messageCount) break;
             if (action.action === "finish") {
               smart.reply = action.reply;
               run.status = "completed";
@@ -385,6 +388,21 @@ export function createSmartWorkflows(options: {
         active = undefined;
         release();
       }
+    },
+    message(id: unknown, value: unknown) {
+      const run = requireRun(id);
+      if (run.status !== "running" && run.status !== "waiting") throw new Error("This workflow is no longer accepting messages.");
+      const text = typeof value === "string" ? value.trim() : "";
+      if (!text || text.length > 2_000 || text.includes("\0")) throw new Error("Enter a message of up to 2,000 characters.");
+      (run.smart.messages ??= []).push({ text, sentAt: new Date().toISOString() });
+      run.smart.answer = `${run.smart.answer ?? ""}\nFollow-up from user: ${text}`.slice(-8_000);
+      if (run.smart.pending?.kind === "freebuff") run.smart.pending.finishWithReply = false;
+      const directive = freebuffDirective(text);
+      if (directive !== "default" && run.smart.freebuffDirective !== "exclude") run.smart.freebuffDirective = directive;
+      if (run.smart.pending?.kind === "question") {
+        delete run.smart.pending;
+        advanceWhenIdle(run);
+      } else void touch(run);
     },
     answer(id: unknown, value: unknown) {
       const run = requireRun(id);
