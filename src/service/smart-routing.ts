@@ -115,12 +115,14 @@ export function modelStrengths(model: string, name: string): SmartStrength[] {
 }
 
 export function smartCandidates(
-  state: SmartRunState, catalog: readonly SmartCatalogEntry[], task: SmartDelegation, excluded: readonly string[] = [],
+  state: SmartRunState, catalog: readonly SmartCatalogEntry[], task: SmartDelegation,
+  { excluded = [], quotaLimited }: { excluded?: readonly string[]; quotaLimited?: ReadonlySet<string> } = {},
 ): SmartChoice[] {
   if ((task.mode === "code" && state.access === "chat") || (task.edit && state.access !== "edit")) return [];
   const settings = state.settings;
+  const observedLimits = quotaLimited ? [...quotaLimited] : [];
   const candidates = catalog.flatMap(({ connector, catalog: models, quota }) => {
-    if (settings.disabled.includes(connector)) return [];
+    if (settings.disabled.includes(connector) || excluded.includes(connector) || quotaLimited?.has(connector)) return [];
     const manual = connector === "freebuff";
     if (manual && (state.freebuffDirective === "exclude" || settings.freebuff === "off" ||
         (settings.freebuff === "explicit" && state.freebuffDirective !== "request") || (task.mode === "code" && !task.edit))) return [];
@@ -128,11 +130,13 @@ export function smartCandidates(
     const available = models.models.filter((model) => model.available);
     const entries = available.length ? available : [{ id: "", name: "CLI default" }];
     return entries.flatMap((model) => {
-      if (excluded.includes(connector) || excluded.includes(`${connector}:${model.id}`)) return [];
+      const key = `${connector}:${model.id}`;
+      if (excluded.includes(key) || quotaLimited?.has(key)) return [];
       const configured = settings.strengths.find((entry) => entry.connector === connector && entry.model === model.id);
       const strengths = configured?.strengths.length ? configured.strengths : modelStrengths(model.id, model.name);
       if (!strengths.includes(task.strength)) return [];
-      const left = remainingPercent(quota, model.id || models.selected);
+      const modelId = model.id || models.selected;
+      const left = remainingPercent(quota, modelId);
       if (left === 0 && !settings.allowOverage) return [];
       const efforts = ("efforts" in model ? model.efforts : undefined) ?? models.defaultEfforts ?? [];
       const effort = manual ? "" : smartEffort(task, efforts);
@@ -142,17 +146,22 @@ export function smartCandidates(
       const price = "price" in model ? model.price : undefined;
       const unitPrice = price ? price.input + price.output : undefined;
       const billing = configured?.billing ?? (unitPrice === 0 ? "free" : unitPrice !== undefined ? "metered" : left !== undefined ? "included" : undefined);
-      const rank = (left === 0 ? 1_000 : 0) + manualRank * 100 + (billing === "free" ? 0 : billing === "included" ? 10 : 20)
-        + (left !== undefined && left <= 15 ? 30 : 0);
+      const rank = (billing === "free" ? 0 : billing === "included" ? 10 : 20) + (left !== undefined && left <= 15 ? 30 : 0);
+      // OpenCode can route to several providers through the same CLI. Prefer a different provider
+      // after a model hits its limit, while keeping other models on that provider available.
+      const provider = connector === "opencode" ? modelId.split("/", 1)[0] : undefined;
+      const prefix = provider ? `${connector}:${provider}/` : `${connector}:`;
+      const backendLimited = !manual && observedLimits.some((limit) => limit === `${connector}:` || limit.startsWith(prefix));
       const suggested = task.connector === connector && task.model === model.id;
       const note = manual ? "Freebuff needs a manual handoff." : left === undefined ? "Quota unavailable."
         : left === 0 ? "Included allowance is exhausted. Paid overage is enabled." : `${Math.round(left)}% left in the limiting window.`;
-      return [{ connector, model: model.id, effort, rank, position, unitPrice, suggested, selected: model.id === models.selected, left,
+      return [{ connector, model: model.id, effort, rank, manualRank, backendLimited, position, unitPrice, suggested, selected: model.id === models.selected, left,
         fast: task.finishWithReply === true && strengths.includes("fast"),
         reason: boundedText(`${task.reason || `Matches the step’s ${task.strength} requirements.`} ${billing === "free" && !manual ? "Free or local model. " : ""}${note}`, 430) }];
     });
   });
-  return candidates.sort((a, b) => a.rank - b.rank || a.position - b.position ||
+  return candidates.sort((a, b) => Number(a.left === 0) - Number(b.left === 0) || a.manualRank - b.manualRank ||
+    Number(a.backendLimited) - Number(b.backendLimited) || a.rank - b.rank || a.position - b.position ||
     (a.unitPrice ?? Infinity) - (b.unitPrice ?? Infinity) || Number(b.fast) - Number(a.fast) || Number(b.suggested) - Number(a.suggested) ||
     Number(b.selected) - Number(a.selected) || (b.left ?? -1) - (a.left ?? -1))
     .map(({ connector, model, effort, reason }) => ({ connector, model, effort, reason }));

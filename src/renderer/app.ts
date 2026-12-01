@@ -3874,9 +3874,10 @@ async function runSmartFromChat(preview: boolean) {
       const worker = choice
         ? `${providerNames[choice.connector]} · ${choice.model || "CLI default"}${choice.effort ? ` · ${effortLabel(choice.effort)}` : ""}. ${choice.reason}`
         : plan.reply ?? "Smart did not select a first step.";
-      result.textContent = plan.orchestrator
-        ? `Orchestrator: ${orchestratorLabel(plan.orchestrator)}${plan.orchestrator.connector !== request.orchestrator.connector
-          ? " (quota fallback)" : ""}. ${worker}` : worker;
+      const orchestrator = plan.orchestrator;
+      const fallback = orchestrator && (orchestrator.connector !== request.orchestrator.connector || orchestrator.model !== request.orchestrator.model);
+      result.textContent = orchestrator
+        ? `Orchestrator: ${orchestratorLabel(orchestrator)}${fallback ? " (quota fallback)" : ""}. ${worker}` : worker;
       result.hidden = false;
     } else {
       const id = await api.startSmart(request);

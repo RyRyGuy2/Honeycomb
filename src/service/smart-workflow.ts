@@ -135,15 +135,15 @@ export function createSmartWorkflows(options: {
         const wantsDeep = selected && (/^(high|xhigh|max|ultra)$/.test(selected.effort) ||
           (strengths?.length ? strengths : modelStrengths(selected.model, "")).includes("deep"));
         const preferred = wantsDeep ? { ...COORDINATE, strength: "deep" as const } : COORDINATE;
-        const excluded = [...activity.limited];
-        const route = smartCandidates(smart, automatic, preferred, excluded)[0]
-          ?? (wantsDeep ? smartCandidates(smart, automatic, COORDINATE, excluded)[0] : undefined);
+        const routing = { quotaLimited: activity.limited };
+        const route = smartCandidates(smart, automatic, preferred, routing)[0]
+          ?? (wantsDeep ? smartCandidates(smart, automatic, COORDINATE, routing)[0] : undefined);
         if (!route || !isAutomaticSmartConnector(route.connector)) break;
         coordinator = { ...await withEffort(route, preferred), connector: route.connector };
       }
       if (activity.stopped) throw new Error("The Smart workflow was stopped.");
       smart.orchestrator = coordinator;
-      if (selected && selected.connector !== coordinator.connector) {
+      if (selected && (selected.connector !== coordinator.connector || selected.model !== coordinator.model)) {
         (smart.orchestratorSwitches ??= []).push({ from: selected, to: coordinator });
         if (find(run.id)) {
           void touch(run);
@@ -182,11 +182,11 @@ export function createSmartWorkflows(options: {
   async function delegate(activity: Activity, task: SmartDelegation, catalog: readonly SmartCatalogEntry[]) {
     const { run } = activity;
     const smart = run.smart!;
-    const excluded = [...activity.limited];
+    const excluded: string[] = [];
     if (run.steps.some((step) => step.status === "skipped" && smart.selection[step.stepId]?.connector === "freebuff")) excluded.push("freebuff");
     let available = catalog;
     for (let retry = 0; retry < 2 && smart.attempts < MAX_SMART_ATTEMPTS; retry++) {
-      const route = smartCandidates(smart, available, task, excluded)[0];
+      const route = smartCandidates(smart, available, task, { excluded, quotaLimited: activity.limited })[0];
       if (!route) {
         if (retry) return "continue";
         throw new Error(`No available model matches the ${task.strength} step with the approved access and quota.`);
@@ -265,7 +265,6 @@ export function createSmartWorkflows(options: {
       }
       if (record.status === "completed" || task.edit) return "continue";
       if (limited) {
-        excluded.push(modelLimited ? `${choice.connector}:${choice.model}` : choice.connector);
         available = await options.available(smart.settings, true);
       } else {
         excluded.push(`${choice.connector}:${choice.model}`);
@@ -379,7 +378,7 @@ export function createSmartWorkflows(options: {
         const action = await next(activity, catalog);
         const orchestrator = activity.run.smart?.orchestrator;
         if (action.action !== "delegate") return { reply: action.reply, orchestrator };
-        const choice = smartCandidates(activity.run.smart!, catalog, action, [...activity.limited])[0];
+        const choice = smartCandidates(activity.run.smart!, catalog, action, { quotaLimited: activity.limited })[0];
         return choice ? { choice: await withEffort(choice, action), orchestrator }
           : { reply: "No available model matches the step with the approved access and quota.", orchestrator };
       } finally {

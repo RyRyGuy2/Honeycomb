@@ -94,6 +94,19 @@ test("prefers an advertised free model when capable and preserves stronger model
   assert.equal(smartCandidates(state({ settings: override }), entries, task())[0].model, "codex-max");
 });
 
+test("quota fallback recognizes separate providers behind the OpenCode CLI", () => {
+  const flint = "opencode/flint-40b-free";
+  const opencode = connector("opencode", flint, "opencode/big-pickle", "anthropic/sonnet", "opencode-go/fast-flash");
+  opencode.catalog.models[1].price = { input: 0, output: 0 };
+  opencode.quota = quota("opencode", 0);
+  const routing = { quotaLimited: new Set([`opencode:${flint}`]) };
+  const settings = parseSmartSettings({ allowOverage: true });
+
+  assert.deepEqual(smartCandidates(state({ settings }), [opencode], task(), routing).map(({ model }) => model), [
+    "anthropic/sonnet", "opencode/big-pickle", "opencode-go/fast-flash",
+  ]);
+});
+
 function service(replies, entries = catalog, slots = { allowed: true }) {
   const requests = [];
   const saved = [];
@@ -194,7 +207,7 @@ test("switches both orchestrator and worker away from a connector that reports a
 
 test("a model-specific free usage limit falls back to another model on the same connector", async () => {
   const onlyOpenCode = [connector("opencode", "opencode/flint-40b-free", "opencode/big-pickle")];
-  const { smart, requests } = service([
+  const { smart, requests, switches } = service([
     { run: { status: "failed", events: [{ type: "error", text: "Free usage limit reached. Switch models or subscribe." }] } },
     task(), "The repository uses a main process, renderer and services.", { action: "finish", reply: "Explained." },
   ], onlyOpenCode);
@@ -204,7 +217,32 @@ test("a model-specific free usage limit falls back to another model on the same 
   await waitFor(() => smart.find(id)?.status === "completed");
   assert.equal(requests[0].modelOverride, "opencode/flint-40b-free");
   assert.equal(requests[1].modelOverride, "opencode/big-pickle");
+  assert.deepEqual(switches.map(({ from, to }) => [from.model, to.model]), [["opencode/flint-40b-free", "opencode/big-pickle"]]);
   assert.equal(smart.find(id).smart.reply, "Explained.");
+});
+
+test("Smart prefers another backend for both planning and work after an OpenCode free usage limit", async () => {
+  const flint = "opencode/flint-40b-free";
+  const free = connector("opencode", flint, "opencode/beam-free", "opencode/big-pickle");
+  for (const model of free.catalog.models) model.price = { input: 0, output: 0 };
+  const entries = [free, catalog[1]];
+  const limit = { run: { status: "failed", events: [{ type: "error", text: "Internal error: Free usage limit reached. Switch models." }] } };
+  const instruction = task({ finishWithReply: true });
+  const selection = { ...request, orchestrator: { connector: "opencode", model: flint, effort: "" } };
+  const settings = parseSmartSettings(undefined);
+
+  const preview = service([limit, instruction], entries);
+  const plan = await preview.smart.preview(selection, undefined, "[]", settings);
+  assert.equal(plan.orchestrator.connector, "codex");
+  assert.equal(plan.choice.connector, "codex");
+  assert.deepEqual(preview.requests.map(({ providerId }) => providerId), ["opencode", "codex"]);
+  assert.equal(preview.smart.history().length, 0);
+
+  const run = service([limit, instruction, "Verified."], entries);
+  const id = run.smart.start(selection, undefined, "[]", settings);
+  await waitFor(() => run.smart.find(id)?.status === "completed");
+  assert.deepEqual(run.requests.map(({ providerId }) => providerId), ["opencode", "codex", "codex"]);
+  assert.equal(run.smart.find(id).smart.reply, "Verified.");
 });
 
 test("orchestrator failover carries forward completed results and skips known exhausted quota", async () => {
