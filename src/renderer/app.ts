@@ -165,7 +165,7 @@ let workflows: SavedWorkflow[] = [];
 let workflowTemplates: WorkflowDefinition[] = [];
 const workflowRuns = new Map<string, WorkflowRun>();
 const smartUi = createSmartUi(api, { connectors: () => connectors, runs: () => runs.values(), workflows: () => workflowRuns.values() });
-let smartSelected = false;
+let smartSelected = true;
 let selectedChatWorkflowId: string | undefined;
 let workflowView: WorkflowView = { kind: "solo" };
 const plannerProvider = get("workflow-plan-provider", HTMLSelectElement);
