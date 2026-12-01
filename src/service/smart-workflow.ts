@@ -192,6 +192,10 @@ export function createSmartWorkflows(options: {
         if (retry) return "continue";
         throw new Error(`No available model matches the ${task.strength} step with the approved access and quota.`);
       }
+      if (smart.settings.agentControl !== 2 &&
+          (route.connector !== task.connector || route.model !== task.model)) {
+        throw new Error("The approved worker is unavailable. Review a new proposal before continuing.");
+      }
       const choice = await withEffort(route, task);
       if (activity.stopped) return "cancelled";
       const earlier = results(run);
@@ -265,6 +269,7 @@ export function createSmartWorkflows(options: {
         return "completed";
       }
       if (record.status === "completed" || task.edit) return "continue";
+      if (smart.settings.agentControl !== 2) return "continue";
       if (limited) {
         available = await options.available(smart.settings, true);
       } else {
@@ -286,7 +291,9 @@ export function createSmartWorkflows(options: {
         for (let attempt = 0; attempt < 2; attempt++) {
           try {
             const messageCount = smart.messages?.length ?? 0;
-            const action = await next(activity, catalog, repair);
+            const approved = smart.approvedTask;
+            delete smart.approvedTask;
+            const action = approved ?? await next(activity, catalog, repair);
             if ((smart.messages?.length ?? 0) !== messageCount) break;
             if (action.action === "finish") {
               smart.reply = action.reply;
@@ -299,6 +306,19 @@ export function createSmartWorkflows(options: {
               return;
             }
             if (smart.attempts >= MAX_SMART_ATTEMPTS) throw new Error("Worker limit reached. Summarize what completed.");
+            if (!approved && smart.settings.agentControl !== 2) {
+              if (smart.settings.agentControl === 0) {
+                smart.pending = { kind: "question", question: "This task needs an agent. Agents are disabled in Settings. Enable proposals to review a worker before launching it." };
+              } else {
+                const route = smartCandidates(smart, catalog, action, { quotaLimited: activity.limited })[0];
+                if (!route) throw new Error("No available worker matches this task and project access.");
+                const choice = await withEffort(route, action);
+                smart.proposedTask = { ...action, connector: choice.connector, model: choice.model, effort: choice.effort ?? "" };
+                smart.pending = { kind: "question", question: `Proposed agent: ${action.title}. ${action.reason || "Use a suitable worker for this task."} Smart favors capable free or local workers to save paid usage. Review and approve before launching.` };
+              }
+              run.status = "waiting";
+              return;
+            }
             const outcome = await delegate(activity, action, catalog);
             if (outcome === "continue") break;
             if (outcome === "cancelled" || outcome === "completed") run.status = outcome;
@@ -400,6 +420,7 @@ export function createSmartWorkflows(options: {
       const directive = freebuffDirective(text);
       if (directive !== "default" && run.smart.freebuffDirective !== "exclude") run.smart.freebuffDirective = directive;
       if (run.smart.pending?.kind === "question") {
+        delete run.smart.proposedTask;
         delete run.smart.pending;
         advanceWhenIdle(run);
       } else void touch(run);
@@ -409,6 +430,10 @@ export function createSmartWorkflows(options: {
       if (run.status !== "waiting" || run.smart.pending?.kind !== "question") throw new Error("This workflow is not waiting for an answer.");
       const answer = typeof value === "string" ? value.trim() : "";
       if (!answer || answer.length > 2_000 || answer.includes("\0")) throw new Error("Enter an answer of up to 2,000 characters.");
+      if (run.smart.proposedTask) {
+        if (answer === "Approve agent") run.smart.approvedTask = run.smart.proposedTask;
+        delete run.smart.proposedTask;
+      }
       const directive = freebuffDirective(answer);
       if (directive !== "default" && run.smart.freebuffDirective !== "exclude") run.smart.freebuffDirective = directive;
       run.smart.answer = boundedText(`${run.smart.answer ?? ""}\nQuestion: ${run.smart.pending.question}\nAnswer: ${answer}`, 4_000);

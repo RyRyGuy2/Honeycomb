@@ -279,7 +279,23 @@ export function createSmartUi(api: HoneycombApi, sources: {
       tags.append(label);
       checks.set(strength, input);
     }
+    const control = node("input");
+    control.type = "range";
+    control.min = "0";
+    control.max = "2";
+    control.step = "1";
+    control.value = String(state.agentControl ?? 1);
+    const modes = ["Agents off", "Propose and ask", "Automatic agents"] as const;
+    const controlLabel = node("p", modes[state.agentControl ?? 1], "connector-note");
+    control.addEventListener("input", () => {
+      state.agentControl = Number(control.value) as 0 | 1 | 2;
+      controlLabel.textContent = modes[state.agentControl];
+      control.setAttribute("aria-valuetext", modes[state.agentControl]);
+    });
+    control.setAttribute("aria-valuetext", modes[state.agentControl ?? 1]);
     fields.replaceChildren(
+      field("Agent control", control), controlLabel,
+      node("p", "Smart proposes capable free or local agents to save paid usage. By default, each launch waits for your approval. Save to apply this setting to new Smart runs.", "connector-note"),
       node("h3", "Connector order"), ordering, field("Freebuff preference", policy), overageLabel,
       node("h3", "Model preferences"), strengthList,
       node("p", "Add a model ID from the connector’s catalog. For Freebuff, use the model name you see in /model.", "connector-note"),
@@ -372,6 +388,17 @@ export function createSmartUi(api: HoneycombApi, sources: {
       const resume = button("Resume", () => execute(() => api.resumeSmart(run.id), true));
       resume.disabled = busy;
       actions.append(resume);
+    } else if (run.smart.proposedTask && pending.kind === "question") {
+      const proposal = run.smart.proposedTask;
+      section.append(node("p", pending.question, "workflow-note"));
+      section.append(node("p", `${proposal.connector ?? "Suggested connector"} · ${proposal.model || "default model"} · ${proposal.mode}${proposal.edit ? " · Edit in worktree" : " · Read-only"}`, "workflow-note"));
+      const details = node("details");
+      details.append(node("summary", "Agent task"), node("p", proposal.prompt, "workflow-note"));
+      section.append(details);
+      const approve = button("Approve agent", () => execute(() => api.answerSmart({ runId: run.id, answer: "Approve agent" }), true));
+      approve.classList.add("button-primary");
+      approve.disabled = busy;
+      actions.append(approve, button("Decline", () => execute(() => api.answerSmart({ runId: run.id, answer: "Do not launch this agent. Answer directly or ask me what to do next." }), true)));
     } else {
       const reply = node("textarea", undefined, "workflow-input");
       reply.rows = 4;

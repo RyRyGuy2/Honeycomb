@@ -361,7 +361,7 @@ function renderControls() {
   if (!message && modelPending) message = saving ? `Saving ${provider?.name} model…` : `Loading ${provider?.name} models…`;
   if (!message && webSigningIn) message = "Finish signing in in the Copilot window.";
   if (!message && modelRequired && !chatModelField.value) message = "Choose a model or enter a model ID in Connectors.";
-  if (!message && smartSelected) message = "This model orchestrates the workflow and chooses which agents to launch.";
+  if (!message && smartSelected) message = "Smart answers directly or proposes agents to save paid usage.";
   if (workflow?.smart) {
     const accepting = workflow.status === "running" || workflow.status === "waiting";
     runButton.disabled = starting || !accepting || !promptField.value.trim() || promptField.value.trim().length > 2_000;

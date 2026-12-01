@@ -27,7 +27,7 @@ const request = { goal: "Resolve the reported issue", access: "chat",
 };
 
 function state(fields = {}) {
-  return { access: "chat", settings: parseSmartSettings(undefined), freebuffDirective: "default", ...fields };
+  return { access: "chat", settings: parseSmartSettings({ agentControl: 2 }), freebuffDirective: "default", ...fields };
 }
 
 function quota(id, remaining) {
@@ -162,7 +162,7 @@ test("uses chat context, repairs malformed decisions, and adapts the next model 
     task({ title: "Analyze parser design", strength: "deep", inputs: ["step-1"] }), "Reviewed cross-module behavior",
     { action: "finish", reply: "The parsing strategy needs a bounded cache." },
   ]);
-  const id = smart.start(request, undefined, '[{"user":"This runs on Windows"}]', parseSmartSettings(undefined));
+  const id = smart.start(request, undefined, '[{"user":"This runs on Windows"}]', parseSmartSettings({ agentControl: 2 }));
   await waitFor(() => smart.find(id)?.status === "completed");
   assert.equal(smart.find(id).smart.reply, "The parsing strategy needs a bounded cache.");
   assert.deepEqual(smart.find(id).definition.steps.map(({ providerId }) => providerId), ["opencode", "codex"]);
@@ -176,7 +176,7 @@ test("uses chat context, repairs malformed decisions, and adapts the next model 
 test("the composer selection controls the orchestrator while worker routing stays independent", async () => {
   const { smart, requests } = service([task(), "Verified", { action: "finish", reply: "Done." }]);
   const orchestrator = { connector: "codex", model: "codex-max", effort: "high" };
-  const id = smart.start({ ...request, orchestrator }, undefined, "[]", parseSmartSettings(undefined));
+  const id = smart.start({ ...request, orchestrator }, undefined, "[]", parseSmartSettings({ agentControl: 2 }));
   await waitFor(() => smart.find(id)?.status === "completed");
   assert.deepEqual(requests.map(({ providerId, modelOverride, effort }) => [providerId, modelOverride, effort]), [
     ["codex", "codex-max", "high"], ["opencode", "opencode-go/fast-flash", "medium"], ["codex", "codex-max", "high"],
@@ -185,7 +185,7 @@ test("the composer selection controls the orchestrator while worker routing stay
 
 test("a straightforward edit returns the worker's verified reply without another orchestrator call", async () => {
   const { smart, requests } = service([task({ mode: "code", edit: true, finishWithReply: true }), "Added the icon. Typecheck passed."]);
-  const id = smart.start({ ...request, access: "edit" }, { name: "Test", path: "C:/test" }, "[]", parseSmartSettings(undefined));
+  const id = smart.start({ ...request, access: "edit" }, { name: "Test", path: "C:/test" }, "[]", parseSmartSettings({ agentControl: 2 }));
   await waitFor(() => smart.find(id)?.status === "completed");
   assert.equal(requests.length, 2);
   assert.equal(requests[1].edit, true);
@@ -199,7 +199,7 @@ test("switches both orchestrator and worker away from a connector that reports a
     { run: { status: "failed", events: [{ type: "error", text: "Provider rate limit reached." }] } },
     task(), "The logs confirmed the issue.", { action: "finish", reply: "Evidence confirmed." },
   ]);
-  const id = smart.start(request, undefined, "[]", parseSmartSettings(undefined));
+  const id = smart.start(request, undefined, "[]", parseSmartSettings({ agentControl: 2 }));
   await waitFor(() => smart.find(id)?.status === "completed");
   assert.deepEqual(requests.map(({ providerId }) => providerId), ["opencode", "codex", "codex", "codex"]);
   assert.deepEqual(switches.map(({ from, to }) => [from.connector, to.connector]), [["opencode", "codex"]]);
@@ -213,7 +213,7 @@ test("a model-specific free usage limit falls back to another model on the same 
   ], onlyOpenCode);
   const id = smart.start({ ...request, goal: "Use flint 40b free to explain the repo",
     orchestrator: { connector: "opencode", model: "opencode/flint-40b-free", effort: "" } },
-  undefined, "[]", parseSmartSettings(undefined));
+  undefined, "[]", parseSmartSettings({ agentControl: 2 }));
   await waitFor(() => smart.find(id)?.status === "completed");
   assert.equal(requests[0].modelOverride, "opencode/flint-40b-free");
   assert.equal(requests[1].modelOverride, "opencode/big-pickle");
@@ -229,7 +229,7 @@ test("Smart prefers another backend for both planning and work after an OpenCode
   const limit = { run: { status: "failed", events: [{ type: "error", text: "Internal error: Free usage limit reached. Switch models." }] } };
   const instruction = task({ finishWithReply: true });
   const selection = { ...request, orchestrator: { connector: "opencode", model: flint, effort: "" } };
-  const settings = parseSmartSettings(undefined);
+  const settings = parseSmartSettings({ agentControl: 2 });
 
   const preview = service([limit, instruction], entries);
   const plan = await preview.smart.preview(selection, undefined, "[]", settings);
@@ -252,7 +252,7 @@ test("orchestrator failover carries forward completed results and skips known ex
     { action: "finish", reply: "Both screens are covered." },
   ]);
   const orchestrator = { connector: "codex", model: "codex-max", effort: "high" };
-  const id = smart.start({ ...request, orchestrator }, undefined, "[]", parseSmartSettings(undefined));
+  const id = smart.start({ ...request, orchestrator }, undefined, "[]", parseSmartSettings({ agentControl: 2 }));
   await waitFor(() => smart.find(id)?.status === "completed");
   assert.match(requests[3].prompt, /shared across two screens/);
   assert.equal(requests[3].providerId, "opencode");
@@ -261,7 +261,7 @@ test("orchestrator failover carries forward completed results and skips known ex
 
   const exhausted = service([{ action: "finish", reply: "Done." }],
     [catalog[0], { ...catalog[1], quota: quota("codex", 0) }]);
-  const fallback = exhausted.smart.start({ ...request, orchestrator }, undefined, "[]", parseSmartSettings(undefined));
+  const fallback = exhausted.smart.start({ ...request, orchestrator }, undefined, "[]", parseSmartSettings({ agentControl: 2 }));
   await waitFor(() => exhausted.smart.find(fallback)?.status === "completed");
   assert.deepEqual(exhausted.requests.map(({ providerId }) => providerId), ["opencode"]);
   assert.equal(exhausted.switches.length, 1);
@@ -270,7 +270,7 @@ test("orchestrator failover carries forward completed results and skips known ex
 test("parks a Freebuff handoff across restart without sending another notification", async () => {
   const slots = { allowed: true };
   const first = service([task()], catalog, slots);
-  const id = first.smart.start({ ...request, goal: "Use Freebuff to investigate" }, undefined, "[]", parseSmartSettings(undefined));
+  const id = first.smart.start({ ...request, goal: "Use Freebuff to investigate" }, undefined, "[]", parseSmartSettings({ agentControl: 2 }));
   await waitFor(() => !first.smart.busy() && first.notifications.length === 1);
   assert.equal(first.smart.pendingFreebuff(id).step.providerId, "freebuff");
   const second = service([{ action: "finish", reply: "Combined the manual findings." }], catalog, slots);
@@ -299,7 +299,7 @@ test("uses one worktree and supplies partial-change evidence before another edit
     { run: { worktree } },
     { action: "finish", reply: "Repaired the remaining failure." },
   ]);
-  const id = smart.start({ ...request, access: "edit" }, project, "[]", parseSmartSettings(undefined));
+  const id = smart.start({ ...request, access: "edit" }, project, "[]", parseSmartSettings({ agentControl: 2 }));
   await waitFor(() => smart.find(id)?.status === "completed");
   assert.equal(requests[3].worktreeId, "shared");
   assert.match(requests[2].prompt, /Partial changes: modified app.ts/);
@@ -312,7 +312,7 @@ test("follow-up during a direct worker reaches the next decision instead of bein
     task({ finishWithReply: true }), "Original work done",
     { action: "finish", reply: "Follow-up addressed" },
   ]);
-  const id = smart.start(request, undefined, "[]", parseSmartSettings(undefined));
+  const id = smart.start(request, undefined, "[]", parseSmartSettings({ agentControl: 2 }));
   await waitFor(() => requests.length === 2);
   smart.message(id, "Also explain the tests. No Freebuff.");
   await waitFor(() => smart.find(id)?.status === "completed");
@@ -328,11 +328,50 @@ test("follow-up supersedes an orchestrator decision made before the message", as
     { action: "finish", reply: "Stale answer" },
     { action: "finish", reply: "Updated answer" },
   ]);
-  const id = smart.start(request, undefined, "[]", parseSmartSettings(undefined));
+  const id = smart.start(request, undefined, "[]", parseSmartSettings({ agentControl: 2 }));
   await waitFor(() => requests.length === 1);
   assert.throws(() => smart.message(id, " "), /Enter a message/);
   smart.message(id, "New requirement");
   await waitFor(() => smart.find(id)?.status === "completed");
   assert.equal(smart.find(id).smart.reply, "Updated answer");
   assert.match(requests[1].prompt, /New requirement/);
+});
+
+
+test("Smart defaults to proposing agents and launches only the approved worker", async () => {
+  const settings = parseSmartSettings(undefined);
+  assert.equal(settings.agentControl, 1);
+  const { smart, requests } = service([task({ finishWithReply: true }), "Approved work done"]);
+  const id = smart.start(request, undefined, "[]", settings);
+  await waitFor(() => smart.find(id)?.status === "waiting");
+  assert.equal(requests.length, 1);
+  assert.ok(smart.find(id).smart.proposedTask);
+  assert.match(smart.find(id).smart.pending.question, /save paid usage/);
+  smart.answer(id, "Approve agent");
+  await waitFor(() => smart.find(id)?.status === "completed");
+  assert.equal(requests.length, 2);
+  assert.equal(smart.find(id).smart.reply, "Approved work done");
+});
+
+test("declining a proposal does not launch its worker", async () => {
+  const { smart, requests } = service([task(), { action: "finish", reply: "Direct answer" }]);
+  const id = smart.start(request, undefined, "[]", parseSmartSettings(undefined));
+  await waitFor(() => smart.find(id)?.status === "waiting");
+  smart.answer(id, "Do not launch this agent. Answer directly.");
+  await waitFor(() => smart.find(id)?.status === "completed");
+  assert.equal(requests.length, 2);
+  assert.equal(smart.find(id).steps.length, 0);
+});
+
+test("disabled agents cannot launch workers and direct answers need no approval", async () => {
+  const { smart, requests } = service([task()]);
+  const id = smart.start(request, undefined, "[]", parseSmartSettings({ agentControl: 0 }));
+  await waitFor(() => smart.find(id)?.status === "waiting");
+  assert.equal(requests.length, 1);
+  assert.equal(smart.find(id).smart.proposedTask, undefined);
+  assert.match(smart.find(id).smart.pending.question, /disabled/);
+  const direct = service([{ action: "finish", reply: "Hello" }]);
+  const directId = direct.smart.start(request, undefined, "[]", parseSmartSettings(undefined));
+  await waitFor(() => direct.smart.find(directId)?.status === "completed");
+  assert.equal(direct.requests.length, 1);
 });

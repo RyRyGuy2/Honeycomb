@@ -331,7 +331,24 @@ export type SmartStrength = "fast" | "coding" | "deep";
 export type SmartBilling = "free" | "included" | "metered";
 export type SmartFreebuffPolicy = "fallback" | "prefer" | "explicit" | "off";
 
+export interface SmartDelegation {
+  action: "delegate";
+  title: string;
+  prompt: string;
+  strength: SmartStrength;
+  mode: "chat" | "code";
+  edit: boolean;
+  model: string;
+  connector?: SmartConnector;
+  effort: string;
+  reason: string;
+  inputs: string[];
+  finishWithReply?: boolean;
+}
+
+
 export interface SmartSettings {
+  agentControl: 0 | 1 | 2;
   order: SmartConnector[];
   disabled: SmartConnector[];
   freebuff: SmartFreebuffPolicy;
@@ -371,6 +388,8 @@ export interface SmartRunState {
   orchestratorSwitches?: { from: SmartOrchestrator; to: SmartOrchestrator }[];
   reply?: string;
   replyFrom?: SmartConnector;
+  proposedTask?: SmartDelegation;
+  approvedTask?: SmartDelegation;
   answer?: string;
   messages?: Array<{ text: string; sentAt: string }>;
   pending?: { kind: "question"; question: string } | { kind: "freebuff"; stepId: string; prompt: string; finishWithReply?: boolean };
