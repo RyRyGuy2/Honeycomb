@@ -165,7 +165,7 @@
                   </div>
                 </details>
                 <details class="composer-menu" id="composer-settings-menu">
-                  <summary>Settings</summary>
+                  <summary id="composer-settings-summary">Smart · Read-only</summary>
                   <div class="composer-menu-panel" aria-label="Chat settings">
                 <button type="button" id="smart-mode" class="button button-small" aria-pressed="true">Smart</button>
                 <div id="composer-access" hidden>
@@ -174,6 +174,16 @@
                     <option value="review">Read-only</option>
                     <option value="edit" id="project-access-edit">Edit in worktree</option>
                   </select>
+                </div>
+                <div id="composer-timeout-control">
+                  <label for="run-timeout">Run time limit</label>
+                  <select id="run-timeout" class="composer-select">
+                    <option value="300000">5 minutes</option>
+                    <option value="600000">10 minutes</option>
+                    <option value="1200000">20 minutes</option>
+                    <option value="1800000">30 minutes</option>
+                  </select>
+                  <p class="connector-note">Stops the agent when time is up. Worktree changes stay available for review.</p>
                 </div>
                   </div>
                 </details>
@@ -437,6 +447,11 @@
     <dialog id="freebuff-terminal-dialog" class="freebuff-terminal-dialog" aria-labelledby="freebuff-terminal-title">
       <h2 id="freebuff-terminal-title">Freebuff</h2>
       <p id="freebuff-terminal-instructions" class="connector-note"></p>
+      <ol class="handoff-steps" aria-label="Freebuff handoff steps">
+        <li id="terminal-step-model">Paste <code>/model</code> into Freebuff and press Enter.</li>
+        <li id="terminal-step-task">Choose a model. Then paste the copied task and press Enter.</li>
+        <li>Wait for the answer, copy it, then close this terminal and paste the answer into the handoff.</li>
+      </ol>
       <div id="freebuff-terminal-screen" class="freebuff-terminal-screen"></div>
       <p id="freebuff-terminal-status" class="chat-status" role="status"></p>
       <div class="workflow-actions">

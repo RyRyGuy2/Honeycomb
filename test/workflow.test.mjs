@@ -338,7 +338,11 @@ test("runner runs steps in order and hands results to the next step", async () =
 test("a Freebuff subagent copies its prompt, waits for a reply, and hands that reply to the next step", async () => {
   const runs = fakeRuns();
   const copied = [];
-  const runner = createWorkflowRunner({ runs, onFreebuffHandoff: (prompt) => copied.push(prompt) });
+  const notifiedRuns = [];
+  const runner = createWorkflowRunner({ runs, onFreebuffHandoff: (prompt, runId) => {
+    copied.push(prompt);
+    notifiedRuns.push(runId);
+  } });
   const definition = validateWorkflow(workflow({ steps: [
     agent({ id: "draft", mode: "chat" }),
     agent({ id: "freebuff-review", providerId: "freebuff", mode: "chat", inputs: ["draft"] }),
@@ -351,6 +355,7 @@ test("a Freebuff subagent copies its prompt, waits for a reply, and hands that r
   await until(() => record.status === "waiting");
   assert.equal(runs.requests.length, 1);
   assert.equal(copied.length, 1);
+  assert.deepEqual(notifiedRuns, [runId]);
   assert.equal(runner.freebuffPrompt(handoff), copied[0]);
   assert.match(copied[0], /Focus on accessibility\./);
   assert.match(copied[0], /Initial draft/);

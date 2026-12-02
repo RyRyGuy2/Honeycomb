@@ -79,7 +79,7 @@ export function createSmartUi(api: HoneycombApi, sources: {
   let quotaBusy = false;
   let settings: SmartSettings | undefined;
   let settingsBusy = false;
-  const drafts = new Map<string, { reply: string; model: string; error: string }>();
+  const drafts = new Map<string, { reply: string; model: string; error: string; notice: string }>();
   const working = new Set<string>();
   const dialog = elem<HTMLDialogElement>("freebuff-terminal-dialog");
   const screen = elem("freebuff-terminal-screen");
@@ -324,9 +324,20 @@ export function createSmartUi(api: HoneycombApi, sources: {
       return;
     }
     if (event.data) terminal.view.write(event.data);
-    if (event.state === "copied") terminalStatus.textContent = "Task copied. Choose the model, then paste and send the task.";
+    if (event.state === "copied") {
+      terminalStatus.textContent = "Task copied. Finish selecting the model, then paste and send the task.";
+      terminalStep("task");
+    }
     if (event.state === "clipboard-error") terminalStatus.textContent = "Could not copy automatically. Use Copy task.";
     if (event.state === "closed") terminalStatus.textContent = "Freebuff closed. Return to the handoff to submit the reply or reopen it.";
+  }
+
+  function terminalStep(step: "model" | "task") {
+    for (const name of ["model", "task"] as const) {
+      const item = elem(`terminal-step-${name}`);
+      if (name === step) item.setAttribute("aria-current", "step");
+      else item.removeAttribute("aria-current");
+    }
   }
 
   async function openTerminal(runId: string, model: string) {
@@ -341,6 +352,7 @@ export function createSmartUi(api: HoneycombApi, sources: {
       elem("freebuff-terminal-instructions").textContent =
         `Recommended model: ${model || "Freebuff default"}. Paste /model and press Enter, then select the model and paste the task.`;
       terminalStatus.textContent = "/model copied.";
+      terminalStep("model");
       dialog.showModal();
       view.open(screen);
       let enter = false;
@@ -367,16 +379,19 @@ export function createSmartUi(api: HoneycombApi, sources: {
   function controls(run: WorkflowRun, rerender: () => void, busy: boolean) {
     if (!run.smart || run.status !== "waiting") return;
     const pending = run.smart.pending;
-    const draft = drafts.get(run.id) ?? { reply: "", model: "", error: "" };
+    const draft = drafts.get(run.id) ?? { reply: "", model: "", error: "", notice: "" };
     drafts.set(run.id, draft);
     const section = node("section", undefined, "gate-controls");
     const actions = node("div", undefined, "workflow-actions");
     const error = node("p", draft.error, "workflow-error");
     error.setAttribute("role", "status");
+    const notice = node("p", draft.notice, "workflow-note");
+    notice.setAttribute("role", "status");
     const execute = (call: () => Promise<unknown>, clear?: boolean) => {
       if (working.has(run.id)) return;
       working.add(run.id);
       draft.error = "";
+      draft.notice = "";
       rerender();
       void call().then(() => {
         if (clear) drafts.delete(run.id);
@@ -409,16 +424,30 @@ export function createSmartUi(api: HoneycombApi, sources: {
       } else {
         const model = run.smart.selection[pending.stepId]?.model ?? "";
         section.append(node("p", `Freebuff is ready when you are. Recommended model: ${model || "Freebuff default"}.`, "workflow-note"));
+        const steps = node("ol", undefined, "handoff-steps");
+        for (const text of ["Open Freebuff, paste /model and press Enter.",
+          "Choose the recommended model. The task is copied when you submit /model in the embedded terminal; paste and send it after selecting the model.",
+          "Copy the completed answer, close the terminal, and paste the answer below. Submit reply to continue."]) {
+          steps.append(node("li", text));
+        }
+        section.append(steps);
         const actual = node("input", undefined, "workflow-input");
         actual.value = draft.model;
         actual.maxLength = 200;
         actual.addEventListener("input", () => { draft.model = actual.value; });
         section.append(field("Model used (optional)", actual), field("Freebuff reply", reply));
         reply.maxLength = 16_000;
+        reply.placeholder = "Paste Freebuff’s completed answer here…";
+        const copyText = (item: "model" | "task") => execute(async () => {
+          await api.copySmartFreebuff({ runId: run.id, item });
+          draft.notice = item === "model"
+            ? "/model copied. Paste it in Freebuff, select the model, then use Copy task."
+            : "Task copied. Paste and send it in Freebuff.";
+        });
         actions.append(
           button("Open Freebuff", () => execute(() => openTerminal(run.id, model))),
-          button("Copy /model", () => execute(() => api.copySmartFreebuff({ runId: run.id, item: "model" }))),
-          button("Copy task", () => execute(() => api.copySmartFreebuff({ runId: run.id, item: "task" }))),
+          button("Copy /model", () => copyText("model")),
+          button("Copy task", () => copyText("task")),
           button("Use another connector", () => execute(() => api.rerouteSmart(run.id), true)),
         );
       }
@@ -431,7 +460,7 @@ export function createSmartUi(api: HoneycombApi, sources: {
       actions.append(submit);
     }
     if (working.has(run.id)) for (const control of actions.querySelectorAll("button")) control.disabled = true;
-    section.append(actions, error);
+    section.append(actions, notice, error);
     return section;
   }
 
@@ -450,6 +479,7 @@ export function createSmartUi(api: HoneycombApi, sources: {
       if (!terminal) return;
       void api.copySmartFreebuff({ runId: terminal.runId, item }).then(() => {
         terminalStatus.textContent = item === "model" ? "/model copied." : "Task copied.";
+        terminalStep(item);
         terminal?.view.focus();
       }).catch((error) => { terminalStatus.textContent = errorText(error); });
     });

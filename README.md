@@ -29,13 +29,13 @@ Use **Settings → Factory reset** to clear Honeycomb’s local history, saved w
 
 ### Run a Smart workflow
 
-Smart is on by default in the Chats composer. Open the model menu to choose the connector, model, and reasoning level. Open the composer’s **Settings** menu to switch Smart off or change project access between **Read-only** and **Edit in worktree**. Send follow-ups during a Smart run to guide its next decision.
+Smart is on by default in the Chats composer. Open the model menu to choose the connector, model, and reasoning level. The composer’s **Settings** menu shows whether the next run uses **Smart** or **Solo** and its project access. Switch Smart off to use Solo; in a Solo Code chat, choose a per-chat time limit of 5, 10, 20, or 30 minutes (5 minutes by default). Workflow steps have their own time limits. Send follow-ups during a Smart run to guide its next decision.
 
 Smart answers directly when it can, or proposes a worker and waits for **Approve agent** before launching it. Proposals explain how capable free or local workers can save paid usage. Under **Settings → Smart routing**, the **Agent control** slider offers **Agents off**, **Propose and ask** (the default), and **Automatic agents**. Save the setting to apply it to new runs. Automatic mode lets Smart launch workers as needed.
 
 Smart uses quota information to conserve paid usage. If the orchestrator hits its limit, Smart picks another available model, keeps the completed results, and shows the switch in the workflow and a desktop notification. In **Settings → Smart routing**, you can also change the connector order, set model strengths and billing preferences, and configure when to use Freebuff. Say “no Freebuff” in the request to exclude it for that run.
 
-When Smart reaches a Freebuff step on Windows, it sends a notification and parks the workflow. Choose **Open Freebuff** whenever you’re ready. Honeycomb copies `/model` before opening the terminal. Paste it and press Enter to open the model picker and copy the task, then select the model, paste the task, and send it. Submit the completed reply in Honeycomb to continue. You can close the app and return to a parked handoff later.
+When Smart reaches a Freebuff step on Windows, it sends a notification and parks the workflow. Choose **Open Freebuff** whenever you’re ready. Honeycomb copies `/model` before opening the terminal. Paste it and press Enter to open the model picker and copy the task, then select the model, paste the task, and send it. The always-on-top **Freebuff guide** shows the current step and instructions. Close it with its title-bar close button; reopen it with **Copy /model**, **Copy task**, or **Copy Freebuff prompt** on the handoff. Honeycomb also notifies you when a task or workflow prompt has been copied and when a workflow is waiting for a reply. Submit the completed reply in Honeycomb to continue. You can close the app and return to a parked handoff later.
 
 ### Plan a workflow
 
@@ -57,7 +57,7 @@ Choose **Copilot Web** if you want chats to run in a hidden browser. Select **Si
 
 ### Code runs
 
-Use Code with trusted local folders. In read-only review, Codex uses its read-only sandbox. OpenCode uses agent permissions for project reads and searches. Claude Code gets only its Read, Grep and Glob tools, denies `.env` reads, loads no MCP servers, slash commands or project `.claude` settings and hooks, and keeps no session on disk. Your user-level Claude Code settings and hooks still apply. Your selected CLI can send the prompt and relevant code to its configured model. Responses stream into the transcript, and adjacent tool steps are expandable. Each CLI run has a five-minute limit. Honeycomb saves projects and transcripts locally and shows the three newest chats per project until you expand the list.
+Use Code with trusted local folders. In read-only review, Codex uses its read-only sandbox. OpenCode uses agent permissions for project reads and searches. Claude Code gets only its Read, Grep and Glob tools, denies `.env` reads, loads no MCP servers, slash commands or project `.claude` settings and hooks, and keeps no session on disk. Your user-level Claude Code settings and hooks still apply. Your selected CLI can send the prompt and relevant code to its configured model. Responses stream into the transcript, and adjacent tool steps are expandable. Solo Code runs default to five minutes; choose a 5, 10, 20, or 30 minute limit for each chat in the composer’s **Settings** menu. Workflow steps use their separately configured time limits. Honeycomb saves projects and transcripts locally and shows the three newest chats per project until you expand the list.
 
 Honeycomb gives each OpenCode review a temporary in-memory database. OpenCode loads its global model settings and saved provider credentials for the run. [OpenCode database setting](https://github.com/anomalyco/opencode/blob/v1.14.20/packages/opencode/src/storage/db.ts#L33-L38)
 
@@ -76,6 +76,16 @@ On Windows, choose **Freebuff** as the connector in a new Code chat. The first h
 Run `npm test` to verify release selection, download integrity, model discovery, rate-limit handling, and worktree editing.
 
 When you switch connectors after a Freebuff handoff, Honeycomb attaches the latest completed Freebuff exchange to your next message. The receiving chat keeps the prompt and reply as context for follow-ups, including model changes. Click **Use reply** on a worktree card to attach its exchange to the current draft, or **Remove Freebuff attachment** to send without it. For a full transcript, use **Copy export command** in the worktree card, run the command in Freebuff, then attach the export from Honeycomb.
+
+## Build a Windows release
+
+On Windows, run `npm ci` and `npm run dist:win`. The `release/` folder contains an installer (`Honeycomb-Setup-0.1.0-x64.exe`) and a ZIP of the app. To use the ZIP, extract the entire archive and open `Honeycomb.exe`. Node.js is bundled with the app; coding connectors and Git still need to be installed separately.
+
+The GitHub **Windows release** workflow can also build these files: open **Actions → Windows release → Run workflow** and download the **Honeycomb-Windows** artifact when it completes.
+
+To prepare a GitHub release, set `package.json` and its lockfile to the intended version, commit and push the changes, then push a matching tag (for example, `v0.1.0`). The workflow runs the tests, builds the installer and ZIP, adds SHA-256 checksums, and creates a **draft** in [GitHub Releases](https://github.com/RyRyGuy2/Honeycomb/releases). Review the draft and publish it when ready. A mismatched tag and package version stops the workflow.
+
+These builds are unsigned. Windows may show an unknown-publisher warning. Code signing requires a signing certificate; automatic app updates are not configured.
 
 ## Project layout
 

@@ -41,7 +41,7 @@ export function createWorkflowRunner(options: {
   runs: WorkflowRunService;
   save?: (runs: readonly WorkflowRun[]) => void;
   publish?: (run: WorkflowRun) => void;
-  onFreebuffHandoff?: (prompt: string) => void;
+  onFreebuffHandoff?: (prompt: string, runId: string) => void;
 }) {
   const { runs } = options;
   const history: WorkflowRun[] = [];
@@ -102,7 +102,7 @@ export function createWorkflowRunner(options: {
       step.status = "waiting";
       run.status = "waiting";
       touch(run);
-      options.onFreebuffHandoff?.(prompt);
+      options.onFreebuffHandoff?.(prompt, run.id);
     });
     freebuffHandoffs.delete(run.id);
     step.finishedAt = new Date().toISOString();

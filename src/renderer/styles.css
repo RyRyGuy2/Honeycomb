@@ -1097,3 +1097,11 @@ textarea.workflow-input { resize: vertical; line-height: 1.5; }
 @media (max-width: 600px) { .composer-menu > summary { max-width: 150px; } }
 
 #composer-settings-menu .composer-menu-panel { left: auto; right: 0; }
+
+#composer-timeout-control { display: grid; gap: 8px; }
+#composer-timeout-control > label { color: var(--muted); font-size: 12px; }
+.handoff-steps { margin: 0; padding-left: 23px; color: var(--muted); font-size: 12px; line-height: 1.6; }
+.handoff-steps li { padding: 3px 0 3px 3px; }
+.handoff-steps [aria-current="step"] { color: var(--text); font-weight: 600; }
+.freebuff-terminal-dialog .handoff-steps { max-width: 720px; }
+.freebuff-terminal-dialog .workflow-actions { flex-wrap: wrap; }

@@ -64,6 +64,7 @@ const connectionClear = get("chat-connection-clear", HTMLInputElement);
 const connectionManual = get("chat-connection-manual", HTMLInputElement);
 const runButton = get("run-task", HTMLButtonElement);
 const accessPicker = get("project-access", HTMLSelectElement);
+const timeoutPicker = get("run-timeout", HTMLSelectElement);
 const editAccessOption = get("project-access-edit", HTMLOptionElement);
 const chatStatus = get("chat-status");
 const modeButtons = document.querySelectorAll<HTMLButtonElement>("[data-mode]");
@@ -116,6 +117,7 @@ let codexChatModel = "";
 const drafts = new Map<string, string>();
 const freebuffAttachments = new Map<string, FreebuffAttachment>();
 const editAccess = new Set<string>();
+const runTimeouts = new Map<string, string>();
 let draftKey: string | undefined;
 const lastChatByMode: Partial<Record<WorkspaceMode, string | undefined>> = {};
 let projects: ProjectFolder[] = [];
@@ -343,6 +345,15 @@ function renderControls() {
   accessPicker.title = canEdit ? "Choose whether to review or edit in a separate Git worktree." : "This connector supports read-only review in Honeycomb.";
   editAccessOption.disabled = !canEdit;
   accessPicker.value = editing ? "edit" : "review";
+  get("composer-timeout-control").hidden = smartSelected || freebuff || Boolean(workflow) || !isCliProvider(providerId);
+  timeoutPicker.disabled = busy || choosing;
+  const savedTimeout = chatTurns().at(-1)?.timeoutMs;
+  const timeoutChoice = (draftKey && runTimeouts.get(draftKey)) || String(savedTimeout ?? 300_000);
+  timeoutPicker.value = [...timeoutPicker.options].some((option) => option.value === timeoutChoice) ? timeoutChoice : "300000";
+  get("composer-settings-summary").textContent = [
+    smartSelected ? "Smart" : "Solo",
+    mode === "code" ? freebuff ? "Freebuff handoff" : editing ? "Edit in worktree" : "Read-only" : "Chat",
+  ].join(" · ");
   get("send-label").textContent = workflowInvocation ? "Run workflow" : smartSelected ? "Run Smart" : freebuff ? (resumeFreebuff ? "Continue in Freebuff" : "Open in Freebuff")
     : editing ? "Send edit" : selectedChatId || mode === "chat" ? "Send" : "Run task";
   chatStatus.dataset.error = String(Boolean(actionError));
@@ -355,7 +366,8 @@ function renderControls() {
       : `${active.providerName} is ${statusLabels[active.status].toLowerCase()}.`;
   }
   if (!message && smartSelected && workflowsBusy()) message = "A workflow is running.";
-  if (!message && freebuff) message = worktreeBusy ? "Working on the Freebuff handoff…" : "Paste and send the copied prompt in Freebuff.";
+  if (!message && freebuff) message = worktreeBusy ? "Opening Freebuff and copying your prompt…"
+    : "Write a task, then choose Open in Freebuff. Honeycomb will copy it and show the next steps.";
   if (!message && provider?.status === "checking") message = `Checking for ${provider.name}…`;
   if (!message && provider?.status !== "detected") message = `${provider?.name ?? "The connector"} is unavailable. See Connectors for details.`;
   if (!message && modelPending) message = saving ? `Saving ${provider?.name} model…` : `Loading ${provider?.name} models…`;
@@ -1403,6 +1415,10 @@ function renderDetails(run: Run | undefined) {
   usage.append(totals.length ? facts(totals) : element("p", "empty-details", emptyUsage));
 
   const details: Array<[string, string]> = run.folder ? [["Project", run.folder.name], ["Workflow", "Solo"]] : [];
+  if (isCliProvider(run.providerId)) {
+    const minutes = (run.timeoutMs ?? 300_000) / 60_000;
+    details.push(["Time limit", `${number.format(minutes)} ${minutes === 1 ? "minute" : "minutes"}`]);
+  }
   if (run.worktree) {
     details.push(
       ["Branch", run.worktree.branch],
@@ -3408,7 +3424,14 @@ function freebuffHandoffControls(record: WorkflowRun, stepId: string) {
     submit.disabled = workflowBusy || !area.value.trim();
   });
   actions.append(copy, submit);
-  section.append(notice, workflowField("Freebuff reply", area), actions);
+  const steps = element("ol", "handoff-steps");
+  for (const text of ["Copy the task using Copy Freebuff prompt below.",
+    "Switch to Freebuff, paste the task and send it. Wait for the completed answer.",
+    "Copy the answer back here, then choose Submit reply and continue."]) {
+    steps.append(element("li", "", text));
+  }
+  area.placeholder = "Paste Freebuff’s completed answer here…";
+  section.append(notice, steps, workflowField("Freebuff reply", area), actions);
   return section;
 }
 
@@ -3805,6 +3828,11 @@ accessPicker.addEventListener("change", () => {
   actionError = "";
   renderControls();
 });
+timeoutPicker.addEventListener("change", () => {
+  if (draftKey) runTimeouts.set(draftKey, timeoutPicker.value);
+  actionError = "";
+  renderControls();
+});
 thinkingField.addEventListener("change", () => {
   const provider = chatProviderId();
   const space = mode === "chat" && provider === "codex" ? "chat-codex" : provider;
@@ -3826,6 +3854,7 @@ async function startTask() {
   try {
     const runId = await api.startRun({
       providerId: connector.id, conversationId: chatId, prompt: draft, effort: thinkingField.value, model: chatModelField.value,
+      ...(isCliProvider(connector.id) ? { timeoutMs: Number(timeoutPicker.value) } : {}),
       ...(edit ? { edit: true } : {}),
       ...(freebuff ? { freebuff } : {}),
     });
@@ -3836,6 +3865,10 @@ async function startTask() {
       editAccess.add(`chat:${runId}`);
     }
     selectedChatId = chatId ?? runId;
+    if (key && !chatId) {
+      const timeLimit = runTimeouts.get(key);
+      if (timeLimit) runTimeouts.set(`chat:${runId}`, timeLimit);
+    }
     if (mode === "code") newProjectPath = undefined;
   } catch (error) {
     showError(error);

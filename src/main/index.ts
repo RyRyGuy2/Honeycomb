@@ -20,6 +20,7 @@ import { applyFactoryReset, requestFactoryReset } from "../service/factory-reset
 import { runProcess } from "../service/process.js";
 import { FREEBUFF_EXPORT_PATTERN, findFreebuffCommand, findFreebuffTerminal, findFreebuffTranscript, openFreebuffTerminal, readFreebuffTranscript, readSavedFreebuffExchange, readSavedFreebuffExchanges } from "../service/freebuff.js";
 import { createFreebuffSessions } from "../service/freebuff-session.js";
+import { createFreebuffHelper } from "./freebuff-helper.js";
 import { createConnectorQuotas } from "../service/connector-quota.js";
 import { createRunService } from "../service/runs.js";
 import { createSmartWorkflows } from "../service/smart-workflow.js";
@@ -174,11 +175,33 @@ const smartRunStore = createWorkflowRunStore(() => join(app.getPath("userData"),
 const smartSettingsPath = () => join(app.getPath("userData"), "smart-settings.json");
 let smartSettings = parseSmartSettings(undefined);
 let settingsWrites = Promise.resolve();
+const freebuffHelper = createFreebuffHelper();
+const freebuffTerminalRuns = new Map<string, string>();
 const freebuffSessions = createFreebuffSessions({
   copy: (text) => clipboard.writeText(text),
-  send: (event) => send("honeycomb:freebuff-terminal", event),
+  send: (event) => {
+    send("honeycomb:freebuff-terminal", event);
+    const runId = freebuffTerminalRuns.get(event.id);
+    if (!runId) return;
+    if (event.state === "copied" || event.state === "clipboard-error") {
+      freebuffHelper.show(event.state === "copied" ? "task" : "task-error", runId);
+      if (event.state === "copied") {
+        try {
+          if (Notification.isSupported()) {
+            const notice = new Notification({ title: "Freebuff task copied", body: "Select the model, then paste and send the task in Freebuff." });
+            notice.on("click", () => showSmartWorkflow(runId));
+            notice.on("close", () => orchestratorNotifications.delete(notice));
+            orchestratorNotifications.add(notice);
+            notice.show();
+          }
+        } catch (error) { console.error("Could not show the Freebuff task notification", error); }
+      }
+    }
+    if (event.state === "closed") freebuffTerminalRuns.delete(event.id);
+  },
 });
 const smartNotifications = new Map<string, Notification>();
+const workflowNotifications = new Map<string, Notification>();
 const orchestratorNotifications = new Set<Notification>();
 
 function showSmartWorkflow(runId: string) {
@@ -189,8 +212,15 @@ function showSmartWorkflow(runId: string) {
 const workflowRuns = createWorkflowRunner({
   runs,
   save: (records) => { void workflowRunStore.save(records); },
-  publish: (run) => send("honeycomb:workflow-changed", { type: "run", run } satisfies WorkflowChange),
-  onFreebuffHandoff(prompt) {
+  publish(run) {
+    if (run.status !== "waiting" || !run.steps.some((step) => step.status === "waiting" && run.definition.steps.some((definition) => definition.id === step.stepId && definition.kind === "agent" && definition.providerId === "freebuff"))) {
+      workflowNotifications.get(run.id)?.close();
+      workflowNotifications.delete(run.id);
+      freebuffHelper.close(run.id);
+    }
+    send("honeycomb:workflow-changed", { type: "run", run } satisfies WorkflowChange);
+  },
+  onFreebuffHandoff(prompt, runId) {
     let copied = false;
     try {
       clipboard.writeText(prompt);
@@ -198,6 +228,7 @@ const workflowRuns = createWorkflowRunner({
     } catch (error) {
       console.error("Could not copy the Freebuff workflow prompt", error);
     }
+    if (copied) freebuffHelper.show("workflow", runId);
     try {
       if (!Notification.isSupported()) return;
       const notice = new Notification({
@@ -205,10 +236,9 @@ const workflowRuns = createWorkflowRunner({
         body: copied ? "Prompt copied. Paste and send it in Freebuff, then return with the reply."
           : "Open the workflow run to copy the prompt, then send it in Freebuff.",
       });
-      notice.on("click", () => {
-        mainWindow?.show();
-        mainWindow?.focus();
-      });
+      notice.on("click", () => showSmartWorkflow(runId));
+      notice.on("close", () => workflowNotifications.delete(runId));
+      workflowNotifications.set(runId, notice);
       notice.show();
     } catch (error) {
       console.error("Could not show the Freebuff workflow notification", error);
@@ -226,6 +256,7 @@ const smartWorkflows = createSmartWorkflows({
     if (run.smart?.pending?.kind !== "freebuff") {
       smartNotifications.get(run.id)?.close();
       smartNotifications.delete(run.id);
+      freebuffHelper.close(run.id);
     }
     send("honeycomb:workflow-changed", { type: "run", run } satisfies WorkflowChange);
   },
@@ -515,6 +546,7 @@ function registerHandlers() {
     if (response !== 1 || window.isDestroyed() || quitting) return false;
     ensureIdle();
     resetting = true;
+    freebuffHelper.close();
     try {
       await requestFactoryReset(app.getPath("userData"));
     } catch (error) {
@@ -565,6 +597,18 @@ function registerHandlers() {
       if (!await workspace.save(workspaceState())) throw new Error("Could not save the Freebuff worktree.");
       if (prompt.trim()) clipboard.writeText(prompt);
       await openFreebuffTerminal(target, record.path, resume);
+      freebuffHelper.show(prompt.trim() ? "manual" : "manual-empty", `manual:${record.id}`);
+      if (prompt.trim()) {
+        try {
+          if (Notification.isSupported()) {
+            const notice = new Notification({ title: "Freebuff prompt copied", body: "When Freebuff is ready, paste and send your prompt." });
+            notice.on("click", () => { mainWindow?.show(); mainWindow?.focus(); });
+            notice.on("close", () => orchestratorNotifications.delete(notice));
+            orchestratorNotifications.add(notice);
+            notice.show();
+          }
+        } catch (error) { console.error("Could not show the Freebuff prompt notification", error); }
+      }
       return record;
     } finally {
       openingFreebuff = false;
@@ -693,7 +737,7 @@ function registerHandlers() {
     if (mode !== workspaceMode || (project && folder?.path !== project.path)) throw new Error("The selected project changed. Try again.");
     if (workflowIsBusy()) throw new Error("Finish or stop the running workflow first.");
     const { providerId, prompt, conversationId, effort, model, edit } = payload;
-    return runs.start(project, { providerId, prompt, conversationId, effort, model, edit, mode: workspaceMode }, freebuffContext);
+    return runs.start(project, { providerId, prompt, conversationId, effort, model, edit, mode: workspaceMode, timeoutMs: payload.timeoutMs }, freebuffContext);
   });
   handle("continue-run", async (value) => {
     if (mode !== "code" || !folder) throw new Error("Choose a project in Code to continue a run.");
@@ -846,7 +890,10 @@ function registerHandlers() {
     requireIdleWorktree(id);
     if (typeof token !== "string" || !/^[0-9a-f]{64}$/.test(token)) throw new Error("Review the changes before applying.");
     const result = await worktrees.apply(id, token);
-    if (result.status === "applied") await publishWorktreeState(id);
+    if (result.status === "applied") {
+      freebuffHelper.close(`manual:${id}`);
+      await publishWorktreeState(id);
+    }
     return result;
   });
   handle("discard-worktree", async (worktreeId, window) => {
@@ -866,6 +913,7 @@ function registerHandlers() {
     if (response !== 1 || window.isDestroyed()) return false;
     requireIdleWorktree(worktreeId);
     await worktrees.discard(worktreeId);
+    freebuffHelper.close(`manual:${worktreeId}`);
     await publishWorktreeState(worktreeId);
     return true;
   });
@@ -951,8 +999,17 @@ function registerHandlers() {
     }
   });
   handle("workflow-decision", (value) => workflowRuns.decide(value));
-  handle("copy-workflow-freebuff", (value) => clipboard.writeText(workflowRuns.freebuffPrompt(value)));
-  handle("submit-workflow-freebuff", (value) => workflowRuns.submitFreebuffReply(value));
+  handle("copy-workflow-freebuff", (value) => {
+    clipboard.writeText(workflowRuns.freebuffPrompt(value));
+    const { runId } = asRecord(value) ?? {};
+    freebuffHelper.show("workflow", typeof runId === "string" ? runId : undefined);
+  });
+  handle("submit-workflow-freebuff", (value) => {
+    const result = workflowRuns.submitFreebuffReply(value);
+    const { runId } = asRecord(value) ?? {};
+    if (typeof runId === "string") freebuffHelper.close(runId);
+    return result;
+  });
   handle("smart-settings", () => smartSettings);
   handle("save-smart-settings", async (value) => {
     const settings = parseSmartSettings(value);
@@ -1018,9 +1075,12 @@ function registerHandlers() {
         temporary = await mkdtemp(join(tmpdir(), "honeycomb-freebuff-"));
         cwd = temporary;
       }
-      return await freebuffSessions.open(run.id, target, cwd, pending.prompt, () => {
+      const terminalId = await freebuffSessions.open(run.id, target, cwd, pending.prompt, () => {
         return !quitting && !resetting && run.status === "waiting" && run.smart.pending === pending;
       }, cleanup);
+      freebuffTerminalRuns.set(terminalId, run.id);
+      freebuffHelper.show("model", run.id);
+      return terminalId;
     } catch (error) {
       cleanup();
       throw error;
@@ -1033,6 +1093,7 @@ function registerHandlers() {
     const { pending } = smartWorkflows.pendingFreebuff(runId);
     if (item !== "model" && item !== "task") throw new Error("Choose which Freebuff text to copy.");
     clipboard.writeText(item === "model" ? "/model" : pending.prompt);
+    freebuffHelper.show(item === "model" ? "manual-model" : "task", runId as string);
   });
   handle("reply-smart-freebuff", async (value) => {
     const { runId, reply, model } = asRecord(value) ?? {};
@@ -1117,6 +1178,7 @@ function createWindow() {
   window.once("ready-to-show", () => window.show());
   window.once("closed", () => {
     mainWindow = undefined;
+    freebuffHelper.close();
     if (process.platform !== "darwin" && BrowserWindow.getAllWindows().length) app.quit();
   });
   void window.loadURL(APP_URL);
@@ -1202,6 +1264,7 @@ app.on("before-quit", (event) => {
   void (async () => {
     // Close waiting gates first, then let the run service finish the active provider process.
     freebuffSessions.closeAll();
+    freebuffHelper.close();
     await Promise.allSettled([workflowRuns.shutdown(), smartWorkflows.shutdown()]);
     await Promise.allSettled([runs.shutdown(), ...connectorJobs]);
     await Promise.allSettled([workspace.flush(), workflowRunStore.flush(), smartRunStore.flush(), settingsWrites]);

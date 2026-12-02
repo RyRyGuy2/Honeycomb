@@ -9,7 +9,9 @@ import type { Connector, Run } from "../shared/contracts.js";
 
 export const COPILOT_ID = "windows-copilot";
 export const COPILOT_NAME = "Microsoft Copilot for Windows";
-const HELPER = fileURLToPath(new URL("./windows-copilot.exe", import.meta.url));
+// Native executables need a real filesystem path when the app is packaged in ASAR.
+const HELPER = fileURLToPath(new URL("./windows-copilot.exe", import.meta.url))
+  .replace(/([\\/])app\.asar([\\/])/, "$1app.asar.unpacked$2");
 const APP_ID = /^(?:Microsoft\.Copilot_8wekyb3d8bbwe|Microsoft\.MicrosoftOfficeHub_8wekyb3d8bbwe)![\w.]+$/i;
 
 function nativeApp() {
