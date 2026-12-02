@@ -3,7 +3,7 @@ import type {
   RunUsage, RunWorktree, SavedWorkflow, SidebarMenuRequest, WorkflowAgentStep, WorkflowDefinition, WorkflowGateStep, WorkflowRun, WorkflowRunStatus,
   SmartOrchestrator, SmartRunRequest, WorkflowPlanReply, WorkflowPlanRequest, WorkflowProviderId, WorkflowStep, WorkflowStepStatus, WorkspaceMode,
 } from "../shared/contracts.js";
-import { configuredConnectors } from "../shared/connectors.js";
+import { composerConnectors, configuredConnectors } from "../shared/connectors.js";
 import { compareTurns, conversationContext, conversationId, runMode } from "../shared/conversations.js";
 import { checkpointContinuationSource } from "../shared/checkpoints.js";
 import type { Checkpoint } from "../shared/checkpoints.js";
@@ -399,24 +399,17 @@ function isCopilotProvider(value: string): value is "windows-copilot" | "copilot
 
 function renderChatProviders(first = chatTurns()[0]) {
   const previous = (smartSelected ? undefined : first?.providerId) ?? providerField.value;
-  providerField.querySelectorAll("[data-chat-connector]").forEach((option) => option.remove());
-  if (mode === "chat" && !smartSelected) {
-    const available = connectors.filter((connector) => connector.chatOnly);
-    if (first && !isCliProvider(first.providerId) && !available.some((connector) => connector.id === first.providerId)) {
-      available.push({ id: first.providerId, name: first.providerName, status: "missing" });
-    }
-    for (const connector of available) {
-      if (connector.status !== "detected" && connector.id !== first?.providerId) continue;
-      const option = element("option", "", connector.name);
-      option.value = connector.id;
-      option.dataset.chatConnector = "";
-      providerField.append(option);
-    }
-  }
-  providerField.value = smartSelected && !isCliProvider(previous)
-    ? connectors.find(({ id, status }) => isCliProvider(id) && status === "detected")?.id ?? "codex"
-    : mode === "chat" && previous === "freebuff" ? "codex" : previous;
-  if (!providerField.value) providerField.value = "codex";
+  const freebuffOption = get("freebuff-provider", HTMLOptionElement);
+  const available = composerConnectors(connectors, { mode, smart: smartSelected });
+  providerField.replaceChildren(...available.map((connector) => {
+    const option = element("option", "", connector.name);
+    option.value = connector.id;
+    if (connector.chatOnly) option.dataset.chatConnector = "";
+    return option;
+  }), freebuffOption);
+  const choices: string[] = available.map((connector) => connector.id);
+  if (mode === "code" && !smartSelected) choices.push("freebuff");
+  providerField.value = previous && choices.includes(previous) ? previous : choices[0] ?? "";
 }
 
 function renderComposerProvider() {
