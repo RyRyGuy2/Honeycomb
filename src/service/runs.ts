@@ -29,7 +29,19 @@ const USAGE_KEYS = ["inputTokens", "outputTokens", "cachedTokens", "costUsd"] as
 interface ActiveRun {
   run: Run;
   controller: AbortController;
+  parallelCodeSafe: boolean;
   done?: Promise<void>;
+  releaseWorktree?: () => void;
+}
+
+interface PendingRun {
+  folder: ProjectFolder | undefined;
+  request: unknown;
+  attachedFreebuff?: FreebuffContext;
+  resolve: (runId: string) => void;
+  reject: (error: Error) => void;
+  signal?: AbortSignal;
+  cancel?: () => void;
 }
 
 function displayText(value: unknown, limit: number) {
@@ -72,11 +84,62 @@ export function createRunService(
     id: Run["providerId"]; name: string;
     stream(run: Run, messages: ChatMessage[], signal: AbortSignal, receive: (event: StreamEvent) => void, update: () => void): Promise<void>;
   } | undefined,
+  /** Internal test and future scheduler limit. The app keeps its existing single-run default. */
+  options: { maxActiveRuns?: number; maxRunsPerProvider?: number; parallelCode?: boolean } = {},
 ) {
   const history: Run[] = [];
   const waiters = new Map<string, Array<(run: Run) => void>>();
-  let active: ActiveRun | undefined;
+  const active = new Map<string, ActiveRun>();
+  const maxActiveRuns = options.maxActiveRuns ?? 1;
+  if (!Number.isSafeInteger(maxActiveRuns) || maxActiveRuns < 1) throw new Error("Invalid active run limit.");
+  const maxRunsPerProvider = options.maxRunsPerProvider ?? maxActiveRuns;
+  if (!Number.isSafeInteger(maxRunsPerProvider) || maxRunsPerProvider < 1) throw new Error("Invalid provider run limit.");
+  const queue: PendingRun[] = [];
+  let dispatching = false;
   let closing = false;
+
+  function canShareActiveRuns(payload: Record<string, unknown> | undefined) {
+    if (!active.size) return true;
+    const code = (payload?.mode ?? "code") === "code";
+    if (code && (!options.parallelCode || typeof payload?.worktreeId !== "string")) return false;
+    return ![...active.values()].some((activity) => !activity.parallelCodeSafe);
+  }
+
+  function available(request: unknown) {
+    const payload = asRecord(request);
+    if (active.size >= maxActiveRuns) return false;
+    if ([...active.values()].filter(({ run }) => run.providerId === payload?.providerId).length >= maxRunsPerProvider) return false;
+    if (typeof payload?.conversationId === "string" && [...active.values()].some(({ run }) => conversationId(run) === payload.conversationId)) return false;
+    if (!canShareActiveRuns(payload)) return false;
+    if (typeof payload?.worktreeId === "string" && [...active.values()].some(({ run }) =>
+      run.worktree?.id === payload.worktreeId && (run.edit || payload.edit === true))) return false;
+    if (typeof payload?.worktreeId === "string" && worktrees) {
+      const record = worktrees.find(payload.worktreeId);
+      if (record && record.state !== "applied" && record.state !== "discarded" &&
+          !worktrees.canAcquireRun(record.id, payload.edit === true ? "write" : "read")) return false;
+    }
+    return true;
+  }
+
+  function drain() {
+    if (closing || dispatching) return;
+    dispatching = true;
+    try {
+      // Strict FIFO ensures a blocked request cannot be indefinitely bypassed.
+      while (queue.length && available(queue[0]!.request)) {
+        const next = queue.shift()!;
+        if (next.cancel) next.signal?.removeEventListener("abort", next.cancel);
+        try {
+          next.resolve(service.start(next.folder, next.request, next.attachedFreebuff));
+        } catch (error) {
+          next.reject(error instanceof Error ? error : new Error(String(error)));
+        }
+      }
+    } finally {
+      dispatching = false;
+    }
+  }
+  const stopWatchingWorktrees = worktrees?.onAvailabilityChange(drain);
 
   function conversation(id: string) {
     return history.filter((run) => conversationId(run) === id).sort(compareTurns);
@@ -88,14 +151,17 @@ export function createRunService(
   }
 
   function finish(run: Run, status: FinishedRunStatus, text: string) {
-    active = undefined;
+    active.get(run.id)?.releaseWorktree?.();
+    active.delete(run.id);
     run.status = status;
     run.finishedAt = new Date().toISOString();
     append(run, { type: "finished", status, text });
     const pending = waiters.get(run.id);
-    if (!pending) return;
-    waiters.delete(run.id);
-    for (const resolve of pending) resolve(run);
+    if (pending) {
+      waiters.delete(run.id);
+      for (const resolve of pending) resolve(run);
+    }
+    drain();
   }
 
   async function execute(run: Run, provider: ProviderAdapter | undefined, prompt: string, signal: AbortSignal, effort?: string, chatModel?: string,
@@ -130,6 +196,9 @@ export function createRunService(
       if (!run.edit) return;
       append(run, { type: "notice", text: "Creating an editing branch and Git worktree…" });
       const created = await worktrees.create(project);
+      const activity = active.get(run.id);
+      if (!activity) throw new Error("The run is no longer active.");
+      activity.releaseWorktree = worktrees.acquireRun(created.id, "write");
       run.worktree = { ...created };
       worktreePath = created.path;
       append(run, {
@@ -199,8 +268,8 @@ export function createRunService(
           run.revision++;
           publish(run);
         });
-        if (signal.aborted) return finish(run, "cancelled", "Run stopped.");
-        return finish(run, "completed", "Run completed.");
+        if (signal.aborted) return { status: "cancelled" as const, text: "Run stopped." };
+        return { status: "completed" as const, text: "Run completed." };
       }
       if (!provider) throw new Error("Choose a connector.");
       const options = optionsForProvider(provider.id);
@@ -208,7 +277,7 @@ export function createRunService(
       const { connector, executable } = await checkProvider(provider, signal, options.executable);
       if (signal.aborted) {
         await attachDiff();
-        return finish(run, "cancelled", "Run stopped.");
+        return { status: "cancelled" as const, text: "Run stopped." };
       }
       if (!executable) throw new Error(connector.detail ?? provider.name + " was not found on PATH.");
       await prepareWorktree();
@@ -242,26 +311,26 @@ export function createRunService(
       }
       if (signal.aborted) {
         await attachDiff();
-        return finish(run, "cancelled", "Run stopped.");
+        return { status: "cancelled" as const, text: "Run stopped." };
       }
       await attachDiff();
-      finish(run, "completed", "Run completed.");
+      return { status: "completed" as const, text: "Run completed." };
     } catch (error) {
       if (signal.aborted) {
         await attachDiff();
-        return finish(run, "cancelled", "Run stopped.");
+        return { status: "cancelled" as const, text: "Run stopped." };
       }
       const message = error instanceof Error ? error.message : error;
       append(run, { type: "error", text: failureText(providerNotice ?? message, env, provider?.secretEnvironment) || "The provider could not complete the run." });
       await attachDiff();
-      finish(run, "failed", "Run failed.");
+      return { status: "failed" as const, text: "Run failed." };
     } finally {
       clearTimeout(pendingUpdate);
       if (isolatedDirectory) await rm(isolatedDirectory, { recursive: true, force: true }).catch(console.error);
     }
   }
 
-  return {
+  const service = {
     runById(runId: string) {
       return history.find((run) => run.id === runId);
     },
@@ -296,7 +365,7 @@ export function createRunService(
     async deleteChat(id: string, save: () => Promise<boolean>) {
       const turns = conversation(id);
       if (!turns.length) return false;
-      if (active && conversationId(active.run) === id) {
+      if ([...active.values()].some(({ run }) => conversationId(run) === id)) {
         throw new Error("Stop the run before deleting this chat.");
       }
       for (let index = history.length - 1; index >= 0; index--) {
@@ -312,12 +381,16 @@ export function createRunService(
     },
     start(folder: ProjectFolder | undefined, request: unknown, attachedFreebuff?: FreebuffContext) {
       if (closing) throw new Error("Honeycomb is closing.");
-      if (active) throw new Error("Stop or finish the active run before starting another.");
+      if (queue.length && !dispatching) throw new Error("Wait for queued runs before starting another.");
+      if (active.size >= maxActiveRuns) throw new Error("Stop or finish the active run before starting another.");
       const payload = asRecord(request);
       const mode = payload?.mode ?? "code";
       if (mode !== "code" && mode !== "chat") throw new Error("Choose Code or Chat.");
       if (mode === "code" && !folder) throw new Error("Choose a project folder first.");
       const providerId = payload?.providerId;
+      if ([...active.values()].filter(({ run }) => run.providerId === providerId).length >= maxRunsPerProvider) {
+        throw new Error("Stop or finish the active run for this connector before starting another.");
+      }
       const provider = typeof providerId === "string" ? providers.get(providerId) : undefined;
       const direct = !provider && mode === "chat" ? chatOnly?.(providerId, payload?.model) : undefined;
       const connector = provider ?? direct;
@@ -334,6 +407,14 @@ export function createRunService(
       const edit = payload?.edit === true;
       const thread = payload?.conversationId;
       if (thread !== undefined && typeof thread !== "string") throw new Error("Invalid chat.");
+      if (thread !== undefined && [...active.values()].some(({ run }) => conversationId(run) === thread)) {
+        throw new Error("This chat already has an active run.");
+      }
+      // Parallel Code is internal and requires a known, leased worktree. The product
+      // default continues to keep Code runs exclusive.
+      if (!canShareActiveRuns(payload)) {
+        throw new Error("Stop or finish the active run before starting another Code run.");
+      }
       if (edit && mode !== "code") throw new Error("Switch to Code to edit in a Git worktree.");
       if (edit && !supportsWorktreeEditing(connector.id)) {
         throw new Error("Choose Codex, OpenCode or Claude Code to edit in a Git worktree.");
@@ -356,6 +437,14 @@ export function createRunService(
       }
       const workflowRunId = payload?.workflowRunId;
       if (workflowRunId !== undefined && typeof workflowRunId !== "string") throw new Error("Invalid workflow run.");
+      const graphExecutionId = payload?.graphExecutionId;
+      if (graphExecutionId !== undefined && (typeof graphExecutionId !== "string" || graphExecutionId.length > 100 || graphExecutionId.includes("\0"))) {
+        throw new Error("Invalid graph execution.");
+      }
+      const graphAgentId = payload?.graphAgentId;
+      if (graphAgentId !== undefined && (typeof graphAgentId !== "string" || graphAgentId.length > 100 || graphAgentId.includes("\0"))) {
+        throw new Error("Invalid graph agent.");
+      }
       const modelValue = payload?.modelOverride;
       if (modelValue !== undefined && (typeof modelValue !== "string" || modelValue.length > 200 || modelValue.includes("\0"))) {
         throw new Error("Invalid model.");
@@ -392,6 +481,7 @@ export function createRunService(
       if (continuedFrom && worktree?.id !== continuedFrom.worktreeId) {
         throw new Error("Continue with a run that used this worktree.");
       }
+      const releaseWorktree = worktree && worktrees?.acquireRun(worktree.id, edit ? "write" : "read");
       const run: Run = {
         id: randomUUID(),
         ...(thread === undefined ? {} : { conversationId: thread, turnIndex: turns.length, context: context?.summary }),
@@ -405,6 +495,8 @@ export function createRunService(
         ...(edit ? { edit: true } : {}),
         ...(worktree ? { worktree: { ...worktree } } : {}),
         ...(workflowRunId === undefined ? {} : { workflowRunId }),
+        ...(graphExecutionId === undefined ? {} : { graphExecutionId }),
+        ...(graphAgentId === undefined ? {} : { graphAgentId }),
         ...(continuedFrom ? { continuedFrom } : {}),
         ...(workflowPlanner ? { workflowPlanner: true as const } : {}),
         ...(effectiveModel ? { model: effectiveModel } : {}),
@@ -419,7 +511,11 @@ export function createRunService(
       };
       const controller = new AbortController();
       history.unshift(run);
-      active = { run, controller };
+      const activity: ActiveRun = {
+        run, controller, releaseWorktree,
+        parallelCodeSafe: mode !== "code" || (options.parallelCode === true && typeof sharedWorktreeId === "string"),
+      };
+      active.set(run.id, activity);
       append(run, { type: "started", text: `Starting ${connector.name}.` });
       const previousTurns = context?.summary.includedTurns ? context.transcript : undefined;
       const messages: ChatMessage[] = [];
@@ -430,16 +526,24 @@ export function createRunService(
         }
         messages.push({ role: "user", content: prompt });
       }
-      active.done = execute(run, provider, followUpPrompt(prompt, previousTurns, freebuffContext),
+      activity.done = execute(run, provider, followUpPrompt(prompt, previousTurns, freebuffContext),
         controller.signal, effort, chatModel,
-        direct && ((receive, update) => direct.stream(run, messages, controller.signal, receive, update)));
+        direct && ((receive, update) => direct.stream(run, messages, controller.signal, receive, update)))
+        .then(({ status, text }) => {
+          if (controller.signal.aborted && status === "completed") return finish(run, "cancelled", "Run stopped.");
+          finish(run, status, text);
+        }, (error: unknown) => {
+          append(run, { type: "error", text: failureText(error instanceof Error ? error.message : error, providerEnvironment(provider), provider?.secretEnvironment) || "The provider could not complete the run." });
+          finish(run, "failed", "Run failed.");
+        });
       return run.id;
     },
     stop(runId: string) {
-      if (active?.run.id !== runId || active.controller.signal.aborted) return;
-      active.run.status = "stopping";
-      append(active.run, { type: "stopping", text: "Stopping the provider." });
-      active.controller.abort();
+      const activity = active.get(runId);
+      if (!activity || activity.controller.signal.aborted) return;
+      activity.run.status = "stopping";
+      append(activity.run, { type: "stopping", text: "Stopping the provider." });
+      activity.controller.abort();
     },
     setWorktreeState(worktreeId: string, state: WorktreeState) {
       let changed = 0;
@@ -453,13 +557,44 @@ export function createRunService(
       return changed;
     },
     hasActiveRun() {
-      return Boolean(active);
+      return active.size > 0;
+    },
+    /** Internal admission queue; a resolved ID has started, while an aborted request never starts. */
+    schedule(folder: ProjectFolder | undefined, request: unknown, signal?: AbortSignal, attachedFreebuff?: FreebuffContext): Promise<string> {
+      if (closing) return Promise.reject(new Error("Honeycomb is closing."));
+      if (signal?.aborted) return Promise.reject(new Error("The queued run was cancelled."));
+      if (queue.length >= 100) return Promise.reject(new Error("Too many runs are queued."));
+      let snapshot: { folder: ProjectFolder | undefined; request: unknown; attachedFreebuff?: FreebuffContext };
+      try {
+        snapshot = structuredClone({ folder, request, attachedFreebuff });
+      } catch {
+        return Promise.reject(new Error("Invalid queued run."));
+      }
+      return new Promise((resolve, reject) => {
+        const entry: PendingRun = { ...snapshot, signal, resolve, reject };
+        entry.cancel = () => {
+          const index = queue.indexOf(entry);
+          if (index < 0) return;
+          queue.splice(index, 1);
+          reject(new Error("The queued run was cancelled."));
+          drain();
+        };
+        signal?.addEventListener("abort", entry.cancel, { once: true });
+        queue.push(entry);
+        drain();
+      });
     },
     async shutdown() {
       closing = true;
-      if (!active) return;
-      active.controller.abort();
-      await active.done;
+      stopWatchingWorktrees?.();
+      for (const entry of queue.splice(0)) {
+        if (entry.cancel) entry.signal?.removeEventListener("abort", entry.cancel);
+        entry.reject(new Error("Honeycomb is closing."));
+      }
+      const activities = [...active.values()];
+      for (const activity of activities) activity.controller.abort();
+      await Promise.all(activities.map((activity) => activity.done));
     },
   };
+  return service;
 }

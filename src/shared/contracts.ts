@@ -173,6 +173,10 @@ export interface Run {
   diff?: RunDiff;
   /** The workflow run that started this turn, when it came from a workflow step. */
   workflowRunId?: string;
+  /** The graph execution that started this turn, when it came from an agent graph. */
+  graphExecutionId?: string;
+  /** The configured graph agent this turn belongs to. */
+  graphAgentId?: string;
   /** Set when this run continues another run's work in the same worktree. */
   continuedFrom?: RunContinuation;
   workflowPlanner?: true;
@@ -205,6 +209,10 @@ export interface StartRunRequest {
   worktreeId?: string;
   /** Set for turns started by a workflow step. */
   workflowRunId?: string;
+  /** Set for turns started by an agent graph execution. */
+  graphExecutionId?: string;
+  /** Set for turns started by a configured graph agent. */
+  graphAgentId?: string;
   /** Model chosen by a workflow step. */
   modelOverride?: string;
   /** Time limit for this run. */
@@ -449,6 +457,10 @@ export type WorkflowChange =
   | { type: "open"; runId: string }
   | { type: "definitions" };
 
+export type GraphChange =
+  | { type: "execution"; execution: import("./agent-graph.js").GraphExecution }
+  | { type: "definitions" };
+
 export interface AppState {
   folder: ProjectFolder | undefined;
   projects: ProjectFolder[];
@@ -501,6 +513,27 @@ export interface IpcCalls {
   "apply-worktree": (request: { id: string; token: string }) => WorktreeApplyResult;
   "discard-worktree": (worktreeId: string) => boolean;
   "sidebar-menu": (request: SidebarMenuRequest) => boolean;
+  "list-agent-graphs": () => { graphs: import("./agent-graph.js").StoredGraph<import("./agent-graph.js").GraphDefinition>[]; issues: Array<{ file: string; error: string }> };
+  "read-agent-graph": (id: string) => import("./agent-graph.js").StoredGraph<import("./agent-graph.js").GraphDefinition> | undefined;
+  "read-agent-graph-layout": (id: string) => import("./agent-graph.js").StoredGraph<import("./agent-graph.js").GraphLayout> | undefined;
+  "save-agent-graph": (request: { definition: import("./agent-graph.js").GraphDefinition; expectedRevision: number }) => import("./agent-graph.js").StoredGraph<import("./agent-graph.js").GraphDefinition>;
+  "save-agent-graph-layout": (request: { layout: import("./agent-graph.js").GraphLayout; expectedRevision: number }) => import("./agent-graph.js").StoredGraph<import("./agent-graph.js").GraphLayout>;
+  "delete-agent-graph": (request: { id: string; expectedRevision: number }) => boolean;
+  "migrate-agent-graphs": () => import("./agent-graph.js").GraphMigrationReport;
+  "read-workflow-graph-layout": (scope: import("./workflow-graph.js").WorkflowGraphScope) => import("./agent-graph.js").StoredGraph<import("./agent-graph.js").GraphLayout> | undefined;
+  "save-workflow-graph-layout": (request: { scope: import("./workflow-graph.js").WorkflowGraphScope; layout: import("./workflow-graph.js").WorkflowGraphLayout; expectedRevision: number }) => import("./agent-graph.js").StoredGraph<import("./agent-graph.js").GraphLayout>;
+  "list-graph-executions": () => { executions: import("./agent-graph.js").StoredGraph<import("./agent-graph.js").GraphExecution>[]; issues: Array<{ file: string; error: string }> };
+  "read-graph-execution": (id: string) => import("./agent-graph.js").StoredGraph<import("./agent-graph.js").GraphExecution> | undefined;
+  "start-graph-execution": (request: import("./agent-graph.js").StartGraphExecutionRequest) => import("./agent-graph.js").GraphExecution;
+  "stop-graph-execution": (request: { executionId: string }) => void;
+  "retry-graph-agent": (request: { executionId: string; agentId: string }) => import("./agent-graph.js").GraphExecution;
+  "delegate-graph-task": (request: { executionId: string; from: string; to: string; kind: "delegation" | "communication"; task: string }) => { execution?: import("./agent-graph.js").GraphExecution; approval?: import("./agent-graph.js").GraphApproval };
+  "approve-graph-delegation": (request: { executionId: string; approvalId: string; approve: boolean }) => import("./agent-graph.js").GraphExecution;
+  "add-graph-agent": (request: { executionId: string; agent: import("./agent-graph.js").GraphAgent }) => import("./agent-graph.js").GraphExecution;
+  "update-graph-agent": (request: { executionId: string; agentId: string; agent: import("./agent-graph.js").GraphAgent }) => import("./agent-graph.js").GraphExecution;
+  "remove-graph-agent": (request: { executionId: string; agentId: string }) => import("./agent-graph.js").GraphExecution;
+  "add-graph-edge": (request: { executionId: string; edge: import("./agent-graph.js").GraphEdge }) => import("./agent-graph.js").GraphExecution;
+  "remove-graph-edge": (request: { executionId: string; edgeId: string }) => import("./agent-graph.js").GraphExecution;
   "list-workflows": () => SavedWorkflow[];
   "workflow-templates": () => WorkflowDefinition[];
   "plan-workflow": (request: WorkflowPlanRequest) => WorkflowPlanReply;
@@ -575,6 +608,27 @@ export interface HoneycombApi {
   applyWorktree: Invoke<"apply-worktree">;
   discardWorktree: Invoke<"discard-worktree">;
   showSidebarMenu: Invoke<"sidebar-menu">;
+  listAgentGraphs: Invoke<"list-agent-graphs">;
+  readAgentGraph: Invoke<"read-agent-graph">;
+  readAgentGraphLayout: Invoke<"read-agent-graph-layout">;
+  saveAgentGraph: Invoke<"save-agent-graph">;
+  saveAgentGraphLayout: Invoke<"save-agent-graph-layout">;
+  deleteAgentGraph: Invoke<"delete-agent-graph">;
+  migrateAgentGraphs: Invoke<"migrate-agent-graphs">;
+  readWorkflowGraphLayout: Invoke<"read-workflow-graph-layout">;
+  saveWorkflowGraphLayout: Invoke<"save-workflow-graph-layout">;
+  listGraphExecutions: Invoke<"list-graph-executions">;
+  readGraphExecution: Invoke<"read-graph-execution">;
+  startGraphExecution: Invoke<"start-graph-execution">;
+  stopGraphExecution: Invoke<"stop-graph-execution">;
+  retryGraphAgent: Invoke<"retry-graph-agent">;
+  delegateGraphTask: Invoke<"delegate-graph-task">;
+  approveGraphDelegation: Invoke<"approve-graph-delegation">;
+  addGraphAgent: Invoke<"add-graph-agent">;
+  updateGraphAgent: Invoke<"update-graph-agent">;
+  removeGraphAgent: Invoke<"remove-graph-agent">;
+  addGraphEdge: Invoke<"add-graph-edge">;
+  removeGraphEdge: Invoke<"remove-graph-edge">;
   listWorkflows: Invoke<"list-workflows">;
   workflowTemplates: Invoke<"workflow-templates">;
   planWorkflow: Invoke<"plan-workflow">;
@@ -608,4 +662,5 @@ export interface HoneycombApi {
   onFreebuffTerminal(callback: (event: FreebuffTerminalEvent) => void): () => void;
   onRunChanged(callback: (run: Run) => void): () => void;
   onWorkflowChanged(callback: (change: WorkflowChange) => void): () => void;
+  onGraphChanged(callback: (change: GraphChange) => void): () => void;
 }

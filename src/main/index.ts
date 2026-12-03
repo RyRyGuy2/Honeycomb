@@ -15,6 +15,8 @@ import { opencode, parseOpenCodeModel } from "../providers/opencode.js";
 import { parseEffort } from "../providers/stream.js";
 import { COPILOT_ID, COPILOT_NAME, createWindowsCopilot } from "../providers/windows-copilot.js";
 import { createChatProfileStore, parseChatModel } from "../service/chat-profiles.js";
+import { createAgentGraphStore, migrateSavedWorkflows } from "../service/agent-graphs.js";
+import { createAgentGraphExecutions } from "../service/agent-graph-execution.js";
 import { createCheckpointStore } from "../service/checkpoints.js";
 import { applyFactoryReset, requestFactoryReset } from "../service/factory-reset.js";
 import { runProcess } from "../service/process.js";
@@ -34,7 +36,7 @@ import { createWorkflowStore } from "../service/workflows.js";
 import { createWorkspaceStore } from "../service/workspace.js";
 import { createWorktreeManager, samePath } from "../service/worktree.js";
 import { parseCommitSettings } from "../shared/commit-attribution.js";
-import type { CliProviderId, FreebuffContext, IpcCalls, ProjectFolder, Run, SmartRunRequest, SmartSettings, WorkflowChange, WorkflowDefinition, WorkspaceMode } from "../shared/contracts.js";
+import type { CliProviderId, FreebuffContext, GraphChange, IpcCalls, ProjectFolder, Run, SmartRunRequest, SmartSettings, WorkflowChange, WorkflowDefinition, WorkspaceMode } from "../shared/contracts.js";
 import { CLI_PROVIDER_IDS } from "../shared/contracts.js";
 import { conversationContext, runMode } from "../shared/conversations.js";
 import { checkpointContinuationSource, checkpointFromRun } from "../shared/checkpoints.js";
@@ -42,6 +44,8 @@ import { MAX_CONTINUATION_BRIEF, buildContinuationPacket, continuationSource } f
 import { isCliProvider, supportsWorktreeEditing } from "../shared/editing.js";
 import { asRecord } from "../shared/records.js";
 import { boundedText, builtinWorkflows, isWorkflowId, MAX_FREEBUFF_REPLY, runSummary, resolveWorkflowCommand, validateWorkflow, workflowRequiresProject } from "../shared/workflows.js";
+import { workflowGraph } from "../shared/workflow-graph.js";
+import type { WorkflowGraphScope } from "../shared/workflow-graph.js";
 
 const APP_URL = "honeycomb://app/";
 const APP_ICON = fileURLToPath(new URL("./honeycomb-icon.png", import.meta.url));
@@ -51,6 +55,8 @@ const RENDERER_ASSETS = new Map<string, readonly [filename: string, contentType:
   ["/app.js", ["app.js", "text/javascript"]],
   ["/copilot-clipboard.js", ["copilot-clipboard.js", "text/javascript"]],
   ["/smart.js", ["smart.js", "text/javascript"]],
+  ["/workflow-graph.js", ["workflow-graph.js", "text/javascript"]],
+  ["/graph-layout-persistence.js", ["graph-layout-persistence.js", "text/javascript"]],
   ["/xterm.js", ["xterm.js", "text/javascript"]],
   ["/xterm.css", ["xterm.css", "text/css"]],
   ["/shared/connectors.js", ["../shared/connectors.js", "text/javascript"]],
@@ -61,6 +67,7 @@ const RENDERER_ASSETS = new Map<string, readonly [filename: string, contentType:
   ["/shared/continuation.js", ["../shared/continuation.js", "text/javascript"]],
   ["/shared/checkpoints.js", ["../shared/checkpoints.js", "text/javascript"]],
   ["/shared/workflows.js", ["../shared/workflows.js", "text/javascript"]],
+  ["/shared/workflow-graph.js", ["../shared/workflow-graph.js", "text/javascript"]],
   ["/markdown-it.js", ["markdown-it.js", "text/javascript"]],
   ["/honeycomb-logo.svg", ["honeycomb-logo.svg", "image/svg+xml"]],
 ]);
@@ -85,6 +92,8 @@ let pendingMutations = 0;
 const readOnlyCalls = new Set<keyof IpcCalls>([
   "state", "inspect-providers", "chat-profiles", "list-models", "list-opencode-efforts",
   "review-freebuff", "list-workflows", "workflow-templates", "list-workflow-runs", "list-checkpoints",
+  "list-agent-graphs", "read-agent-graph", "read-agent-graph-layout",
+  "read-workflow-graph-layout", "list-graph-executions", "read-graph-execution",
   "smart-settings", "commit-settings", "connector-quotas",
 ]);
 const selectedModels: Record<CliProviderId, string> = { codex: "", opencode: "", claude: "", antigravity: "", "github-copilot": "" };
@@ -174,6 +183,21 @@ const runs = createRunService((run) => {
   };
 });
 const workflowStore = createWorkflowStore(() => app.getPath("userData"));
+const agentGraphs = createAgentGraphStore(() => app.getPath("userData"));
+const graphJobs = new Set<Promise<unknown>>();
+function trackGraphJob<T>(job: Promise<T>) {
+  graphJobs.add(job);
+  const remove = () => graphJobs.delete(job);
+  void job.then(remove, remove);
+  return job;
+}
+const graphExecutions = createAgentGraphExecutions({
+  runs,
+  graphs: agentGraphs,
+  save: (execution) => trackGraphJob(agentGraphs.saveExecution(execution)).then(() => undefined),
+  publish: (execution) => send("honeycomb:graph-changed", { type: "execution", execution } satisfies GraphChange),
+  currentFolder: () => folder,
+});
 const workflowRunStore = createWorkflowRunStore(() => join(app.getPath("userData"), "workflow-runs.json"));
 const smartRunStore = createWorkflowRunStore(() => join(app.getPath("userData"), "smart-runs.json"));
 const smartSettingsPath = () => join(app.getPath("userData"), "smart-settings.json");
@@ -305,7 +329,19 @@ const smartWorkflows = createSmartWorkflows({
 });
 
 function workflowIsBusy() {
-  return workflowRuns.hasActiveRun() || smartWorkflows.busy();
+  return workflowRuns.hasActiveRun() || smartWorkflows.busy() || graphExecutions.hasActive();
+}
+
+async function workflowGraphScope(value: unknown): Promise<{ scope: WorkflowGraphScope; agentIds: string[] }> {
+  const raw = asRecord(value);
+  if (!raw || Object.keys(raw).some((key) => key !== "kind" && key !== "id") ||
+      (raw.kind !== "workflow" && raw.kind !== "run") || typeof raw.id !== "string" ||
+      !/^[a-z0-9][a-z0-9-]{0,127}$/i.test(raw.id)) throw new Error("Invalid graph view.");
+  const scope = { kind: raw.kind, id: raw.id } satisfies WorkflowGraphScope;
+  const record = scope.kind === "run" ? workflowRuns.find(scope.id) ?? smartWorkflows.find(scope.id) : undefined;
+  const definition = scope.kind === "run" ? record?.definition : (await workflowStore.list()).find((workflow) => workflow.id === scope.id);
+  if (!definition) throw new Error("This workflow is no longer available.");
+  return { scope, agentIds: workflowGraph(definition, record, runs.history()).nodes.map((node) => node.id) };
 }
 
 function requireIdleWorktree(id: unknown): asserts id is string {
@@ -944,6 +980,65 @@ function registerHandlers() {
     return true;
   });
   handle("list-workflows", () => workflowStore.list());
+  handle("list-agent-graphs", () => agentGraphs.list());
+  handle("read-agent-graph", (id) => {
+    if (typeof id !== "string") throw new Error("Invalid graph id.");
+    return agentGraphs.readGraph(id);
+  });
+  handle("read-agent-graph-layout", (id) => {
+    if (typeof id !== "string") throw new Error("Invalid graph id.");
+    return agentGraphs.readLayout(id);
+  });
+  handle("save-agent-graph", (request) => {
+    const value = asRecord(request);
+    return trackGraphJob((async () => {
+      const saved = await agentGraphs.saveGraph(value?.definition, value?.expectedRevision as number);
+      send("honeycomb:graph-changed", { type: "definitions" } satisfies GraphChange);
+      return saved;
+    })());
+  });
+  handle("save-agent-graph-layout", (request) => {
+    const value = asRecord(request);
+    return trackGraphJob(agentGraphs.saveLayout(value?.layout, value?.expectedRevision as number));
+  });
+  handle("delete-agent-graph", (request) => {
+    const value = asRecord(request);
+    return trackGraphJob((async () => {
+      const removed = await agentGraphs.remove(value?.id as string, value?.expectedRevision as number);
+      if (removed) send("honeycomb:graph-changed", { type: "definitions" } satisfies GraphChange);
+      return removed;
+    })());
+  });
+  handle("migrate-agent-graphs", () => trackGraphJob(migrateSavedWorkflows(agentGraphs, workflowStore)));
+  handle("read-workflow-graph-layout", async (value) => {
+    const { scope } = await workflowGraphScope(value);
+    return agentGraphs.readViewLayout(scope);
+  });
+  handle("save-workflow-graph-layout", (request) => trackGraphJob((async () => {
+    const value = asRecord(request);
+    const { scope, agentIds } = await workflowGraphScope(value?.scope);
+    return agentGraphs.saveViewLayout(scope, value?.layout, value?.expectedRevision as number, agentIds);
+  })()));
+  handle("list-graph-executions", () => agentGraphs.listExecutions());
+  handle("read-graph-execution", (id) => {
+    if (typeof id !== "string") throw new Error("Invalid graph execution id.");
+    return agentGraphs.readExecution(id);
+  });
+  handle("start-graph-execution", (request) => {
+    const value = asRecord(request);
+    if (!value) throw new Error("Invalid graph execution request.");
+    // The main process owns the current project; never trust a renderer path.
+    return graphExecutions.start({ ...value, folder: mode === "code" ? folder : undefined });
+  });
+  handle("stop-graph-execution", (request) => graphExecutions.stop(request));
+  handle("retry-graph-agent", (request) => graphExecutions.retry(request));
+  handle("delegate-graph-task", (request) => graphExecutions.delegate(request));
+  handle("approve-graph-delegation", (request) => graphExecutions.approve(request));
+  handle("add-graph-agent", (request) => graphExecutions.addAgent(request));
+  handle("update-graph-agent", (request) => graphExecutions.updateAgent(request));
+  handle("remove-graph-agent", (request) => graphExecutions.removeAgent(request));
+  handle("add-graph-edge", (request) => graphExecutions.addEdge(request));
+  handle("remove-graph-edge", (request) => graphExecutions.removeEdge(request));
   handle("workflow-templates", () => builtinWorkflows());
   handle("plan-workflow", async (value) => {
     if (runs.hasActiveRun() || workflowIsBusy()) throw new Error("Finish or stop the current run before planning.");
@@ -1322,6 +1417,9 @@ app.whenReady().then(async () => {
   }
   workflowRuns.restore(savedWorkflows);
   smartWorkflows.restore(savedSmart);
+  const savedGraphExecutions = await agentGraphs.listExecutions();
+  for (const issue of savedGraphExecutions.issues) console.error("Could not read graph execution", issue.file, issue.error);
+  graphExecutions.restore(savedGraphExecutions.executions.map((entry) => entry.data));
   await checkpoints.markInterrupted().catch((error) => console.error("Could not update checkpoints", error));
   void smartRunStore.save(smartWorkflows.history());
   try {
@@ -1360,7 +1458,7 @@ app.on("window-all-closed", () => {
 
 app.on("before-quit", (event) => {
   if (quitting) {
-    if (runs.hasActiveRun() || workflowIsBusy() || connectorJobs.size) event.preventDefault();
+    if (runs.hasActiveRun() || workflowIsBusy() || graphExecutions.hasActive() || connectorJobs.size || graphJobs.size) event.preventDefault();
     return;
   }
   event.preventDefault();
@@ -1370,8 +1468,8 @@ app.on("before-quit", (event) => {
     // Close waiting gates first, then let the run service finish the active provider process.
     freebuffSessions.closeAll();
     freebuffHelper.close();
-    await Promise.allSettled([workflowRuns.shutdown(), smartWorkflows.shutdown()]);
-    await Promise.allSettled([runs.shutdown(), ...connectorJobs]);
+    await Promise.allSettled([workflowRuns.shutdown(), smartWorkflows.shutdown(), graphExecutions.shutdown()]);
+    await Promise.allSettled([runs.shutdown(), ...connectorJobs, ...graphJobs]);
     await Promise.allSettled([workspace.flush(), workflowRunStore.flush(), smartRunStore.flush(), settingsWrites]);
     app.quit();
   })();
