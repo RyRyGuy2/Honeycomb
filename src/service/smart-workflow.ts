@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type {
-  ProjectFolder, Run, RunDiff, SmartChoice, SmartOrchestrator, SmartRunRequest, SmartSettings, WorkflowAgentStep, WorkflowRun,
+  ProjectFolder, Run, RunDiff, RunWorktree, SmartChoice, SmartOrchestrator, SmartRunRequest, SmartSettings, WorkflowAgentStep, WorkflowRun,
 } from "../shared/contracts.js";
 import { addRunUsage, boundedText, MAX_FREEBUFF_REPLY, runSummary, workflowStepPrompt } from "../shared/workflows.js";
 import { asRecord } from "../shared/records.js";
@@ -21,6 +21,7 @@ const QUOTA_ERROR = /rate.?limit|usage limit|too many requests|quota|insufficien
 // OpenCode reports exhausted anonymous/free-model allowance with this message and explicitly
 // suggests switching models. It is a limit on one model, not on the whole connector.
 const MODEL_LIMIT_ERROR = /free usage limit reached/i;
+const UNAVAILABLE_ERROR = /\bunavailable\b|not (?:installed|found|available|connected|authenticated)|cannot (?:find|launch|start)|could not (?:find|launch|start)|enoent|\b(?:sign[ -]?in|log[ -]?in|authentication) required\b|\b(?:please |must )?(?:sign|log) in\b|\binvalid api key\b/i;
 
 function runError(run: Run) {
   const errors = run.events.flatMap((event) => event.type === "error" ? [event.text] : []);
@@ -97,6 +98,19 @@ export function createSmartWorkflows(options: {
     });
   }
 
+  function excludedWorkers(run: WorkflowRun) {
+    const smart = run.smart!;
+    const latestMessage = Math.max(0, ...(smart.messages ?? []).map((message) => Date.parse(message.sentAt) || 0));
+    return run.steps.flatMap((step) => {
+      const choice = smart.selection[step.stepId];
+      if (!choice) return [];
+      if (step.status === "skipped" && choice.connector === "freebuff" && step.detail === "The user requested an automatic connector.") return ["freebuff"];
+      if (step.status === "failed" && UNAVAILABLE_ERROR.test(step.detail ?? "") &&
+          (!step.finishedAt || (Date.parse(step.finishedAt) || 0) >= latestMessage)) return [choice.connector];
+      return [];
+    });
+  }
+
   async function invoke(activity: Activity, project: ProjectFolder | undefined, request: unknown) {
     if (activity.stopped) throw new Error("The Smart workflow was stopped.");
     const id = options.runs.start(project, request);
@@ -158,7 +172,8 @@ export function createSmartWorkflows(options: {
       run.usage = addRunUsage(run.usage, response.usage);
       if (activity.stopped) throw new Error("The Smart workflow was stopped.");
       const failure = runError(response);
-      if (response.status !== "failed" || !QUOTA_ERROR.test(failure)) return parseSmartAction(response);
+      if (response.status !== "failed") return parseSmartAction(response);
+      if (!QUOTA_ERROR.test(failure)) throw new Error(`Smart coordinator ${coordinator.connector} failed: ${failure}`);
       lastFailure = failure;
       if (MODEL_LIMIT_ERROR.test(failure)) activity.limited.add(`${coordinator.connector}:${coordinator.model}`);
       else activity.limited.add(coordinator.connector);
@@ -183,18 +198,15 @@ export function createSmartWorkflows(options: {
     const messageCount = activity.run.smart?.messages?.length ?? 0;
     const { run } = activity;
     const smart = run.smart!;
-    const excluded: string[] = [];
-    if (run.steps.some((step) => step.status === "skipped" && smart.selection[step.stepId]?.connector === "freebuff")) excluded.push("freebuff");
+    const excluded = excludedWorkers(run);
     let available = catalog;
     for (let retry = 0; retry < 2 && smart.attempts < MAX_SMART_ATTEMPTS; retry++) {
-      const route = smartCandidates(smart, available, task, { excluded, quotaLimited: activity.limited })[0];
+      const routes = smartCandidates(smart, available, task, { excluded, quotaLimited: activity.limited });
+      const route = smart.settings.agentControl === 2 ? routes[0] : routes.find((candidate) => candidate.connector === task.connector && candidate.model === task.model);
       if (!route) {
         if (retry) return "continue";
+        if (smart.settings.agentControl !== 2) throw new Error("The approved worker is unavailable. Choose another worker or check its connection before continuing.");
         throw new Error(`No available model matches the ${task.strength} step with the approved access and quota.`);
-      }
-      if (smart.settings.agentControl !== 2 &&
-          (route.connector !== task.connector || route.model !== task.model)) {
-        throw new Error("The approved worker is unavailable. Review a new proposal before continuing.");
       }
       const choice = await withEffort(route, task);
       if (activity.stopped) return "cancelled";
@@ -273,7 +285,7 @@ export function createSmartWorkflows(options: {
       if (limited) {
         available = await options.available(smart.settings, true);
       } else {
-        excluded.push(`${choice.connector}:${choice.model}`);
+        excluded.push(UNAVAILABLE_ERROR.test(detail) ? choice.connector : `${choice.connector}:${choice.model}`);
       }
     }
     return "continue";
@@ -310,7 +322,7 @@ export function createSmartWorkflows(options: {
               if (smart.settings.agentControl === 0) {
                 smart.pending = { kind: "question", question: "This task needs an agent. Agents are disabled in Settings. Enable proposals to review a worker before launching it." };
               } else {
-                const route = smartCandidates(smart, catalog, action, { quotaLimited: activity.limited })[0];
+                const route = smartCandidates(smart, catalog, action, { excluded: excludedWorkers(run), quotaLimited: activity.limited })[0];
                 if (!route) throw new Error("No available worker matches this task and project access.");
                 const choice = await withEffort(route, action);
                 smart.proposedTask = { ...action, connector: choice.connector, model: choice.model, effort: choice.effort ?? "" };
@@ -325,6 +337,12 @@ export function createSmartWorkflows(options: {
             return;
           } catch (error) {
             if (activity.stopped) break;
+            if (error instanceof Error && error.message.startsWith("Smart coordinator ")) throw error;
+            if (error instanceof Error && error.message.startsWith("The approved worker is unavailable.")) {
+              smart.pending = { kind: "question", question: error.message };
+              run.status = "waiting";
+              return;
+            }
             if (attempt) throw error;
             repair = boundedText(error instanceof Error ? error.message : String(error), 1_000);
           }
@@ -385,8 +403,12 @@ export function createSmartWorkflows(options: {
         records.push(run);
       }
     },
-    start(request: SmartRunRequest, folder: ProjectFolder | undefined, context: string, settings: SmartSettings) {
+    start(request: SmartRunRequest, folder: ProjectFolder | undefined, context: string, settings: SmartSettings, worktree?: RunWorktree) {
       const run = newRun(request, folder, context, settings);
+      if (worktree) {
+        if (worktree.state === "applied" || worktree.state === "discarded") throw new Error("This worktree is no longer available for continuation.");
+        Object.assign(run, { worktree });
+      }
       const activity = occupy(run);
       records.unshift(run);
       activity.task = drive(activity);
@@ -411,15 +433,42 @@ export function createSmartWorkflows(options: {
     },
     message(id: unknown, value: unknown) {
       const run = requireRun(id);
-      if (run.status !== "running" && run.status !== "waiting") throw new Error("This workflow is no longer accepting messages.");
       const text = typeof value === "string" ? value.trim() : "";
       if (!text || text.length > 2_000 || text.includes("\0")) throw new Error("Enter a message of up to 2,000 characters.");
-      (run.smart.messages ??= []).push({ text, sentAt: new Date().toISOString() });
+      const terminal = ["completed", "failed", "cancelled", "interrupted"].includes(run.status);
+      if (!terminal && run.status !== "running" && run.status !== "waiting") throw new Error("This workflow is no longer accepting messages.");
+      if (terminal && run.worktree && (run.worktree.state === "applied" || run.worktree.state === "discarded")) {
+        throw new Error("This workflow's worktree is no longer available for continuation. Start a new workflow.");
+      }
+      const continuation = terminal ? occupy(run) : undefined;
+      const lastFinished = Math.max(0, ...run.steps.map((step) => Date.parse(step.finishedAt ?? "") || 0));
+      (run.smart.messages ??= []).push({ text, sentAt: new Date(Math.max(Date.now(), lastFinished + 1)).toISOString() });
       run.smart.answer = `${run.smart.answer ?? ""}\nFollow-up from user: ${text}`.slice(-8_000);
       if (run.smart.pending?.kind === "freebuff") run.smart.pending.finishWithReply = false;
       const directive = freebuffDirective(text);
+      if (directive === "request") for (const step of run.steps) {
+        if (step.status === "skipped" && run.smart.selection[step.stepId]?.connector === "freebuff" && step.detail === "The user requested an automatic connector.") step.detail = "Previously skipped; the user requested Freebuff again.";
+      }
       if (directive !== "default" && run.smart.freebuffDirective !== "exclude") run.smart.freebuffDirective = directive;
-      if (run.smart.pending?.kind === "question") {
+      if (continuation) {
+        if (run.smart.reply) {
+          let history: unknown = [];
+          try { history = JSON.parse(run.smart.context || "[]"); } catch { /* Ignore malformed saved context. */ }
+          const messages = Array.isArray(history) ? history.slice(-19) : [];
+          messages.push({ assistant: boundedText(run.smart.reply, 8_000) });
+          run.smart.context = JSON.stringify(messages);
+        }
+        delete run.error;
+        delete run.finishedAt;
+        delete run.smart.reply;
+        delete run.smart.replyFrom;
+        delete run.smart.pending;
+        delete run.smart.proposedTask;
+        delete run.smart.approvedTask;
+        run.smart.attempts = 0;
+        run.status = "running";
+        continuation.task = drive(continuation);
+      } else if (run.smart.pending?.kind === "question") {
         delete run.smart.proposedTask;
         delete run.smart.pending;
         advanceWhenIdle(run);
@@ -435,6 +484,9 @@ export function createSmartWorkflows(options: {
         delete run.smart.proposedTask;
       }
       const directive = freebuffDirective(answer);
+      if (directive === "request") for (const step of run.steps) {
+        if (step.status === "skipped" && run.smart.selection[step.stepId]?.connector === "freebuff" && step.detail === "The user requested an automatic connector.") step.detail = "Previously skipped; the user requested Freebuff again.";
+      }
       if (directive !== "default" && run.smart.freebuffDirective !== "exclude") run.smart.freebuffDirective = directive;
       run.smart.answer = boundedText(`${run.smart.answer ?? ""}\nQuestion: ${run.smart.pending.question}\nAnswer: ${answer}`, 4_000);
       delete run.smart.pending;

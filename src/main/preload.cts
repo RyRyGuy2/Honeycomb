@@ -46,6 +46,7 @@ const api: HoneycombApi = {
   applyWorktree: (request) => invoke("apply-worktree", request),
   openFreebuff: (request) => invoke("open-freebuff", request),
   reviewFreebuff: (id) => invoke("review-freebuff", id),
+  copyFreebuffModel: () => invoke("copy-freebuff-model"),
   copyFreebuffExport: () => invoke("copy-freebuff-export"),
   discardWorktree: (worktreeId) => invoke("discard-worktree", worktreeId),
   showSidebarMenu: (request) => invoke("sidebar-menu", request),
@@ -59,6 +60,7 @@ const api: HoneycombApi = {
   runWorkflowCommand: (request) => invoke("run-workflow-command", request),
   stopWorkflow: (runId) => invoke("stop-workflow", runId),
   decideWorkflow: (request) => invoke("workflow-decision", request),
+  openWorkflowFreebuff: (request) => invoke("open-workflow-freebuff", request),
   copyWorkflowFreebuff: (request) => invoke("copy-workflow-freebuff", request),
   submitWorkflowFreebuff: (request) => invoke("submit-workflow-freebuff", request),
   smartSettings: () => invoke("smart-settings"),
@@ -74,6 +76,7 @@ const api: HoneycombApi = {
   copySmartFreebuff: (request) => invoke("copy-smart-freebuff", request),
   replySmartFreebuff: (request) => invoke("reply-smart-freebuff", request),
   freebuffTerminalInput: (request) => invoke("freebuff-terminal-input", request),
+  resizeFreebuffTerminal: (request) => invoke("resize-freebuff-terminal", request),
   closeFreebuffTerminal: (id) => invoke("close-freebuff-terminal", id),
   onFreebuffTerminal(callback) {
     const listener = (_event: IpcRendererEvent, event: FreebuffTerminalEvent) => callback(event);

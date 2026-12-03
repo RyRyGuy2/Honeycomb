@@ -39,6 +39,10 @@ When Smart reaches a Freebuff step on Windows, it sends a notification and parks
 
 ### Plan a workflow
 
+Project workflows appear alongside chats under their project in the Chats sidebar, including workflows launched from the library. Select a chat or workflow to show its latest-turn details. Send a follow-up to a finished Smart workflow to continue it with its earlier results and available worktree. A finished saved workflow can continue as Smart with its results and worktree; applied or discarded worktrees cannot be reused.
+
+Freebuff workflow terminals open in a right-hand panel with separate session tabs. Switching tabs keeps the other sessions running. Honeycomb checks Freebuff's saved completed public replies for the submitted task and continues the workflow when it can match a fresh answer safely. Manual reply entry and export remain fallbacks when history is unavailable or cannot be matched. Running sessions cannot be removed from the panel; minimizing Honeycomb remains available.
+
 Choose **Plan a workflow** in Workflows to draft and refine a plan. Saved workflows live in Honeycomb’s app data and can be saved without a project. Honeycomb imports existing workflow files from projects already in its saved project list.
 
 In Chats, type `/workflow "Review changes" Focus on the import flow` to run a saved workflow by name. You can also use its ID. The Chats sidebar shows live step status. The conversation keeps each worker’s reply, review feedback, and revised attempts in execution order, including after you reopen it. The full timeline and reported token counts and costs are available in Workflows. Code steps use the project selected in Code. Editing steps share a Git worktree, where later Code steps can review or revise the changes. Chat steps run without project access.

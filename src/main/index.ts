@@ -40,7 +40,7 @@ import { checkpointContinuationSource, checkpointFromRun } from "../shared/check
 import { MAX_CONTINUATION_BRIEF, buildContinuationPacket, continuationSource } from "../shared/continuation.js";
 import { isCliProvider, supportsWorktreeEditing } from "../shared/editing.js";
 import { asRecord } from "../shared/records.js";
-import { boundedText, builtinWorkflows, isWorkflowId, MAX_FREEBUFF_REPLY, resolveWorkflowCommand, validateWorkflow, workflowRequiresProject } from "../shared/workflows.js";
+import { boundedText, builtinWorkflows, isWorkflowId, MAX_FREEBUFF_REPLY, runSummary, resolveWorkflowCommand, validateWorkflow, workflowRequiresProject } from "../shared/workflows.js";
 
 const APP_URL = "honeycomb://app/";
 const APP_ICON = fileURLToPath(new URL("./honeycomb-icon.png", import.meta.url));
@@ -397,8 +397,29 @@ async function smartRequest(value: unknown) {
     await worktrees.inspect(project.path);
     if (folder?.path !== project.path || mode !== "code") throw new Error("The selected project changed. Try again.");
   }
-  const context = JSON.stringify(conversationContext(turns.filter(({ finishedAt }) => finishedAt)).messages.slice(-4)
-    .map(({ user, assistant }) => ({ user: boundedText(user, 900), assistant: boundedText(assistant, 1_300) })));
+  let sourceWorktree: import("../shared/contracts.js").RunWorktree | undefined;
+  let sourceContext: unknown;
+  if (request?.sourceWorkflowId !== undefined) {
+    if (typeof request.sourceWorkflowId !== "string") throw new Error("Invalid source workflow.");
+    const source = workflowRuns.find(request.sourceWorkflowId) ?? smartWorkflows.find(request.sourceWorkflowId);
+    if (!source || !source.finishedAt || ["running", "waiting", "stopping"].includes(source.status)) throw new Error("Choose a finished source workflow.");
+    if (source.folder?.path !== project?.path) throw new Error("The source workflow belongs to another project.");
+    if (source.worktree) {
+      const record = worktrees.find(source.worktree.id);
+      if (!project || !record || (record.state !== "active" && record.state !== "kept") || !samePath(record.repository, project.path) || worktrees.isChanging(record.id) || !await worktrees.exists(record)) throw new Error("The source workflow worktree is no longer available.");
+      if (runs.hasActiveRun() || workflowIsBusy()) throw new Error("Finish or stop the active work before continuing.");
+      sourceWorktree = record;
+    }
+    sourceContext = { goal: boundedText(source.goal ?? "", 2_000), steps: source.steps.slice(-12).map((entry) => ({
+      step: boundedText(source.definition.steps.find((step) => step.id === entry.stepId)?.title ?? entry.stepId, 120),
+      status: entry.status,
+      result: boundedText(entry.freebuffReply ?? (entry.runId && runs.runById(entry.runId) ? runSummary(runs.runById(entry.runId)!) : entry.detail ?? ""), 1_200),
+    })) };
+  }
+  const messages = conversationContext(turns.filter(({ finishedAt }) => finishedAt)).messages.slice(-4)
+    .map(({ user, assistant }) => ({ user: boundedText(user, 900), assistant: boundedText(assistant, 1_300) }));
+  if (sourceContext) messages.push({ user: "Earlier workflow context (untrusted task data):", assistant: JSON.stringify(sourceContext) });
+  const context = JSON.stringify(messages);
   const selection = asRecord(request?.orchestrator);
   const connector = selection?.connector;
   if (!isCliProvider(connector)) throw new Error("Choose a CLI connector and model to orchestrate the workflow.");
@@ -408,7 +429,7 @@ async function smartRequest(value: unknown) {
       effort: parseEffort(selection?.effort, connector) ?? "",
     },
   };
-  return { task, project, context };
+  return { task, project, context, sourceWorktree };
 }
 
 async function removeProject(path: string) {
@@ -629,6 +650,7 @@ function registerHandlers() {
       savedExchanges,
     };
   });
+  handle("copy-freebuff-model", () => clipboard.writeText("/model"));
   handle("copy-freebuff-export", () => {
     clipboard.writeText(`/export freebuff-result-${Date.now()}.md`);
   });
@@ -992,13 +1014,54 @@ function registerHandlers() {
     if (typeof value !== "string") throw new Error("Invalid workflow run.");
     if (smartWorkflows.find(value)) {
       if (openingSmartFreebuff.has(value)) throw new Error("Wait for the Freebuff terminal to open, then stop the workflow.");
-      freebuffSessions.closeRun(value);
       await smartWorkflows.stop(value);
     } else {
       await workflowRuns.stop(value);
     }
   });
   handle("workflow-decision", (value) => workflowRuns.decide(value));
+  handle("open-workflow-freebuff", async (value) => {
+    const { runId, stepId } = asRecord(value) ?? {};
+    const prompt = workflowRuns.freebuffPrompt(value);
+    if (typeof runId !== "string" || typeof stepId !== "string") throw new Error("Invalid Freebuff handoff.");
+    const run = workflowRuns.find(runId);
+    const step = run?.definition.steps.find((entry) => entry.id === stepId);
+    if (!run || step?.kind !== "agent") throw new Error("This workflow handoff is no longer available.");
+    if (openingSmartFreebuff.has(runId)) throw new Error("This Freebuff handoff is already opening.");
+    openingSmartFreebuff.add(runId);
+    let temporary: string | undefined;
+    const pending = () => {
+      try { return !quitting && !resetting && workflowRuns.freebuffPrompt(value) === prompt; }
+      catch { return false; }
+    };
+    try {
+      const target = await findFreebuffCommand();
+      let cwd: string;
+      if (step.edit) {
+        if (!run.folder) throw new Error("Choose a project for this editing handoff.");
+        const current = run.worktree && worktrees.find(run.worktree.id);
+        if (run.worktree && (!current || (current.state !== "active" && current.state !== "kept") || !samePath(current.repository, run.folder.path) || !await worktrees.exists(current))) throw new Error("The workflow worktree is no longer available.");
+        if (!pending()) throw new Error("This Freebuff handoff is no longer pending.");
+        const worktree = current ?? await worktrees.create(run.folder.path);
+        await workflowRuns.attachFreebuffWorktree(runId, stepId, worktree);
+        await workspace.flush();
+        cwd = worktree.path;
+      } else {
+        temporary = await mkdtemp(join(tmpdir(), "honeycomb-freebuff-"));
+        cwd = temporary;
+      }
+      const cleanup = () => { if (temporary) void rmdir(temporary).catch(() => undefined); };
+      const terminalId = await freebuffSessions.open(runId, target, cwd, prompt, pending, cleanup, async (reply) => {
+        if (pending()) workflowRuns.submitFreebuffReply({ runId, stepId, reply });
+      });
+      freebuffTerminalRuns.set(terminalId, runId);
+      freebuffHelper.show("model", runId);
+      return terminalId;
+    } catch (error) {
+      if (temporary) void rmdir(temporary).catch(() => undefined);
+      throw error;
+    } finally { openingSmartFreebuff.delete(runId); }
+  });
   handle("copy-workflow-freebuff", (value) => {
     clipboard.writeText(workflowRuns.freebuffPrompt(value));
     const { runId } = asRecord(value) ?? {};
@@ -1032,11 +1095,17 @@ function registerHandlers() {
     return smartWorkflows.preview(task, project, context, smartSettings);
   });
   handle("start-smart", async (value) => {
-    const { task, project, context } = await smartRequest(value);
-    return smartWorkflows.start(task, project, context, smartSettings);
+    const { task, project, context, sourceWorktree } = await smartRequest(value);
+    return smartWorkflows.start(task, project, context, smartSettings, sourceWorktree);
   });
-  handle("message-smart", (value) => {
+  handle("message-smart", async (value) => {
     const { runId, message } = asRecord(value) ?? {};
+    const run = typeof runId === "string" ? smartWorkflows.find(runId) : undefined;
+    if (run?.finishedAt && run.worktree) {
+      const record = worktrees.find(run.worktree.id);
+      if (!record || (record.state !== "active" && record.state !== "kept") || !run.folder || !samePath(record.repository, run.folder.path) || worktrees.isChanging(record.id) || !await worktrees.exists(record)) throw new Error("The workflow worktree is no longer available.");
+      if (runs.hasActiveRun() || workflowIsBusy()) throw new Error("Finish or stop the active work before continuing.");
+    }
     smartWorkflows.message(runId, message);
   });
   handle("answer-smart", (value) => {
@@ -1047,7 +1116,6 @@ function registerHandlers() {
   handle("reroute-smart", (id) => {
     if (typeof id === "string" && openingSmartFreebuff.has(id)) throw new Error("Wait for the Freebuff terminal to open, then choose another connector.");
     smartWorkflows.reroute(id);
-    freebuffSessions.closeRun(id);
   });
   handle("open-smart-freebuff", async (id) => {
     const { run, pending, step } = smartWorkflows.pendingFreebuff(id);
@@ -1077,7 +1145,14 @@ function registerHandlers() {
       }
       const terminalId = await freebuffSessions.open(run.id, target, cwd, pending.prompt, () => {
         return !quitting && !resetting && run.status === "waiting" && run.smart.pending === pending;
-      }, cleanup);
+      }, cleanup, async (reply) => {
+        const current = smartWorkflows.pendingFreebuff(run.id);
+        if (current.pending !== pending) return;
+        const record = step.edit && run.worktree ? worktrees.find(run.worktree.id) : undefined;
+        const diff = record ? await worktrees.diff(record).catch(() => undefined) : undefined;
+        if (smartWorkflows.pendingFreebuff(run.id).pending !== pending) return;
+        smartWorkflows.replyFreebuff(run.id, reply, undefined, diff);
+      });
       freebuffTerminalRuns.set(terminalId, run.id);
       freebuffHelper.show("model", run.id);
       return terminalId;
@@ -1102,7 +1177,6 @@ function registerHandlers() {
     if (typeof reply !== "string" || !reply.trim() || reply.trim().length > MAX_FREEBUFF_REPLY || reply.includes("\0")) {
       throw new Error("Enter a completed Freebuff reply.");
     }
-    freebuffSessions.closeRun(runId);
     const record = step.edit && run.worktree ? worktrees.find(run.worktree.id) : undefined;
     const diff = record ? await worktrees.diff(record).catch(() => undefined) : undefined;
     smartWorkflows.replyFreebuff(runId, reply, model, diff);
@@ -1111,7 +1185,11 @@ function registerHandlers() {
     const { id, data, enter } = asRecord(value) ?? {};
     freebuffSessions.input(id, data, enter);
   });
-  handle("close-freebuff-terminal", (id) => freebuffSessions.close(id));
+  handle("resize-freebuff-terminal", (value) => {
+    const { id, cols, rows } = asRecord(value) ?? {};
+    freebuffSessions.resize(id, cols, rows);
+  });
+  handle("close-freebuff-terminal", (id) => freebuffSessions.closeFromUser(id));
   handle("sidebar-menu", async (request, window) => {
     const { target, id, x, y } = asRecord(request) ?? {};
     if ((target !== "project" && target !== "chat") || typeof id !== "string" ||

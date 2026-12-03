@@ -356,6 +356,7 @@ function renderControls() {
   ].join(" · ");
   get("send-label").textContent = workflowInvocation ? "Run workflow" : smartSelected ? "Run Smart" : freebuff ? (resumeFreebuff ? "Continue in Freebuff" : "Open in Freebuff")
     : editing ? "Send edit" : selectedChatId || mode === "chat" ? "Send" : "Run task";
+  if (workflow && !isWorkflowInProgress(workflow) && !workflow.smart) get("send-label").textContent = "Continue workflow";
   chatStatus.dataset.error = String(Boolean(actionError));
 
   let message = actionError;
@@ -376,9 +377,13 @@ function renderControls() {
   if (!message && smartSelected) message = "Smart answers directly or proposes agents to save paid usage.";
   if (workflow?.smart) {
     const accepting = workflow.status === "running" || workflow.status === "waiting";
-    runButton.disabled = starting || !accepting || !promptField.value.trim() || promptField.value.trim().length > 2_000;
-    get("send-label").textContent = "Send follow-up";
-    message = actionError || (accepting ? "Follow-ups reach Smart at its next decision point; the current worker continues." : "This Smart run has ended. Start a new chat to send another task.");
+    const terminal = !isWorkflowInProgress(workflow);
+    runButton.disabled = starting || (terminal && busy) || (!accepting && !terminal) || !promptField.value.trim() || promptField.value.trim().length > 2_000;
+    get("send-label").textContent = terminal ? "Continue workflow" : "Send follow-up";
+    message = actionError || (accepting ? "Follow-ups reach Smart at its next decision point; the current worker continues."
+      : terminal ? "Continue this workflow with another step." : "This Smart run has ended. Start a new chat to send another task.");
+  } else if (workflow && !isWorkflowInProgress(workflow)) {
+    message = actionError || "Continue this workflow with another step in the same project.";
   }
   get("composer-model-summary").textContent = [
     providerField.selectedOptions[0]?.textContent,
@@ -556,17 +561,28 @@ function renderSidebar() {
     title.addEventListener("click", () => void selectWorkspaceProject(() => api.selectProject(project.path)));
     bindSidebarMenu(title, "project", project.path);
     const chats = projectChats(project.path, allChats);
+    const projectWorkflows = [...workflowRuns.values()]
+      .filter((run) => run.folder?.path === project.path)
+      .sort((a, b) => b.startedAt.localeCompare(a.startedAt));
+    const entries = [
+      ...chats.map((chat) => ({ kind: "chat" as const, time: chat.latest.startedAt, chat })),
+      ...projectWorkflows.map((workflow) => ({ kind: "workflow" as const, time: workflow.startedAt, workflow })),
+    ].sort((a, b) => b.time.localeCompare(a.time));
     const expanded = expandedProjects.has(project.path);
     const chatList = element("div", "project-chats");
     chatList.id = `project-chats-${index}`;
-    for (const chat of expanded ? chats : chats.slice(0, 3)) {
-      chatList.append(historyButton(chat, () => void selectWorkspaceProject(() => api.selectProject(project.path), { chatId: chat.id })));
+    for (const entry of expanded ? entries : entries.slice(0, 3)) {
+      if (entry.kind === "chat") {
+        chatList.append(historyButton(entry.chat, () => void selectWorkspaceProject(() => api.selectProject(project.path), { chatId: entry.chat.id })));
+      } else {
+        chatList.append(workflowChatHistoryButton(entry.workflow, project.path));
+      }
     }
-    if (chats.length > 3) {
+    if (entries.length > 3) {
       const toggle = element("button", "history-item history-more", expanded ? "Show less" : "...");
       toggle.type = "button";
       toggle.setAttribute("aria-expanded", String(expanded));
-      toggle.setAttribute("aria-label", expanded ? `Show fewer chats in ${project.name}` : `Show more chats in ${project.name}`);
+      toggle.setAttribute("aria-label", expanded ? `Show fewer chats and workflows in ${project.name}` : `Show more chats and workflows in ${project.name}`);
       toggle.addEventListener("click", () => {
         if (expanded) expandedProjects.delete(project.path);
         else expandedProjects.add(project.path);
@@ -583,13 +599,13 @@ function renderSidebar() {
       if (await selectWorkspaceProject(() => api.selectProject(project.path), { startNew: true })) promptField.focus();
     });
     header.append(newChat);
-    if (chats.length) {
+    if (entries.length) {
       const disclosure = element("button", "sidebar-action-button project-disclosure");
       disclosure.type = "button";
       disclosure.setAttribute("aria-controls", chatList.id);
       function updateDisclosure() {
         const collapsed = collapsedProjects.has(project.path);
-        const label = `${collapsed ? "Show" : "Hide"} chats in ${project.name}`;
+        const label = `${collapsed ? "Show" : "Hide"} chats and workflows in ${project.name}`;
         chatList.hidden = collapsed;
         disclosure.setAttribute("aria-expanded", String(!collapsed));
         disclosure.setAttribute("aria-label", label);
@@ -606,6 +622,22 @@ function renderSidebar() {
     return group;
   });
   list.replaceChildren(...(groups.length ? groups : [element("p", "", "No saved projects yet.")]));
+}
+
+function workflowChatHistoryButton(record: WorkflowRun, projectPath: string) {
+  const button = element("button", "history-item workflow-chat-history-item");
+  button.type = "button";
+  button.title = record.goal ?? record.workflowName;
+  if (record.id === selectedChatWorkflowId) button.setAttribute("aria-current", "true");
+  const text = element("span", "workflow-chat-history-text");
+  const status = isWaitingForFreebuff(record) ? "Waiting for Freebuff" : workflowStatusLabels[record.status];
+  text.append(
+    element("span", "history-name", record.goal?.replace(/\s+/g, " ") ?? record.workflowName),
+    element("span", "history-meta", `${record.workflowName} · ${status}`),
+  );
+  button.append(workflowStatusIcon(record.status), text);
+  button.addEventListener("click", () => openChatWorkflow(record.id));
+  return button;
 }
 
 function feedEntry(author: string, text: string, className = "") {
@@ -1390,8 +1422,26 @@ function facts(items: ReadonlyArray<readonly [label: string, value: string]>) {
 
 function renderDetails(run: Run | undefined) {
   const panel = get("run-details");
+  const selected = Boolean(selectedChatId || selectedChatWorkflowId);
+  const workflow = selectedChatWorkflow();
+  const aside = panel.closest<HTMLElement>(".details");
+  if (aside) aside.hidden = !selected;
+  get("chats").classList.toggle("details-visible", selected);
+  if (!selected) return;
   if (!run) {
-    panel.replaceChildren(element("p", "empty-details", "Run status and reported usage appear here."));
+    if (workflow) {
+      const heading = element("div", "detail-top");
+      heading.append(element("h3", "", workflow.workflowName), workflowBadge(workflow.status, workflowStatusLabels[workflow.status]));
+      const details: Array<[string, string]> = [
+        ...(workflow.folder ? [["Project", workflow.folder.name] as [string, string]] : [["Project", "Chat only"] as [string, string]]),
+        ["Started", new Date(workflow.startedAt).toLocaleString()],
+      ];
+      if (workflow.worktree) details.push(["Worktree", workflow.worktree.path]);
+      const usage = usageRows(workflow.usage);
+      panel.replaceChildren(heading, facts(details), ...(usage.length ? [element("h3", "", "Workflow usage"), facts(usage)] : []));
+    } else {
+      panel.replaceChildren(element("p", "empty-details", "This chat has no turns yet."));
+    }
     return;
   }
 
@@ -1465,7 +1515,7 @@ function renderChats() {
   get("composer-context-status").textContent = contextTurns.length
     ? contextLabel(conversationContext(contextTurns).summary)
     : "New conversation";
-  const key = selectedChatId ? `chat:${selectedChatId}` : `new:${mode}`;
+  const key = selectedChatWorkflowId ? `workflow:${selectedChatWorkflowId}` : selectedChatId ? `chat:${selectedChatId}` : `new:${mode}`;
   if (key !== draftKey) {
     if (draftKey) drafts.set(draftKey, promptField.value);
     promptField.value = drafts.get(key) ?? "";
@@ -1477,14 +1527,15 @@ function renderChats() {
   const continueChat = Boolean(first);
   promptField.placeholder = continueChat ? "Ask a follow-up…" : mode === "chat" ? "Ask a question…" : "Ask about your project…";
   const title = get("chat-title");
-  title.textContent = workflow?.workflowName ?? first?.prompt.replace(/\s+/g, " ") ??
+  title.textContent = workflow?.goal?.replace(/\s+/g, " ") ?? workflow?.workflowName ?? first?.prompt.replace(/\s+/g, " ") ??
     (freebuffChatWorktree() ? "Freebuff chat" : mode === "chat" ? "New chat" : "New task");
   title.title = first || workflow ? title.textContent : "";
   renderSidebar();
   renderThread(turns);
   renderFreebuff();
   renderChatWorkflow();
-  renderDetails(turns.at(-1));
+  const selectedWorkflow = selectedChatWorkflow();
+  renderDetails(selectedWorkflow ? latestWorkflowTurn(selectedWorkflow) : turns.at(-1));
   if (providerChanged) renderComposerProvider();
   else renderControls();
 }
@@ -2301,8 +2352,20 @@ function selectedChatWorkflow() {
   return selectedChatWorkflowId ? workflowRuns.get(selectedChatWorkflowId) : undefined;
 }
 
+function latestWorkflowTurn(record: WorkflowRun) {
+  for (const step of [...record.steps].reverse()) {
+    if (!step.runId) continue;
+    const run = runs.get(step.runId);
+    if (run) return run;
+  }
+}
+
 function isWorkflowInProgress(run: WorkflowRun) {
   return run.status === "running" || run.status === "waiting" || run.status === "stopping";
+}
+
+function isWorkflowTerminal(run: WorkflowRun) {
+  return !isWorkflowInProgress(run);
 }
 
 function workflowsBusy() {
@@ -2395,7 +2458,8 @@ function renderChatWorkflow() {
   const feed = get("chat-workflow-feed");
   const thread = get("thread");
   const follow = feed.dataset.workflowId !== record?.id || thread.scrollHeight - thread.scrollTop - thread.clientHeight < 55;
-  const entries = [...workflowRuns.values()].filter((run) => run.goal)
+  const historyPath = mode === "code" ? folder?.path : undefined;
+  const entries = [...workflowRuns.values()].filter((run) => run.folder?.path === historyPath)
     .sort((a, b) => b.startedAt.localeCompare(a.startedAt));
   history.hidden = !entries.length;
   get("chat-workflow-list").replaceChildren(...entries.map((entry) => {
@@ -2415,7 +2479,7 @@ function renderChatWorkflow() {
 
   outline.hidden = !record;
   feed.hidden = !record;
-  get("composer-area").hidden = Boolean(record) && !record?.smart;
+  get("composer-area").hidden = Boolean(record && !record.smart && !isWorkflowTerminal(record));
   get("chats").classList.toggle("workflow-chat", Boolean(record));
   if (!record) {
     delete feed.dataset.workflowId;
@@ -2482,6 +2546,7 @@ function renderChatWorkflow() {
     if (controls) content.append(controls);
   } else if (record.status === "completed") {
     if (!replies.size) content.append(element("p", "workflow-note", "The workflow finished without a final reply."));
+    if (!record.smart) content.append(element("p", "workflow-note", "Continue this workflow by describing the next step below."));
   } else if (record.status === "waiting" && current?.kind === "gate") {
     content.append(gateControls(record, current));
   } else if (current && isWaitingForFreebuff(record)) {
@@ -2491,6 +2556,9 @@ function renderChatWorkflow() {
       record.error ?? (record.smart && record.status === "running" && !current ? "Selecting the next step…" : workflowStatusLabels[record.status]));
     status.setAttribute("role", "status");
     content.append(status);
+  }
+  if (record.status !== "completed" && isWorkflowTerminal(record) && !record.smart) {
+    content.append(element("p", "workflow-note", "This workflow has ended. Describe the next step below to continue in the same project."));
   }
   if (record.worktree && !isWorkflowInProgress(record)) {
     const run = workflowWorktreeRun(record);
@@ -2504,12 +2572,30 @@ function renderChatWorkflow() {
   if (follow) thread.scrollTop = thread.scrollHeight;
 }
 
-function openChatWorkflow(runId: string) {
-  selectedChatWorkflowId = runId;
-  workflowError = "";
-  workflowNote = "";
-  renderChats();
-  if (!get("chats").hidden) get("chat-title").focus();
+async function openChatWorkflow(runId: string) {
+  const record = workflowRuns.get(runId);
+  const targetMode: WorkspaceMode = record?.folder ? "code" : "chat";
+  if (mode !== targetMode) {
+    if (activeRun() || starting || switchingMode) {
+      showError(new Error("Stop the current run before opening this workflow."));
+      return;
+    }
+    await switchMode(targetMode);
+    if (mode !== targetMode) return;
+  }
+  if (targetMode === "code" && record?.folder && folder?.path !== record.folder.path) {
+    if (!await selectWorkspaceProject(() => api.selectProject(record.folder!.path))) return;
+  }
+  const select = () => {
+    selectedChatId = undefined;
+    selectedChatWorkflowId = runId;
+    newProjectPath = mode === "code" ? record?.folder?.path : undefined;
+    workflowError = "";
+    workflowNote = "";
+    renderChats();
+    if (!get("chats").hidden) get("chat-title").focus();
+  };
+  select();
 }
 
 function rememberWorkflowRun(run: WorkflowRun) {
@@ -2525,6 +2611,7 @@ async function loadWorkflowRuns() {
     // Workflow run history is optional; the timeline simply starts empty.
   }
   renderChatWorkflow();
+  renderSidebar();
   renderControls();
 }
 
@@ -3395,13 +3482,23 @@ function isWaitingForFreebuff(record: WorkflowRun) {
 function freebuffHandoffControls(record: WorkflowRun, stepId: string) {
   const key = `${record.id}:${stepId}`;
   const section = element("div", "gate-controls");
-  const notice = element("p", "workflow-note", "Paste and send the copied prompt in Freebuff. Paste its completed reply here to continue.");
+  const notice = element("p", "workflow-note", "Send the copied prompt in Freebuff. Honeycomb checks for a completed reply automatically; if it does not appear, paste it below and submit.");
   notice.setAttribute("role", "status");
   const area = element("textarea", "workflow-input");
   area.rows = 4;
   area.maxLength = MAX_FREEBUFF_REPLY;
   area.value = freebuffReplies.get(key) ?? "";
   const actions = element("div", "workflow-actions");
+  const step = record.definition.steps.find((entry) => entry.id === stepId);
+  if (step?.kind === "agent" && step.providerId === "freebuff") {
+    const open = element("button", "button", "Open Freebuff");
+    open.type = "button";
+    open.disabled = workflowBusy;
+    open.addEventListener("click", () => {
+      void smartUi.openWorkflowFreebuff(record.id, stepId, step.model ?? "").catch(showError);
+    });
+    actions.append(open);
+  }
   const copy = element("button", "button", "Copy Freebuff prompt");
   copy.type = "button";
   copy.dataset.action = "copy-freebuff-prompt";
@@ -3418,9 +3515,9 @@ function freebuffHandoffControls(record: WorkflowRun, stepId: string) {
   });
   actions.append(copy, submit);
   const steps = element("ol", "handoff-steps");
-  for (const text of ["Copy the task using Copy Freebuff prompt below.",
+  for (const text of ["Open Freebuff or choose Copy Freebuff prompt below to copy the task.",
     "Switch to Freebuff, paste the task and send it. Wait for the completed answer.",
-    "Copy the answer back here, then choose Submit reply and continue."]) {
+    "Honeycomb looks for the completed answer. If it does not appear automatically, paste it below and choose Submit reply and continue."]) {
     steps.append(element("li", "", text));
   }
   area.placeholder = "Paste Freebuff’s completed answer here…";
@@ -3689,9 +3786,11 @@ api.onWorkflowChanged((change) => {
   }
   if (!rememberWorkflowRun(change.run)) return;
   if (!get("settings").hidden) smartUi.renderUsage();
+  renderSidebar();
   if (workflowView.kind === "run" && workflowView.runId === change.run.id) renderWorkflowPanel();
-  if (change.run.goal) {
+  if (change.run.goal || selectedChatWorkflowId === change.run.id) {
     renderChatWorkflow();
+    if (selectedChatWorkflowId === change.run.id) renderDetails(latestWorkflowTurn(change.run));
     renderControls();
   }
   renderWorkflowSidebar();
@@ -3885,6 +3984,10 @@ get("composer").addEventListener("submit", (event) => {
     }).catch(showError).finally(() => { starting = false; renderControls(); });
     return;
   }
+  if (workflow && isWorkflowTerminal(workflow)) {
+    void continueCompletedWorkflow(workflow);
+    return;
+  }
   const invocation = workflowCommand(promptField.value);
   if (invocation !== undefined) {
     void runWorkflowFromChat(invocation);
@@ -3926,6 +4029,33 @@ async function runSmartFromChat() {
   } finally {
     starting = false;
     renderControls();
+  }
+}
+
+async function continueCompletedWorkflow(workflow: WorkflowRun) {
+  if (starting || runButton.disabled) return;
+  const connector = providerField.value;
+  if (!isCliProvider(connector)) return;
+  const draft = promptField.value;
+  starting = true;
+  actionError = "";
+  renderControls();
+  try {
+    const id = await api.startSmart({
+      goal: draft,
+      projectPath: workflow.folder?.path,
+      sourceWorkflowId: workflow.id,
+      access: workflow.worktree ? "edit" : workflow.folder ? "review" : "chat",
+      orchestrator: { connector, model: chatModelField.value, effort: thinkingField.value },
+    });
+    if (promptField.value === draft) promptField.value = "";
+    if (!workflowRuns.has(id)) await loadWorkflowRuns();
+    openChatWorkflow(id);
+  } catch (error) {
+    showError(error);
+  } finally {
+    starting = false;
+    renderChats();
   }
 }
 
@@ -3973,6 +4103,7 @@ api.onRunChanged((run) => {
     if (workflow?.id === run.workflowRunId) {
       if (workflow.status === "completed") renderChatWorkflow();
       else updateWorkflowChatWorker(workflow, run);
+      renderDetails(latestWorkflowTurn(workflow));
     }
     if (previous?.status !== run.status) {
       renderControls();

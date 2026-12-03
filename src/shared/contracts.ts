@@ -360,6 +360,7 @@ export interface SmartRunRequest {
   goal: string;
   projectPath?: string;
   conversationId?: string;
+  sourceWorkflowId?: string;
   access: "chat" | "review" | "edit";
   orchestrator: SmartOrchestrator;
 }
@@ -415,7 +416,7 @@ export interface ConnectorQuota {
 export interface FreebuffTerminalEvent {
   id: string;
   data?: string;
-  state?: "copied" | "clipboard-error" | "closed";
+  state?: "copied" | "clipboard-error" | "history-unavailable" | "reply" | "closed";
 }
 
 export interface WorkflowPlanRequest {
@@ -466,6 +467,7 @@ export interface IpcCalls {
   "copy-workflow-command": (id: string) => void;
   "open-freebuff": (request: { prompt: string; id?: string; replace?: boolean }) => WorktreeRecord;
   "review-freebuff": (id: string) => FreebuffReview;
+  "copy-freebuff-model": () => void;
   "copy-freebuff-export": () => void;
   state: () => AppState;
   "factory-reset": () => boolean;
@@ -507,6 +509,7 @@ export interface IpcCalls {
   "run-workflow-command": (request: { argument: string; projectPath?: string }) => string;
   "stop-workflow": (runId: string) => void;
   "workflow-decision": (request: WorkflowDecisionRequest) => void;
+  "open-workflow-freebuff": (request: { runId: string; stepId: string }) => string;
   "copy-workflow-freebuff": (request: { runId: string; stepId: string }) => void;
   "submit-workflow-freebuff": (request: { runId: string; stepId: string; reply: string }) => void;
   "smart-settings": () => SmartSettings;
@@ -522,6 +525,7 @@ export interface IpcCalls {
   "copy-smart-freebuff": (request: { runId: string; item: "model" | "task" }) => void;
   "reply-smart-freebuff": (request: { runId: string; reply: string; model?: string }) => void;
   "freebuff-terminal-input": (request: { id: string; data: string; enter: boolean }) => void;
+  "resize-freebuff-terminal": (request: { id: string; cols: number; rows: number }) => void;
   "close-freebuff-terminal": (id: string) => void;
 }
 
@@ -533,6 +537,7 @@ export interface HoneycombApi {
   copyWorkflowCommand: Invoke<"copy-workflow-command">;
   openFreebuff: Invoke<"open-freebuff">;
   reviewFreebuff: Invoke<"review-freebuff">;
+  copyFreebuffModel: Invoke<"copy-freebuff-model">;
   copyFreebuffExport: Invoke<"copy-freebuff-export">;
   getState: Invoke<"state">;
   factoryReset: Invoke<"factory-reset">;
@@ -576,6 +581,7 @@ export interface HoneycombApi {
   runWorkflowCommand: Invoke<"run-workflow-command">;
   stopWorkflow: Invoke<"stop-workflow">;
   decideWorkflow: Invoke<"workflow-decision">;
+  openWorkflowFreebuff: Invoke<"open-workflow-freebuff">;
   copyWorkflowFreebuff: Invoke<"copy-workflow-freebuff">;
   submitWorkflowFreebuff: Invoke<"submit-workflow-freebuff">;
   smartSettings: Invoke<"smart-settings">;
@@ -591,6 +597,7 @@ export interface HoneycombApi {
   copySmartFreebuff: Invoke<"copy-smart-freebuff">;
   replySmartFreebuff: Invoke<"reply-smart-freebuff">;
   freebuffTerminalInput: Invoke<"freebuff-terminal-input">;
+  resizeFreebuffTerminal: Invoke<"resize-freebuff-terminal">;
   closeFreebuffTerminal: Invoke<"close-freebuff-terminal">;
   onFreebuffTerminal(callback: (event: FreebuffTerminalEvent) => void): () => void;
   onRunChanged(callback: (run: Run) => void): () => void;

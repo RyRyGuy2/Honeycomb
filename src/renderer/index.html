@@ -444,21 +444,23 @@
         <button type="button" id="apply-confirm" class="button button-primary">Apply reviewed changes</button>
       </div>
     </dialog>
-    <dialog id="freebuff-terminal-dialog" class="freebuff-terminal-dialog" aria-labelledby="freebuff-terminal-title">
-      <h2 id="freebuff-terminal-title">Freebuff</h2>
+    <aside id="freebuff-terminal-dialog" class="freebuff-terminal-dialog" aria-labelledby="freebuff-terminal-title" hidden>
+      <h2 id="freebuff-terminal-title">Freebuff sessions</h2>
+      <p class="connector-note">Keep the session visible while it runs. You can minimize Honeycomb; follow your Freebuff usage requirements.</p>
+      <div id="freebuff-terminal-tabs" class="freebuff-terminal-tabs" role="tablist" aria-label="Freebuff sessions"></div>
       <p id="freebuff-terminal-instructions" class="connector-note"></p>
       <ol class="handoff-steps" aria-label="Freebuff handoff steps">
         <li id="terminal-step-model">Paste <code>/model</code> into Freebuff and press Enter.</li>
         <li id="terminal-step-task">Choose a model. Then paste the copied task and press Enter.</li>
-        <li>Wait for the answer, copy it, then close this terminal and paste the answer into the handoff.</li>
+        <li>Wait for a completed reply. Honeycomb checks saved public replies; paste it manually if needed.</li>
       </ol>
-      <div id="freebuff-terminal-screen" class="freebuff-terminal-screen"></div>
+      <div id="freebuff-terminal-screens"></div>
       <p id="freebuff-terminal-status" class="chat-status" role="status"></p>
       <div class="workflow-actions">
         <button type="button" class="button" id="terminal-copy-model">Copy /model</button>
         <button type="button" class="button" id="terminal-copy-task">Copy task</button>
-        <button type="button" class="button" id="terminal-close">Close terminal</button>
+        <button type="button" class="button" id="terminal-remove">Remove session</button>
       </div>
-    </dialog>
+    </aside>
   </body>
 </html>

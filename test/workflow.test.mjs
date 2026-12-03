@@ -180,7 +180,8 @@ test("validation enforces connectors, ordering and limits", () => {
   for (const providerId of ["antigravity", "github-copilot"]) {
     assert.equal(validateWorkflow(workflow({ steps: [agent({ providerId })] })).steps[0].providerId, providerId);
   }
-  assert.throws(() => validateWorkflow(workflow({ steps: [agent({ providerId: "freebuff" })] })), /use Chat for Freebuff/);
+  assert.throws(() => validateWorkflow(workflow({ steps: [agent({ providerId: "freebuff" })] })), /Chat or Code with editing/);
+  assert.equal(validateWorkflow(workflow({ steps: [agent({ providerId: "freebuff", edit: true })] })).steps[0].edit, true);
   assert.equal(validateWorkflow(workflow({ steps: [agent({ edit: true, providerId: "opencode" })] })).steps[0].edit, true);
   assert.throws(() => validateWorkflow(workflow({ steps: [agent({ mode: "chat", edit: true })] })), /only edit in Code/);
   assert.throws(() => validateWorkflow(workflow({ steps: [gate({ feedbackStepId: "missing" })] })), /earlier step/);
@@ -367,6 +368,30 @@ test("a Freebuff subagent copies its prompt, waits for a reply, and hands that r
   assert.equal(record.steps[1].freebuffReply, "Check keyboard focus.");
   assert.throws(() => runner.submitFreebuffReply({ ...handoff, reply: "Duplicate" }), /no longer waiting/);
   runs.finish(runs.requests[1].id, "completed");
+  await until(() => record.status === "completed");
+});
+
+test("a Freebuff editing handoff attaches its worktree for the next code step", async () => {
+  const runs = fakeRuns();
+  const runner = createWorkflowRunner({ runs });
+  const definition = validateWorkflow(workflow({ steps: [
+    agent({ id: "edit", providerId: "freebuff", mode: "code", edit: true }),
+    agent({ id: "verify", mode: "code", inputs: ["edit"] }),
+  ] }));
+  const runId = runner.start(project, definition, "Fix the issue");
+  const record = runner.find(runId);
+  await until(() => record.status === "waiting");
+  assert.throws(() => runner.attachFreebuffWorktree(runId, "verify", worktree), /no longer waiting/);
+  const revision = record.revision;
+  runner.attachFreebuffWorktree(runId, "edit", worktree);
+  assert.notEqual(record.worktree, worktree);
+  assert.equal(record.revision, revision + 1);
+  assert.throws(() => runner.attachFreebuffWorktree(runId, "edit", { ...worktree, id: "other" }), /different worktree/);
+  runner.submitFreebuffReply({ runId, stepId: "edit", reply: "Edit complete" });
+  await until(() => runs.requests.length === 1);
+  assert.equal(runs.requests[0].request.worktreeId, worktree.id);
+  assert.throws(() => runner.attachFreebuffWorktree(runId, "edit", worktree), /no longer waiting/);
+  runs.finish(runs.requests[0].id, "completed");
   await until(() => record.status === "completed");
 });
 

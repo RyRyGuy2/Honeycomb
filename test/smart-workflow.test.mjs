@@ -320,7 +320,113 @@ test("follow-up during a direct worker reaches the next decision instead of bein
   assert.match(requests[2].prompt, /Also explain the tests/);
   assert.equal(smart.find(id).smart.freebuffDirective, "exclude");
   assert.equal(smart.find(id).smart.messages.length, 1);
-  assert.throws(() => smart.message(id, "too late"), /no longer accepting/);
+  assert.equal(smart.find(id).smart.messages.length, 1);
+});
+
+test("a finished Smart workflow continues with its prior results and worktree", async () => {
+  const worktree = { id: "shared", path: "C:/tree", state: "active" };
+  const { smart, requests } = service([
+    task({ mode: "code", edit: true, finishWithReply: true }),
+    { run: { worktree, events: [{ type: "message", text: "First edit done" }] } },
+    task({ mode: "code", edit: true, finishWithReply: true, inputs: ["step-1"] }), "Second edit done",
+  ]);
+  const id = smart.start({ ...request, access: "edit" }, { name: "Project", path: "C:/example" }, "[]", parseSmartSettings({ agentControl: 2 }));
+  await waitFor(() => smart.find(id)?.status === "completed" && !smart.busy());
+  smart.message(id, "Also fix the tests");
+  await waitFor(() => smart.find(id)?.status === "completed" && !smart.busy());
+  assert.equal(smart.find(id).smart.reply, "Second edit done");
+  assert.equal(requests[3].worktreeId, "shared");
+  assert.match(requests[2].prompt, /First edit done/);
+  assert.match(requests[2].prompt, /Also fix the tests/);
+  assert.equal(smart.find(id).steps.length, 2);
+});
+
+test("continuation supplies the prior direct answer to the coordinator", async () => {
+  const { smart, requests } = service([{ action: "finish", reply: "Original answer" }, { action: "finish", reply: "Follow-up answer" }]);
+  const id = smart.start(request, undefined, "[]", parseSmartSettings(undefined));
+  await waitFor(() => smart.find(id)?.status === "completed" && !smart.busy());
+  smart.message(id, "Explain further");
+  await waitFor(() => smart.find(id)?.status === "completed" && !smart.busy());
+  assert.match(requests[1].prompt, /Original answer/);
+  assert.match(requests[1].prompt, /Explain further/);
+  assert.equal(smart.find(id).smart.reply, "Follow-up answer");
+});
+
+test("an unavailable approved worker asks for a new choice without proposing repeatedly", async () => {
+  const entries = [...catalog];
+  const { smart, requests } = service([task()], entries);
+  const id = smart.start(request, undefined, "[]", parseSmartSettings(undefined));
+  await waitFor(() => smart.find(id)?.status === "waiting" && !smart.busy());
+  entries.splice(0, 1);
+  smart.answer(id, "Approve agent");
+  await waitFor(() => smart.find(id)?.status === "waiting" && !smart.busy());
+  assert.match(smart.find(id).smart.pending.question, /approved worker is unavailable/i);
+  assert.equal(requests.length, 1);
+  assert.equal(smart.find(id).steps.length, 0);
+});
+
+test("a failed unavailable worker is not proposed again and its error remains visible", async () => {
+  const { smart, requests } = service([
+    task({ mode: "code", edit: true }),
+    { run: { status: "failed", events: [{ type: "error", text: "OpenCode executable not found" }] } },
+    task({ mode: "code", edit: true }),
+  ]);
+  const id = smart.start({ ...request, access: "edit" }, { name: "Project", path: "C:/example" }, "[]", parseSmartSettings(undefined));
+  await waitFor(() => smart.find(id)?.status === "waiting" && !smart.busy());
+  smart.answer(id, "Approve agent");
+  await waitFor(() => smart.find(id)?.status === "waiting" && !smart.busy());
+  assert.equal(smart.find(id).smart.proposedTask.connector, "codex");
+  assert.match(smart.find(id).steps[0].detail, /executable not found/);
+  assert.match(requests[2].prompt, /executable not found/);
+});
+
+test("a deliberate follow-up permits retrying a previously unavailable connector", async () => {
+  const { smart } = service([
+    task({ mode: "code", edit: true }),
+    { run: { status: "failed", events: [{ type: "error", text: "OpenCode executable not found" }] } },
+    { action: "finish", reply: "Worker unavailable." }, task({ mode: "code", edit: true, finishWithReply: true }), "Reconnected and completed.",
+  ]);
+  const id = smart.start({ ...request, access: "edit" }, { name: "Project", path: "C:/example" }, "[]", parseSmartSettings({ agentControl: 2 }));
+  await waitFor(() => smart.find(id)?.status === "completed" && !smart.busy());
+  smart.message(id, "I reconnected OpenCode; try again");
+  await waitFor(() => smart.find(id)?.status === "completed" && !smart.busy());
+  assert.equal(smart.find(id).definition.steps[1].providerId, "opencode");
+  assert.match(smart.find(id).steps[0].detail, /executable not found/);
+});
+
+test("authentication failure excludes the disconnected worker from the next proposal", async () => {
+  const { smart } = service([
+    task({ mode: "code", edit: true }),
+    { run: { status: "failed", events: [{ type: "error", text: "Authentication required: please sign in" }] } },
+    task({ mode: "code", edit: true }),
+  ]);
+  const id = smart.start({ ...request, access: "edit" }, { name: "Project", path: "C:/example" }, "[]", parseSmartSettings(undefined));
+  await waitFor(() => smart.find(id)?.status === "waiting" && !smart.busy());
+  smart.answer(id, "Approve agent");
+  await waitFor(() => smart.find(id)?.status === "waiting" && !smart.busy());
+  assert.equal(smart.find(id).smart.proposedTask.connector, "codex");
+  assert.match(smart.find(id).steps[0].detail, /Authentication required/);
+});
+
+test("continuation validates inherited worktrees and leaves a finished run untouched when busy", async () => {
+  const slots = { allowed: true };
+  const { smart } = service([{ action: "finish", reply: "Done" }], catalog, slots);
+  const project = { name: "Project", path: "C:/example" };
+  const worktree = { id: "shared", path: "C:/tree", state: "active" };
+  const settings = parseSmartSettings(undefined);
+  const id = smart.start(request, project, "[]", settings, worktree);
+  await waitFor(() => smart.find(id)?.status === "completed" && !smart.busy());
+  assert.equal(smart.find(id).worktree.id, "shared");
+  const before = structuredClone(smart.find(id));
+  slots.allowed = false;
+  assert.throws(() => smart.message(id, "Follow up"), /Finish or stop/);
+  assert.deepEqual(smart.find(id), before);
+  slots.allowed = true;
+  for (const state of ["applied", "discarded"]) {
+    assert.throws(() => smart.start(request, project, "[]", settings, { ...worktree, state }), /no longer available/);
+    smart.find(id).worktree.state = state;
+    assert.throws(() => smart.message(id, "Follow up"), /no longer available/);
+  }
 });
 
 test("follow-up supersedes an orchestrator decision made before the message", async () => {

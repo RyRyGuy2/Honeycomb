@@ -110,9 +110,9 @@ export function validateWorkflow(value: unknown): WorkflowDefinition {
       const effort = text(step.effort, `${label} effort`, MAX_EFFORT);
       if (step.edit !== undefined && typeof step.edit !== "boolean") fail(`${label} edit must be true or false.`);
       if (edit && mode !== "code") fail(`${label} can only edit in Code mode.`);
-      if (edit && !supportsWorktreeEditing(provider)) fail(`${label} uses a connector that cannot edit in a worktree.`);
-      if (provider === "freebuff" && (mode !== "chat" || model || effort)) {
-        fail(`${label} must use Chat for Freebuff. Choose its model and effort in Freebuff.`);
+      if (edit && provider !== "freebuff" && !supportsWorktreeEditing(provider)) fail(`${label} uses a connector that cannot edit in a worktree.`);
+      if (provider === "freebuff" && ((mode === "code" && !edit) || model || effort)) {
+        fail(`${label} must use Chat or Code with editing for Freebuff. Choose its model and effort in Freebuff.`);
       }
       const rawInputs = step.inputs ?? [];
       if (!Array.isArray(rawInputs)) fail(`${label} inputs must be a list of earlier steps.`);

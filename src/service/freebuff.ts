@@ -16,14 +16,16 @@ const FREEBUFF_EXCHANGE_LIMIT = 20;
 export async function readSavedFreebuffExchange(
   worktreePath: string,
   configDir?: string,
-): Promise<FreebuffExchange | undefined> {
-  return (await readSavedFreebuffExchanges(worktreePath, configDir)).at(-1);
+  strict = false,
+): Promise<(FreebuffExchange & { historyId?: string }) | undefined> {
+  return (await readSavedFreebuffExchanges(worktreePath, configDir, strict)).at(-1);
 }
 
 export async function readSavedFreebuffExchanges(
   worktreePath: string,
   configDir = process.env.FREEBUFF_CONFIG_DIR || join(homedir(), ".config", "manicode"),
-): Promise<FreebuffExchange[]> {
+  strict = false,
+): Promise<Array<FreebuffExchange & { historyId?: string }>> {
   if (!isAbsolute(configDir)) return [];
   try {
     // Freebuff stores chat history under the basename of the project folder.
@@ -51,23 +53,33 @@ export async function readSavedFreebuffExchanges(
       const { bytesRead } = await file.read(buffer);
       const messages: unknown = JSON.parse(buffer.subarray(0, bytesRead).toString("utf8"));
       if (!Array.isArray(messages)) return [];
-      const exchanges: FreebuffExchange[] = [];
+      const exchanges: Array<FreebuffExchange & { historyId?: string }> = [];
+      let incompleteAnswer = false;
       for (let index = messages.length - 1; index >= 0 && exchanges.length < FREEBUFF_EXCHANGE_LIMIT; index--) {
+        const answerIndex = index;
         const message = asRecord(messages[index]);
-        if (message?.variant !== "ai" || message.isComplete !== true) continue;
+        if (message?.variant === "user") { incompleteAnswer = false; continue; }
+        if (message?.variant !== "ai") continue;
+        const runningPublicBlock = Array.isArray(message.blocks) && message.blocks.some((value) => {
+          const block = asRecord(value);
+          return block?.type === "text" && block.textType !== "reasoning" && block.status === "running";
+        });
+        if (strict && (message.isComplete !== true || runningPublicBlock)) incompleteAnswer = true;
+        if (message.isComplete !== true || (strict && incompleteAnswer)) continue;
         const text = Array.isArray(message.blocks) && message.blocks.length
           ? message.blocks.map(asRecord).filter((block) =>
               block?.type === "text" && block.textType !== "reasoning" && block.status !== "running" &&
               typeof block.content === "string",
             ).map((block) => block?.content).join("\n\n")
           : typeof message.content === "string" ? message.content : "";
-        const reply = historyExcerpt(text, FREEBUFF_REPLY_LIMIT);
-        if (!reply) continue;
+        const reply = strict ? text.replaceAll("\0", "").trim() : historyExcerpt(text, FREEBUFF_REPLY_LIMIT);
+        if (strict && reply.length > 16_000) return [];
+        if (!reply) { if (strict) incompleteAnswer = true; continue; }
         // Keep only the final completed public answer between two user messages.
         while (index > 0 && asRecord(messages[index - 1])?.variant !== "user") index--;
         const user = asRecord(messages[index - 1]);
-        const prompt = typeof user?.content === "string" ? historyExcerpt(user.content, FREEBUFF_PROMPT_LIMIT) : "";
-        exchanges.push(prompt ? { prompt, reply } : { reply });
+        const prompt = typeof user?.content === "string" ? (strict ? user.content.replaceAll("\0", "").trim() : historyExcerpt(user.content, FREEBUFF_PROMPT_LIMIT)) : "";
+        exchanges.push({ ...(prompt ? { prompt, reply } : { reply }), ...(strict ? { historyId: `${path}:${answerIndex}` } : {}) });
       }
       return exchanges.reverse();
     } finally {
@@ -79,7 +91,7 @@ export async function readSavedFreebuffExchanges(
   }
 }
 
-function historyExcerpt(text: string, limit: number) {
+export function historyExcerpt(text: string, limit: number) {
   const clean = text.replaceAll("\0", "").trim();
   const marker = "\n[Earlier text omitted]\n";
   return clean.length <= limit ? clean : clean.slice(0, 32) + marker + clean.slice(-(limit - 32 - marker.length));

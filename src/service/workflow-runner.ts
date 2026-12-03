@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type {
-  FinishedWorkflowStatus, ProjectFolder, Run, WorkflowAgentStep, WorkflowDefinition,
+  FinishedWorkflowStatus, ProjectFolder, Run, RunWorktree, WorkflowAgentStep, WorkflowDefinition,
   WorkflowGateStep, WorkflowRun, WorkflowStep, WorkflowStepRun, WorkflowStepStatus,
 } from "../shared/contracts.js";
 import { asRecord } from "../shared/records.js";
@@ -461,6 +461,14 @@ export function createWorkflowRunner(options: {
     decide,
     freebuffPrompt(request: unknown) {
       return requireFreebuffHandoff(request).handoff.prompt;
+    },
+    attachFreebuffWorktree(runId: string, stepId: string, worktree: RunWorktree) {
+      requireFreebuffHandoff({ runId, stepId });
+      if (worktree.state === "applied" || worktree.state === "discarded") throw new Error("This worktree is no longer available.");
+      const run = find(runId)!;
+      if (run.worktree && run.worktree.id !== worktree.id) throw new Error("This workflow already has a different worktree.");
+      run.worktree = { ...worktree };
+      touch(run);
     },
     submitFreebuffReply(request: unknown) {
       const { runId, handoff } = requireFreebuffHandoff(request);

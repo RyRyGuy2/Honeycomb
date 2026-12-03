@@ -8,6 +8,7 @@ interface TerminalInstance {
   open(container: HTMLElement): void;
   focus(): void;
   dispose(): void;
+  resize(cols: number, rows: number): void;
   write(data: string): void;
   onData(callback: (data: string) => void): void;
   onKey(callback: (event: { key: string; domEvent: KeyboardEvent }) => void): void;
@@ -81,10 +82,13 @@ export function createSmartUi(api: HoneycombApi, sources: {
   let settingsBusy = false;
   const drafts = new Map<string, { reply: string; model: string; error: string; notice: string }>();
   const working = new Set<string>();
-  const dialog = elem<HTMLDialogElement>("freebuff-terminal-dialog");
-  const screen = elem("freebuff-terminal-screen");
+  const dialog = elem("freebuff-terminal-dialog");
+  const screens = elem("freebuff-terminal-screens");
+  const tabs = elem("freebuff-terminal-tabs");
   const terminalStatus = elem("freebuff-terminal-status");
-  let terminal: { id: string; runId: string; view: TerminalInstance } | undefined;
+  type TerminalSession = { id: string; runId: string; stepId?: string; taskKey: string; model: string; view: TerminalInstance; screen: HTMLElement; status: string; stage: "model" | "task"; closed: boolean; cols: number; rows: number; observer?: ResizeObserver };
+  const terminals = new Map<string, TerminalSession>();
+  let terminal: TerminalSession | undefined;
   let openingTerminal = false;
   let earlyEvents: FreebuffTerminalEvent[] = [];
 
@@ -318,18 +322,50 @@ export function createSmartUi(api: HoneycombApi, sources: {
     );
   }
 
+  function resizeTerminal(session: TerminalSession) {
+    if (session.screen.hidden || session.closed) return;
+    const xterm = session.screen.querySelector<HTMLElement>(".xterm-screen");
+    if (!xterm) return;
+    const cellWidth = xterm.clientWidth / session.cols;
+    const cellHeight = xterm.clientHeight / session.rows;
+    if (!cellWidth || !cellHeight) return;
+    const cols = Math.max(20, Math.min(240, Math.floor((session.screen.clientWidth - 16) / cellWidth)));
+    const rows = Math.max(5, Math.min(100, Math.floor(Math.max(240, session.screen.clientHeight - 16) / cellHeight)));
+    if (cols === session.cols && rows === session.rows) return;
+    session.cols = cols; session.rows = rows;
+    session.view.resize(cols, rows);
+    void api.resizeFreebuffTerminal({ id: session.id, cols, rows }).catch(() => undefined);
+  }
+
+  function selectTerminal(session: TerminalSession) {
+    terminal = session;
+    for (const item of terminals.values()) item.screen.hidden = item !== session;
+    tabs.replaceChildren(...[...terminals.values()].map((item, index) => {
+      const tab = button(`Session ${index + 1}`, () => selectTerminal(item));
+      tab.setAttribute("role", "tab");
+      tab.setAttribute("aria-selected", String(item === session));
+      return tab;
+    }));
+    elem("freebuff-terminal-instructions").textContent = `Recommended model: ${session.model || "Freebuff default"}.`;
+    terminalStatus.textContent = session.status;
+    terminalStep(session.stage);
+    resizeTerminal(session);
+    session.view.focus();
+  }
+
   function freebuffEvent(event: FreebuffTerminalEvent) {
-    if (!terminal || terminal.id !== event.id) {
+    const session = terminals.get(event.id);
+    if (!session) {
       if (openingTerminal && earlyEvents.length < 100) earlyEvents.push(event);
       return;
     }
-    if (event.data) terminal.view.write(event.data);
-    if (event.state === "copied") {
-      terminalStatus.textContent = "Task copied. Finish selecting the model, then paste and send the task.";
-      terminalStep("task");
-    }
-    if (event.state === "clipboard-error") terminalStatus.textContent = "Could not copy automatically. Use Copy task.";
-    if (event.state === "closed") terminalStatus.textContent = "Freebuff closed. Return to the handoff to submit the reply or reopen it.";
+    if (event.data) session.view.write(event.data);
+    if (event.state === "copied") { session.status = "Task copied. Select the model, then paste and send the task."; session.stage = "task"; }
+    if (event.state === "clipboard-error") session.status = "Could not copy automatically. Use Copy task.";
+    if (event.state === "history-unavailable") session.status = "Multiple sessions share this folder. Paste the completed reply manually.";
+    if (event.state === "reply") session.status = "Completed saved reply sent to the workflow.";
+    if (event.state === "closed") { session.closed = true; session.status = "Freebuff exited. Use the manual reply field if needed."; }
+    if (terminal === session) { terminalStatus.textContent = session.status; terminalStep(session.stage); }
   }
 
   function terminalStep(step: "model" | "task") {
@@ -340,35 +376,37 @@ export function createSmartUi(api: HoneycombApi, sources: {
     }
   }
 
-  async function openTerminal(runId: string, model: string) {
-    if (terminal || openingTerminal) throw new Error("Close the current Freebuff terminal before opening another.");
+  async function openTerminal(runId: string, model: string, stepId?: string, smartStepId?: string) {
+    const taskKey = stepId ?? smartStepId ?? "smart";
+    const existing = [...terminals.values()].find((item) => item.runId === runId && item.taskKey === taskKey && !item.closed);
+    if (existing) { selectTerminal(existing); return; }
+    if (openingTerminal) throw new Error("Wait for the Freebuff session to open.");
     const Terminal = (window as Window & { Terminal?: new (options: object) => TerminalInstance }).Terminal;
-    if (!Terminal) throw new Error("The Freebuff terminal could not load. Use Copy /model and Copy task for a manual handoff.");
+    if (!Terminal) throw new Error("The Freebuff terminal could not load. Use the manual handoff.");
     const view = new Terminal({ cols: 90, rows: 24, cursorBlink: true, allowProposedApi: false });
     openingTerminal = true;
     try {
-      const id = await api.openSmartFreebuff(runId);
-      terminal = { id, runId, view };
-      elem("freebuff-terminal-instructions").textContent =
-        `Recommended model: ${model || "Freebuff default"}. Paste /model and press Enter, then select the model and paste the task.`;
-      terminalStatus.textContent = "/model copied.";
-      terminalStep("model");
-      dialog.showModal();
+      const id = stepId ? await api.openWorkflowFreebuff({ runId, stepId }) : await api.openSmartFreebuff(runId);
+      const screen = node("div", undefined, "freebuff-terminal-screen");
+      screens.append(screen);
+      const session: TerminalSession = { id, runId, stepId, taskKey, model, view, screen, status: "/model copied.", stage: "model", closed: false, cols: 90, rows: 24 };
+      terminals.set(id, session);
+      dialog.hidden = false;
+      document.body.classList.add("has-freebuff");
       view.open(screen);
+      session.observer = new ResizeObserver(() => resizeTerminal(session));
+      session.observer.observe(screen);
       let enter = false;
       view.onKey(({ domEvent, key }) => { enter = domEvent.key === "Enter" && key === "\r"; });
       view.onData((data) => {
         const submitted = enter && data === "\r";
         enter = false;
-        void api.freebuffTerminalInput({ id, data, enter: submitted }).catch((error) => { terminalStatus.textContent = errorText(error); });
+        void api.freebuffTerminalInput({ id, data, enter: submitted }).catch((error) => { session.status = errorText(error); if (terminal === session) terminalStatus.textContent = session.status; });
       });
+      selectTerminal(session);
       for (const event of earlyEvents) freebuffEvent(event);
-      view.focus();
     } catch (error) {
-      if (terminal) void api.closeFreebuffTerminal(terminal.id).catch(() => undefined);
-      terminal = undefined;
       view.dispose();
-      if (dialog.open) dialog.close();
       throw error;
     } finally {
       openingTerminal = false;
@@ -427,7 +465,7 @@ export function createSmartUi(api: HoneycombApi, sources: {
         const steps = node("ol", undefined, "handoff-steps");
         for (const text of ["Open Freebuff, paste /model and press Enter.",
           "Choose the recommended model. The task is copied when you submit /model in the embedded terminal; paste and send it after selecting the model.",
-          "Copy the completed answer, close the terminal, and paste the answer below. Submit reply to continue."]) {
+          "Wait for the saved reply to be picked up, or paste it below and submit manually."]) {
           steps.append(node("li", text));
         }
         section.append(steps);
@@ -445,7 +483,7 @@ export function createSmartUi(api: HoneycombApi, sources: {
             : "Task copied. Paste and send it in Freebuff.";
         });
         actions.append(
-          button("Open Freebuff", () => execute(() => openTerminal(run.id, model))),
+          button("Open Freebuff", () => execute(() => openTerminal(run.id, model, undefined, pending.stepId))),
           button("Copy /model", () => copyText("model")),
           button("Copy task", () => copyText("task")),
           button("Use another connector", () => execute(() => api.rerouteSmart(run.id), true)),
@@ -465,25 +503,33 @@ export function createSmartUi(api: HoneycombApi, sources: {
   }
 
   api.onFreebuffTerminal(freebuffEvent);
-  dialog.addEventListener("close", () => {
-    if (!terminal) return;
-    const { id, view } = terminal;
-    terminal = undefined;
-    view.dispose();
-    screen.replaceChildren();
-    void api.closeFreebuffTerminal(id).catch(() => undefined);
-  });
-  elem("terminal-close").addEventListener("click", () => dialog.close());
   for (const item of ["model", "task"] as const) {
     elem(`terminal-copy-${item}`).addEventListener("click", () => {
-      if (!terminal) return;
-      void api.copySmartFreebuff({ runId: terminal.runId, item }).then(() => {
-        terminalStatus.textContent = item === "model" ? "/model copied." : "Task copied.";
-        terminalStep(item);
-        terminal?.view.focus();
-      }).catch((error) => { terminalStatus.textContent = errorText(error); });
+      const session = terminal;
+      if (!session) return;
+      const copy = session.stepId
+        ? item === "task" ? api.copyWorkflowFreebuff({ runId: session.runId, stepId: session.stepId }) : api.copyFreebuffModel()
+        : api.copySmartFreebuff({ runId: session.runId, item });
+      void copy.then(() => {
+        session.status = item === "model" ? "/model copied." : "Task copied.";
+        session.stage = item;
+        if (terminal === session) { terminalStatus.textContent = session.status; terminalStep(item); session.view.focus(); }
+      }).catch((error) => { session.status = errorText(error); if (terminal === session) terminalStatus.textContent = session.status; });
     });
   }
+  elem("terminal-remove").addEventListener("click", () => {
+    const session = terminal;
+    if (!session) return;
+    void api.closeFreebuffTerminal(session.id).then(() => {
+      session.observer?.disconnect();
+      session.view.dispose();
+      session.screen.remove();
+      terminals.delete(session.id);
+      const next = [...terminals.values()].at(-1);
+      if (next) selectTerminal(next);
+      else { terminal = undefined; tabs.replaceChildren(); dialog.hidden = true; document.body.classList.remove("has-freebuff"); }
+    }).catch((error) => window.alert(errorText(error)));
+  });
   elem("usage-period").addEventListener("change", renderUsage);
   elem("refresh-quotas").addEventListener("click", () => void refreshQuota(true));
   window.setInterval(() => {
@@ -504,6 +550,7 @@ export function createSmartUi(api: HoneycombApi, sources: {
 
   return {
     controls,
+    openWorkflowFreebuff(runId: string, stepId: string, model: string) { return openTerminal(runId, model, stepId); },
     renderUsage,
     openSettings() {
       renderUsage();
