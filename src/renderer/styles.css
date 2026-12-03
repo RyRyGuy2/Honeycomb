@@ -992,6 +992,11 @@ textarea.workflow-input { resize: vertical; line-height: 1.5; }
   margin-bottom: 1rem;
 }
 
+.commit-attribution-option {
+  display: block;
+  margin: .75rem 0;
+}
+
 #smart-settings-fields,
 #connector-usage {
   display: grid;

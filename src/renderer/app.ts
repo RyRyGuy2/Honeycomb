@@ -9,6 +9,7 @@ import { checkpointContinuationSource } from "../shared/checkpoints.js";
 import type { Checkpoint } from "../shared/checkpoints.js";
 import { buildContinuationPacket, continuationSource } from "../shared/continuation.js";
 import type { ContinuationOptions } from "../shared/continuation.js";
+import type { CommitSettings } from "../shared/commit-attribution.js";
 import { isCliProvider, supportsWorktreeEditing } from "../shared/editing.js";
 import { chatPresets, isChatPreset } from "../shared/chat-presets.js";
 import { copilotClipboardMarkdown, copilotCodeBlock } from "./copilot-clipboard.js";
@@ -224,7 +225,10 @@ function showView(name: string) {
     renderComposerProvider();
   }
   if (name === "workflows") renderWorkflows();
-  if (name === "settings") smartUi.openSettings();
+  if (name === "settings") {
+    smartUi.openSettings();
+    loadCommitSettings();
+  }
 }
 
 function chatHistory() {
@@ -3635,6 +3639,34 @@ for (const button of viewButtons) {
     if (button.dataset.view) showView(button.dataset.view);
   });
 }
+let commitSettings: CommitSettings | undefined;
+let commitSettingsBusy = false;
+function showCommitSettings(saved: CommitSettings) {
+  commitSettings = saved;
+  get("commit-credit-honeycomb", HTMLInputElement).checked = saved.coAuthor;
+}
+function loadCommitSettings() {
+  if (commitSettings || commitSettingsBusy) return;
+  commitSettingsBusy = true;
+  void api.commitSettings().then(showCommitSettings)
+    .catch((error) => { get("commit-settings-status").textContent = actionMessage(error, "Could not load commit settings."); })
+    .finally(() => { commitSettingsBusy = false; });
+}
+get("commit-settings-form", HTMLFormElement).addEventListener("submit", (event) => {
+  event.preventDefault();
+  if (commitSettingsBusy) return;
+  commitSettingsBusy = true;
+  const status = get("commit-settings-status");
+  status.textContent = "Saving…";
+  status.dataset.error = "false";
+  void api.saveCommitSettings({ coAuthor: get("commit-credit-honeycomb", HTMLInputElement).checked }).then((saved) => {
+    showCommitSettings(saved);
+    status.textContent = "Commit settings saved.";
+  }).catch((error) => {
+    status.textContent = actionMessage(error, "Could not save commit settings.");
+    status.dataset.error = "true";
+  }).finally(() => { commitSettingsBusy = false; });
+});
 get("factory-reset", HTMLButtonElement).addEventListener("click", async (event) => {
   const button = event.currentTarget as HTMLButtonElement;
   const status = get("factory-reset-status");

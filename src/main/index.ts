@@ -33,6 +33,7 @@ import { createWorkflowRunStore } from "../service/workflow-runs.js";
 import { createWorkflowStore } from "../service/workflows.js";
 import { createWorkspaceStore } from "../service/workspace.js";
 import { createWorktreeManager, samePath } from "../service/worktree.js";
+import { parseCommitSettings } from "../shared/commit-attribution.js";
 import type { CliProviderId, FreebuffContext, IpcCalls, ProjectFolder, Run, SmartRunRequest, SmartSettings, WorkflowChange, WorkflowDefinition, WorkspaceMode } from "../shared/contracts.js";
 import { CLI_PROVIDER_IDS } from "../shared/contracts.js";
 import { conversationContext, runMode } from "../shared/conversations.js";
@@ -84,7 +85,7 @@ let pendingMutations = 0;
 const readOnlyCalls = new Set<keyof IpcCalls>([
   "state", "inspect-providers", "chat-profiles", "list-models", "list-opencode-efforts",
   "review-freebuff", "list-workflows", "workflow-templates", "list-workflow-runs", "list-checkpoints",
-  "smart-settings", "connector-quotas",
+  "smart-settings", "commit-settings", "connector-quotas",
 ]);
 const selectedModels: Record<CliProviderId, string> = { codex: "", opencode: "", claude: "", antigravity: "", "github-copilot": "" };
 const modelParsers = {
@@ -137,9 +138,12 @@ const chatProfiles = createChatProfileStore(() => join(app.getPath("userData"), 
     }
   },
 });
+const commitSettingsPath = () => join(app.getPath("userData"), "commit-settings.json");
+let commitSettings = parseCommitSettings(undefined);
 const worktrees = createWorktreeManager(
   () => join(app.getPath("userData"), "worktrees"),
   () => { void workspace.save(workspaceState()); },
+  () => commitSettings,
 );
 function send(channel: string, value: unknown) {
   if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send(channel, value);
@@ -1087,6 +1091,20 @@ function registerHandlers() {
     await op;
     return settings;
   });
+  handle("commit-settings", () => commitSettings);
+  handle("save-commit-settings", async (value) => {
+    const settings = parseCommitSettings(value);
+    const file = commitSettingsPath();
+    const op = settingsWrites.then(async () => {
+      await mkdir(app.getPath("userData"), { recursive: true });
+      await writeFile(`${file}.tmp`, JSON.stringify(settings), { mode: 0o600 });
+      await rename(`${file}.tmp`, file);
+      commitSettings = settings;
+    });
+    settingsWrites = op.catch(() => undefined);
+    await op;
+    return settings;
+  });
   handle("connector-quotas", (force) => Promise.all(
     CLI_PROVIDER_IDS.map((connector) => trackConnectorJob(quotas.get(connector, force === true))),
   ));
@@ -1310,6 +1328,11 @@ app.whenReady().then(async () => {
     smartSettings = parseSmartSettings(JSON.parse(await readFile(smartSettingsPath(), "utf8")));
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== "ENOENT") console.error("Could not read Smart settings", error);
+  }
+  try {
+    commitSettings = parseCommitSettings(JSON.parse(await readFile(commitSettingsPath(), "utf8")));
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") console.error("Could not read commit settings", error);
   }
   await workflowStore.importLegacy(projects.map((project) => project.path)).catch((error) => {
     console.error("Could not finish importing project workflows", error);

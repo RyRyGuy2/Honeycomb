@@ -395,6 +395,15 @@
           <p id="smart-settings-status" class="chat-status" role="status"></p>
         </form>
       </section>
+      <section class="connector-card smart-settings-card" aria-labelledby="commit-settings-title">
+        <h2 id="commit-settings-title">Commit attribution</h2>
+        <form id="commit-settings-form">
+          <label class="commit-attribution-option"><input type="checkbox" id="commit-credit-honeycomb" checked> Credit Honeycomb as a co-author</label>
+          <p class="connector-note">Applying reviewed changes commits with your configured Git name and email (<code>git config user.name</code> and <code>user.email</code>). Honeycomb adds a <code>Co-Authored-By</code> trailer unless you turn this off.</p>
+          <button type="submit" class="button button-primary">Save commit settings</button>
+          <p id="commit-settings-status" class="chat-status" role="status"></p>
+        </form>
+      </section>
       <section class="connector-card" aria-labelledby="factory-reset-title">
         <h2 id="factory-reset-title">Factory reset</h2>
         <p class="connector-note" id="factory-reset-description">Clear Honeycomb’s local history, saved workflows, project list, connectors, and Copilot Web sign-in. Project files and Git worktrees stay on disk.</p>

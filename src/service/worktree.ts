@@ -3,6 +3,8 @@ import { copyFile, mkdir, mkdtemp, readdir, readFile, realpath, rm, rmdir, stat 
 import { tmpdir } from "node:os";
 import { basename, join, resolve, sep } from "node:path";
 import { providerEnvironment } from "../providers/index.js";
+import { DEFAULT_COMMIT_SETTINGS, commitAuthor, commitMessage } from "../shared/commit-attribution.js";
+import type { CommitIdentity, CommitSettings } from "../shared/commit-attribution.js";
 import { FREEBUFF_EXPORT_PATTERN, WORKTREE_BRANCH_PREFIX } from "../shared/editing.js";
 import type { DiffFile, DiffStatus, RunDiff, RunWorktree, WorktreeApplyResult, WorktreeApplyReview, WorktreeRecord } from "../shared/contracts.js";
 import { runProcess } from "./process.js";
@@ -73,9 +75,26 @@ async function checkedGit(cwd: string, args: string[], env?: NodeJS.ProcessEnv) 
   return result.output.trimEnd();
 }
 
-function snapshotCommit(cwd: string, tree: string, parent: string, message: string) {
-  return checkedGit(cwd, ["-c", "user.name=Honeycomb", "-c", "user.email=honeycomb@localhost",
-    "commit-tree", tree, "-p", parent, "-m", message]);
+function validIdentity(name: string, email: string): CommitIdentity | undefined {
+  if (!name || !email || /[<>\r\n]/.test(name) || /[<>\r\n]/.test(email)) return undefined;
+  return { name, email };
+}
+
+/** Reads the Git identity the user configured for the project, without prompting or inventing one. */
+async function configuredIdentity(cwd: string): Promise<CommitIdentity | undefined> {
+  const [name, email] = await Promise.all([
+    git(cwd, ["config", "--get", "user.name"]),
+    git(cwd, ["config", "--get", "user.email"]),
+  ]);
+  return validIdentity(name.code === 0 ? name.output.trim() : "", email.code === 0 ? email.output.trim() : "");
+}
+
+async function snapshotCommit(cwd: string, tree: string, parent: string, message: string, settings: () => CommitSettings) {
+  const identity = await configuredIdentity(cwd);
+  const commit = settings();
+  const author = commitAuthor(identity);
+  return checkedGit(cwd, ["-c", `user.name=${author.name}`, "-c", `user.email=${author.email}`,
+    "commit-tree", tree, "-p", parent, "-m", commitMessage(message, identity, commit)]);
 }
 
 function pathPrefixes(path: string) {
@@ -148,7 +167,8 @@ function diffStatus(code: string): DiffStatus {
   return "modified";
 }
 
-export function createWorktreeManager(directory: () => string, onChanged: () => void = () => {}): WorktreeManager {
+export function createWorktreeManager(directory: () => string, onChanged: () => void = () => {},
+  commitSettings: () => CommitSettings = () => DEFAULT_COMMIT_SETTINGS): WorktreeManager {
   const list: WorktreeRecord[] = [];
   const changing = new Set<string>();
 
@@ -251,7 +271,7 @@ export function createWorktreeManager(directory: () => string, onChanged: () => 
       }
       let mergedTree = tree;
       if (targetCommit !== base) {
-        const snapshot = await snapshotCommit(path, tree, base, "Worktree review");
+        const snapshot = await snapshotCommit(path, tree, base, "Worktree review", commitSettings);
         const merge = await git(repository, ["merge-tree", "--write-tree", `--merge-base=${base}`, targetCommit, snapshot]);
         if (merge.code === 1) throw new Error(`The worktree conflicts with the project branch. Integrate the target branch into the worktree, resolve the conflicts there, and refresh the review.\n${merge.output.split("\n").filter((line) => line.startsWith("CONFLICT")).join("\n")}`);
         if (merge.code !== 0) throw gitFailure("Git could not preview the merge.", merge);
@@ -322,7 +342,7 @@ export function createWorktreeManager(directory: () => string, onChanged: () => 
         if (review.token !== token) return { status: "stale", review };
         if (!review.patch) throw new Error("The project branch already contains these changes.");
         await checkProjectCheckout(record.repository, review.targetCommit, mergedTree);
-        const commit = await snapshotCommit(record.repository, mergedTree, review.targetCommit, `Apply changes from ${record.branch}`);
+        const commit = await snapshotCommit(record.repository, mergedTree, review.targetCommit, `Apply changes from ${record.branch}`, commitSettings);
         // A local receive-pack checks the expected branch tip and updates its checked-out files and index.
         const applied = await git(record.repository, ["send-pack", "--receive-pack=git -c receive.denyCurrentBranch=updateInstead receive-pack",
           `--force-with-lease=${targetRef}:${review.targetCommit}`, ".", `${commit}:${targetRef}`]);

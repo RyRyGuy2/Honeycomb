@@ -7,6 +7,7 @@ import { test } from "node:test";
 import { createRunService } from "../dist/service/runs.js";
 import { createWorktreeManager } from "../dist/service/worktree.js";
 import { FREEBUFF_EXPORT_PATTERN, readFreebuffTranscript, readSavedFreebuffExchange, readSavedFreebuffExchanges } from "../dist/service/freebuff.js";
+import { HONEYCOMB_IDENTITY, commitAuthor, commitMessage, parseCommitSettings } from "../dist/shared/commit-attribution.js";
 import { supportsWorktreeEditing } from "../dist/shared/editing.js";
 
 // Keep the tests independent of the developer's Git identity and global configuration.
@@ -243,6 +244,51 @@ test("applying commits exactly the reviewed contents and keeps the worktree and 
   assert.equal(git(record.path, "status", "--porcelain"), before);
   assert.equal(manager.find(record.id).state, "applied");
   await assert.rejects(manager.apply(record.id, review.token), /no longer available/);
+});
+
+test("applying credits the configured Git identity alongside Honeycomb", async (t) => {
+  const { root, repository } = await repositoryWithCommit(t);
+  git(repository, "config", "user.name", "Ada Lovelace");
+  git(repository, "config", "user.email", "ada@example.test");
+  const manager = createWorktreeManager(() => join(root, "worktrees"));
+  const record = await manager.create(repository);
+  await writeFile(join(record.path, "app.txt"), "attributed edit\n");
+  const review = await manager.reviewApply(record.id);
+  const result = await manager.apply(record.id, review.token);
+  assert.equal(result.status, "applied");
+  assert.equal(git(repository, "log", "-1", "--format=%an <%ae>").trim(), "Ada Lovelace <ada@example.test>");
+  const message = git(repository, "log", "-1", "--format=%B");
+  assert.match(message, /^Apply changes from honeycomb\/edit-[0-9a-f]{8}/);
+  assert.match(message, /Co-Authored-By: Honeycomb <honeycomb@localhost>/);
+});
+
+test("disabling Honeycomb credit commits as the user alone", async (t) => {
+  const { root, repository } = await repositoryWithCommit(t);
+  git(repository, "config", "user.name", "Grace Hopper");
+  git(repository, "config", "user.email", "grace@example.test");
+  const manager = createWorktreeManager(() => join(root, "worktrees"), () => {}, () => ({ coAuthor: false }));
+  const record = await manager.create(repository);
+  await writeFile(join(record.path, "app.txt"), "user-only edit\n");
+  const review = await manager.reviewApply(record.id);
+  const result = await manager.apply(record.id, review.token);
+  assert.equal(result.status, "applied");
+  assert.equal(git(repository, "log", "-1", "--format=%an <%ae>").trim(), "Grace Hopper <grace@example.test>");
+  const message = git(repository, "log", "-1", "--format=%B");
+  assert.match(message, /^Apply changes from honeycomb\/edit-/);
+  assert.doesNotMatch(message, /Co-Authored-By/);
+});
+
+test("commit attribution falls back to Honeycomb without a configured identity", () => {
+  const user = { name: "Ada Lovelace", email: "ada@example.test" };
+  assert.deepEqual(parseCommitSettings(undefined), { coAuthor: true });
+  assert.deepEqual(parseCommitSettings({ coAuthor: false }), { coAuthor: false });
+  assert.deepEqual(parseCommitSettings({ coAuthor: "no" }), { coAuthor: true });
+  assert.deepEqual(commitAuthor(user), user);
+  assert.deepEqual(commitAuthor(undefined), HONEYCOMB_IDENTITY);
+  assert.equal(commitMessage("Work", user, { coAuthor: true }),
+    "Work\n\nCo-Authored-By: Honeycomb <honeycomb@localhost>");
+  assert.equal(commitMessage("Work", user, { coAuthor: false }), "Work");
+  assert.equal(commitMessage("Work", undefined, { coAuthor: true }), "Work");
 });
 
 test("changing the source, target commit or target branch requires a refreshed approval", async (t) => {

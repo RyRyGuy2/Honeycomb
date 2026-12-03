@@ -327,6 +327,8 @@ export interface WorkflowRun {
 }
 
 export type SmartConnector = CliProviderId | "freebuff";
+import type { CommitSettings } from "./commit-attribution.js";
+
 export type SmartStrength = "fast" | "coding" | "deep";
 export type SmartBilling = "free" | "included" | "metered";
 export type SmartFreebuffPolicy = "fallback" | "prefer" | "explicit" | "off";
@@ -514,6 +516,8 @@ export interface IpcCalls {
   "submit-workflow-freebuff": (request: { runId: string; stepId: string; reply: string }) => void;
   "smart-settings": () => SmartSettings;
   "save-smart-settings": (settings: SmartSettings) => SmartSettings;
+  "commit-settings": () => CommitSettings;
+  "save-commit-settings": (settings: CommitSettings) => CommitSettings;
   "connector-quotas": (refresh: boolean) => ConnectorQuota[];
   "preview-smart": (request: SmartRunRequest) => { choice?: SmartChoice; reply?: string; orchestrator?: SmartOrchestrator };
   "start-smart": (request: SmartRunRequest) => string;
@@ -586,6 +590,8 @@ export interface HoneycombApi {
   submitWorkflowFreebuff: Invoke<"submit-workflow-freebuff">;
   smartSettings: Invoke<"smart-settings">;
   saveSmartSettings: Invoke<"save-smart-settings">;
+  commitSettings: Invoke<"commit-settings">;
+  saveCommitSettings: Invoke<"save-commit-settings">;
   connectorQuotas: Invoke<"connector-quotas">;
   previewSmart: Invoke<"preview-smart">;
   startSmart: Invoke<"start-smart">;
