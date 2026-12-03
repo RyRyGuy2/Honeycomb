@@ -2488,6 +2488,9 @@ function renderChatWorkflow() {
     return button;
   }));
 
+  const workflowDetails = get("chat-workflow-details", HTMLDetailsElement);
+  workflowDetails.hidden = !record;
+  if (feed.dataset.workflowId !== record?.id) workflowDetails.open = false;
   outline.hidden = !record;
   feed.hidden = !record;
   get("composer-area").hidden = Boolean(record && !record.smart && !isWorkflowTerminal(record));

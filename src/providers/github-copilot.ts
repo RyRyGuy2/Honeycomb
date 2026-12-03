@@ -17,7 +17,7 @@ export const githubCopilot: ProviderAdapter = {
   probeEnvironment: { COPILOT_AUTO_UPDATE: "false" },
   requiredHelpFlags: [...options.map((option) => option.replace(/=.*/, "")), "--available-tools", "--allow-tool", "--deny-tool"],
   parseVersion(output) {
-    return output.match(/(?:^|\b)v?(\d+\.\d+\.\d+(?:[-+][\w.-]+)?)(?=\s|$)/i)?.[1];
+    return output.match(/(?:^|\s)v?(\d+\.\d+\.\d+(?:[-+][\w.-]+)?)(?=\s|$|\.(?:\s|$))/i)?.[1];
   },
   command(prompt, model, _version, mode, effort) {
     const chat = mode === "chat";

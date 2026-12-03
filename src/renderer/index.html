@@ -57,7 +57,6 @@
         <button type="button" id="choose-folder" class="button sidebar-action">
           <span aria-hidden="true">+</span> Add project
         </button>
-        <section id="chat-workflow-outline" class="chat-workflow-outline" aria-label="Workflow outline" hidden></section>
         <div class="sidebar-section run-history">
           <h3 id="history-title">Projects</h3>
           <div id="run-list" class="run-list"></div>
@@ -104,6 +103,10 @@
           <button type="button" id="stop-run" class="button button-small" hidden>Stop run</button>
         </div>
         <div id="thread" class="thread">
+          <details id="chat-workflow-details" class="chat-workflow-details" hidden>
+            <summary>Workflow details</summary>
+            <section id="chat-workflow-outline" class="chat-workflow-outline" aria-label="Workflow outline" hidden></section>
+          </details>
           <div id="welcome" class="welcome">
             <img class="welcome-mark" src="./honeycomb-logo.svg" alt="" width="76" height="76">
             <h2 id="welcome-title">Start a review run</h2>

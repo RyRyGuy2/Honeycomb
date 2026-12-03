@@ -802,6 +802,12 @@ main { grid-column: 3; }
 .workspace.workflow-chat { grid-template: minmax(0, 1fr) / minmax(0, 1fr); }
 .workspace.workflow-chat .details { display: none; }
 
+/* Secondary workflow metadata stays out of the navigation and collapsed by default. */
+.chat-workflow-details { width: min(100%, 740px); margin: 0 auto 12px; flex: none; }
+.chat-workflow-details > summary { cursor: pointer; width: fit-content; padding: 6px 0; color: var(--muted); font-size: 12px; }
+.chat-workflow-details > summary:hover { color: var(--text); }
+.chat-workflow-details > summary:focus-visible { outline: 2px solid var(--accent-hover); outline-offset: 3px; border-radius: 3px; }
+.chat-workflow-details[open] > summary { margin-bottom: 6px; }
 .chat-workflow-outline {
   display: grid;
   gap: 8px;

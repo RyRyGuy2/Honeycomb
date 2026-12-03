@@ -76,3 +76,14 @@ test("GitHub Copilot sends a review prompt over stdin with read tools and report
     process.exitCode = 1;
   `), "Hello", undefined, "chat", () => assert.fail("No reply is expected")), /Run copilot login/);
 });
+
+
+test("GitHub Copilot detects versions with sentence-ending punctuation", () => {
+  const provider = providers.get("github-copilot");
+  assert.equal(provider.parseVersion("GitHub Copilot CLI 1.0.119.\nRun 'copilot update' to check for updates."), "1.0.119");
+  assert.equal(provider.parseVersion("GitHub Copilot CLI 1.0.119\n"), "1.0.119");
+  assert.equal(provider.parseVersion("v1.0.119"), "1.0.119");
+  assert.equal(provider.parseVersion("1.0.119-preview.1"), "1.0.119-preview.1");
+  assert.equal(provider.parseVersion("GitHub Copilot CLI is not installed"), undefined);
+  assert.equal(provider.parseVersion("1.0.119.4"), undefined);
+});

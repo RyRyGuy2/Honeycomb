@@ -392,8 +392,9 @@ export function createSmartWorkflows(options: {
     find,
     async deleteRun(id: string) {
       const index = records.findIndex((run) => run.id === id);
-      if (index < 0) return false;
-      if (["running", "waiting", "stopping"].includes(records[index].status) || active?.run.id === id) throw new Error("Stop or finish the workflow before deleting it.");
+      const run = records[index];
+      if (!run) return false;
+      if (["running", "waiting", "stopping"].includes(run.status) || active?.run.id === id) throw new Error("Stop or finish the workflow before deleting it.");
       records.splice(index, 1);
       await options.save(records);
       return true;
