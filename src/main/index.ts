@@ -1192,21 +1192,23 @@ function registerHandlers() {
   handle("close-freebuff-terminal", (id) => freebuffSessions.closeFromUser(id));
   handle("sidebar-menu", async (request, window) => {
     const { target, id, x, y } = asRecord(request) ?? {};
-    if ((target !== "project" && target !== "chat") || typeof id !== "string" ||
+    if ((target !== "project" && target !== "chat" && target !== "workflow") || typeof id !== "string" ||
         typeof x !== "number" || typeof y !== "number" || !Number.isSafeInteger(x) || !Number.isSafeInteger(y)) {
       throw new Error("Invalid sidebar action.");
     }
     const project = target === "project" ? projects.find((entry) => entry.path === id) : undefined;
     const turns = target === "chat" ? runs.conversation(id) : [];
     const run = turns[0];
-    if (!project && !run) return false;
+    const workflow = target === "workflow" ? workflowRuns.find(id) ?? smartWorkflows.find(id) : undefined;
+    if (!project && !run && !workflow) return false;
 
     const label = project ? "Remove project" : "Delete chat";
     const { width, height } = window.getContentBounds();
     const chosen = await new Promise<boolean>((resolve) => {
       Menu.buildFromTemplate([{
         label,
-        enabled: !turns.some((turn) => turn.status === "running" || turn.status === "stopping"),
+        enabled: !turns.some((turn) => turn.status === "running" || turn.status === "stopping") &&
+          (!workflow || !["running", "waiting", "stopping"].includes(workflow.status)),
         click: () => resolve(true),
       }]).popup({
         window,
@@ -1227,7 +1229,9 @@ function registerHandlers() {
       cancelId: 0,
     });
     if (response !== 1) return false;
-    return project ? removeProject(id) : runs.deleteChat(id, () => workspace.save(workspaceState()));
+    if (project) return removeProject(id);
+    if (workflow) return workflowRuns.find(id) ? workflowRuns.deleteRun(id) : smartWorkflows.deleteRun(id);
+    return runs.deleteChat(id, () => workspace.save(workspaceState()));
   });
 }
 

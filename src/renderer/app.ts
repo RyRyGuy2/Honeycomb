@@ -484,6 +484,15 @@ async function showSidebarMenu(request: SidebarMenuRequest, button: HTMLButtonEl
         newProjectPath = undefined;
         if (mode === "code") selectedChatId = undefined;
       }
+    } else if (target === "workflow") {
+      workflowRuns.delete(id);
+      if (selectedChatWorkflowId === id) {
+        selectedChatWorkflowId = undefined;
+        selectedChatId = recentChatId();
+        draftKey = undefined;
+      }
+      drafts.delete(`workflow:${id}`);
+      editAccess.delete(`workflow:${id}`);
     } else {
       for (const turn of chatTurns(id)) {
         runs.delete(turn.id);
@@ -637,6 +646,7 @@ function workflowChatHistoryButton(record: WorkflowRun, projectPath: string) {
   );
   button.append(workflowStatusIcon(record.status), text);
   button.addEventListener("click", () => openChatWorkflow(record.id));
+  bindSidebarMenu(button, "workflow", record.id);
   return button;
 }
 
@@ -2474,6 +2484,7 @@ function renderChatWorkflow() {
     );
     button.append(text);
     button.addEventListener("click", () => openChatWorkflow(entry.id));
+    bindSidebarMenu(button, "workflow", entry.id);
     return button;
   }));
 

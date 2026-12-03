@@ -456,7 +456,7 @@ export interface AppState {
 }
 
 export interface SidebarMenuRequest {
-  target: "chat" | "project";
+  target: "chat" | "project" | "workflow";
   id: string;
   x: number;
   y: number;

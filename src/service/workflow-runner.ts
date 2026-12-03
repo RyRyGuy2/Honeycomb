@@ -410,6 +410,14 @@ export function createWorkflowRunner(options: {
       return history;
     },
     find,
+    deleteRun(id: string) {
+      const index = history.findIndex((run) => run.id === id);
+      if (index < 0) return false;
+      if (["running", "waiting", "stopping"].includes(history[index].status)) throw new Error("Stop or finish the workflow before deleting it.");
+      history.splice(index, 1);
+      options.save?.(history);
+      return true;
+    },
     setWorktreeState(id: string, state: NonNullable<WorkflowRun["worktree"]>["state"]) {
       for (const run of history) {
         if (run.worktree?.id !== id) continue;
