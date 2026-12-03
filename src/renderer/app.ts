@@ -2472,7 +2472,7 @@ function renderChatWorkflow() {
       element("span", "history-name", entry.goal?.replace(/\s+/g, " ") ?? entry.workflowName),
       element("span", "history-meta", workflowStatusLabels[entry.status]),
     );
-    button.append(workflowStatusIcon(entry.status), text);
+    button.append(text);
     button.addEventListener("click", () => openChatWorkflow(entry.id));
     return button;
   }));
