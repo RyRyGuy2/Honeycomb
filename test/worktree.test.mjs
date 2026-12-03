@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdir, mkdtemp, readFile, rm, stat, utimes, writeFile } from "node:fs/promises";
+import { chmod, copyFile, mkdir, mkdtemp, readFile, rm, stat, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { delimiter, dirname, join } from "node:path";
 import { test } from "node:test";
 import { createRunService } from "../dist/service/runs.js";
 import { createWorktreeManager } from "../dist/service/worktree.js";
@@ -78,6 +78,146 @@ test("an edit gets a dedicated branch and worktree from the current commit", asy
   assert.equal(await readFile(join(repository, "app.txt"), "utf8"), "hello\n");
   assert.equal(await exists(join(repository, "new.txt")), false);
   assert.equal(git(repository, "status", "--porcelain"), "");
+});
+
+test("run leases protect worktrees from conflicting writers and review or deletion", async (t) => {
+  const { root, repository } = await repositoryWithCommit(t);
+  const manager = createWorktreeManager(() => join(root, "worktrees"));
+  const record = await manager.create(repository);
+  const firstReader = manager.acquireRun(record.id, "read");
+  const secondReader = manager.acquireRun(record.id, "read");
+  assert.throws(() => manager.acquireRun(record.id, "write"), /already in use/);
+  await assert.rejects(manager.reviewApply(record.id), /Finish or stop/);
+  await assert.rejects(manager.discard(record.id), /Finish or stop/);
+  firstReader();
+  firstReader();
+  assert.throws(() => manager.acquireRun(record.id, "write"), /already in use/);
+  secondReader();
+  const writer = manager.acquireRun(record.id, "write");
+  assert.throws(() => manager.acquireRun(record.id, "read"), /already in use/);
+  await assert.rejects(manager.discard(record.id), /Finish or stop/);
+  writer();
+  const review = manager.reviewApply(record.id);
+  assert.throws(() => manager.acquireRun(record.id, "write"), /action to finish/);
+  await review;
+  await manager.discard(record.id);
+  assert.throws(() => manager.acquireRun(record.id, "read"), /no longer available/);
+});
+
+test("a run holds its worktree lease until cancellation finishes", async (t) => {
+  const { root, repository } = await repositoryWithCommit(t);
+  const manager = createWorktreeManager(() => join(root, "worktrees"));
+  const record = await manager.create(repository);
+  const runs = createRunService(() => {}, undefined, manager);
+  const id = runs.start({ name: "Example", path: repository }, {
+    providerId: "opencode", mode: "code", edit: true, worktreeId: record.id, prompt: "Edit the project",
+  });
+  assert.throws(() => manager.acquireRun(record.id, "read"), /already in use/);
+  await assert.rejects(manager.discard(record.id), /Finish or stop/);
+  runs.stop(id);
+  assert.equal((await runs.waitForRun(id)).status, "cancelled");
+  const release = manager.acquireRun(record.id, "write");
+  release();
+  await runs.shutdown();
+});
+
+test("parallel Code runs use separate worktrees and queue conflicting writers", async (t) => {
+  const { root, repository } = await repositoryWithCommit(t);
+  const bin = join(root, "fake-bin");
+  const launcher = process.platform === "win32" ? join(bin, "node_modules", "opencode-ai", "bin", "opencode") : join(bin, "opencode");
+  await mkdir(dirname(launcher), { recursive: true });
+  await copyFile(new URL("../fixtures/fake-opencode.cjs", import.meta.url), launcher);
+  if (process.platform === "win32") await writeFile(join(bin, "opencode.cmd"), "");
+  else await chmod(launcher, 0o755);
+  const oldPath = process.env.PATH;
+  const oldOverride = process.env.HONEYCOMB_OPENCODE_PATH;
+  process.env.PATH = [bin, dirname(process.execPath), oldPath ?? ""].join(delimiter);
+  delete process.env.HONEYCOMB_OPENCODE_PATH;
+  t.after(() => {
+    if (oldPath === undefined) delete process.env.PATH;
+    else process.env.PATH = oldPath;
+    if (oldOverride === undefined) delete process.env.HONEYCOMB_OPENCODE_PATH;
+    else process.env.HONEYCOMB_OPENCODE_PATH = oldOverride;
+  });
+  const manager = createWorktreeManager(() => join(root, "worktrees"));
+  const firstTree = await manager.create(repository);
+  const secondTree = await manager.create(repository);
+  const runs = createRunService(() => {}, undefined, manager, undefined, { maxActiveRuns: 3, parallelCode: true });
+  t.after(() => runs.shutdown());
+  try {
+    const folder = { name: "Example", path: repository };
+    const task = (tree, prompt) => ({ providerId: "opencode", mode: "code", edit: true, worktreeId: tree.id, prompt });
+    const first = runs.start(folder, task(firstTree, "First"));
+    const second = runs.start(folder, task(secondTree, "Second"));
+    async function started(id, prompt) {
+      const deadline = Date.now() + 20_000;
+      while (Date.now() < deadline) {
+        const run = runs.runById(id);
+        if (run.events.some((event) => event.type === "message" && event.text.includes(`Started: ${prompt}`))) return;
+        if (run.status === "failed") assert.fail(`Fake connector failed: ${JSON.stringify(run.events)}`);
+        await new Promise((resolve) => setTimeout(resolve, 25));
+      }
+      assert.fail(`Fake connector did not start: ${prompt}`);
+    }
+    await Promise.all([started(first, "First"), started(second, "Second")]);
+    assert.throws(() => runs.start(folder, { providerId: "opencode", mode: "code", prompt: "Unbound" }), /active run/);
+    assert.throws(() => runs.start(folder, task(firstTree, "Conflict")), /already in use/);
+    const waiting = runs.schedule(folder, task(firstTree, "Third"));
+    assert.equal(runs.history().length, 2);
+    await assert.rejects(manager.discard(firstTree.id), /Finish or stop/);
+    await writeFile(join(firstTree.path, ".fixture-finish"), "First");
+    assert.equal((await runs.waitForRun(first)).status, "completed");
+    await rm(join(firstTree.path, ".fixture-finish"));
+    const third = await waiting;
+    await started(third, "Third");
+    assert.equal(runs.runById(second).status, "running");
+    runs.stop(third);
+    assert.equal((await runs.waitForRun(third)).status, "cancelled");
+    assert.equal(runs.runById(second).status, "running");
+    await writeFile(join(secondTree.path, ".fixture-finish"), "Second");
+    assert.equal((await runs.waitForRun(second)).status, "completed");
+    const readerTask = (prompt) => ({ providerId: "opencode", mode: "code", worktreeId: firstTree.id, prompt });
+    const reader1 = runs.start(folder, readerTask("Reader one"));
+    const reader2 = runs.start(folder, readerTask("Reader two"));
+    await Promise.all([started(reader1, "Reader one"), started(reader2, "Reader two")]);
+    const writer = runs.schedule(folder, task(firstTree, "Waiting writer"));
+    runs.stop(reader1);
+    assert.equal((await runs.waitForRun(reader1)).status, "cancelled");
+    assert.equal(runs.history().length, 5, "the remaining reader keeps the writer queued");
+    runs.stop(reader2);
+    assert.equal((await runs.waitForRun(reader2)).status, "cancelled");
+    const writerId = await writer;
+    await started(writerId, "Waiting writer");
+    runs.stop(writerId);
+    assert.equal((await runs.waitForRun(writerId)).status, "cancelled");
+    await rm(join(secondTree.path, ".fixture-finish"));
+    const failed = runs.start(folder, task(firstTree, "Fail"));
+    const survivor = runs.start(folder, task(secondTree, "Survivor"));
+    await started(survivor, "Survivor");
+    assert.equal((await runs.waitForRun(failed)).status, "failed");
+    assert.equal(runs.runById(survivor).status, "running");
+    const externalReader = manager.acquireRun(firstTree.id, "read");
+    const externallyBlocked = runs.schedule(folder, task(firstTree, "External lease"));
+    assert.equal(runs.history().length, 8);
+    externalReader();
+    const externalId = await externallyBlocked;
+    await started(externalId, "External lease");
+    runs.stop(externalId);
+    assert.equal((await runs.waitForRun(externalId)).status, "cancelled");
+    const review = manager.reviewApply(firstTree.id);
+    const reviewBlocked = runs.schedule(folder, task(firstTree, "After review"));
+    await review;
+    const afterReviewId = await reviewBlocked;
+    await started(afterReviewId, "After review");
+    runs.stop(afterReviewId);
+    assert.equal((await runs.waitForRun(afterReviewId)).status, "cancelled");
+    await runs.shutdown();
+    assert.equal(runs.runById(survivor).status, "cancelled");
+    const release = manager.acquireRun(secondTree.id, "write");
+    release();
+  } finally {
+    await runs.shutdown();
+  }
 });
 
 test("a restored Freebuff handoff reviews commits and new files without staging them", async (t) => {

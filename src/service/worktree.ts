@@ -31,6 +31,10 @@ export interface WorktreeManager {
   records(): WorktreeRecord[];
   find(id: string): WorktreeRecord | undefined;
   isChanging(id: string): boolean;
+  /** Reserve a worktree for a run until its provider and cleanup have finished. */
+  acquireRun(id: string, mode: "read" | "write"): () => void;
+  canAcquireRun(id: string, mode: "read" | "write"): boolean;
+  onAvailabilityChange(listener: () => void): () => void;
   restore(saved: readonly WorktreeRecord[]): void;
   inspect(repository: string): Promise<RepositoryState>;
   create(repository: string, freebuffProject?: string): Promise<WorktreeRecord>;
@@ -171,6 +175,12 @@ export function createWorktreeManager(directory: () => string, onChanged: () => 
   commitSettings: () => CommitSettings = () => DEFAULT_COMMIT_SETTINGS): WorktreeManager {
   const list: WorktreeRecord[] = [];
   const changing = new Set<string>();
+  const leases = new Map<string, { readers: number; writer: boolean }>();
+  const availabilityListeners = new Set<() => void>();
+
+  function notifyAvailability() {
+    for (const listener of availabilityListeners) listener();
+  }
 
   function find(id: string) {
     return list.find((record) => record.id === id);
@@ -185,11 +195,14 @@ export function createWorktreeManager(directory: () => string, onChanged: () => 
   async function change<T>(id: string, operation: () => Promise<T>) {
     const key = repositoryKey(id);
     if (changing.has(key)) throw new Error("A worktree action is already in progress.");
+    const lease = leases.get(id);
+    if (lease && (lease.writer || lease.readers)) throw new Error("Finish or stop the run before changing its worktree.");
     changing.add(key);
     try {
       return await operation();
     } finally {
       changing.delete(key);
+      notifyAvailability();
     }
   }
 
@@ -295,6 +308,35 @@ export function createWorktreeManager(directory: () => string, onChanged: () => 
     },
     find,
     isChanging: (id) => changing.has(repositoryKey(id)),
+    canAcquireRun(id, mode) {
+      const record = find(id);
+      if (!record || record.state === "applied" || record.state === "discarded" || changing.has(repositoryKey(id))) return false;
+      const lease = leases.get(id);
+      return !lease?.writer && (mode !== "write" || !lease?.readers);
+    },
+    onAvailabilityChange(listener) {
+      availabilityListeners.add(listener);
+      return () => { availabilityListeners.delete(listener); };
+    },
+    acquireRun(id, mode) {
+      const record = find(id);
+      if (!record || record.state === "applied" || record.state === "discarded") throw new Error("The worktree is no longer available.");
+      if (changing.has(repositoryKey(id))) throw new Error("Wait for the worktree action to finish.");
+      const lease = leases.get(id) ?? { readers: 0, writer: false };
+      if (lease.writer || (mode === "write" && lease.readers)) throw new Error("This worktree is already in use by another run.");
+      if (mode === "write") lease.writer = true;
+      else lease.readers++;
+      leases.set(id, lease);
+      let released = false;
+      return () => {
+        if (released) return;
+        released = true;
+        if (mode === "write") lease.writer = false;
+        else lease.readers--;
+        if (!lease.writer && !lease.readers) leases.delete(id);
+        notifyAvailability();
+      };
+    },
     restore(saved) {
       list.length = 0;
       for (const record of saved) {
@@ -333,8 +375,8 @@ export function createWorktreeManager(directory: () => string, onChanged: () => 
       return { ...record };
     },
     exists,
-    async reviewApply(id) {
-      return (await prepareApply(id)).review;
+    reviewApply(id) {
+      return change(id, async () => (await prepareApply(id)).review);
     },
     apply(id, token) {
       return change<WorktreeApplyResult>(id, async () => {

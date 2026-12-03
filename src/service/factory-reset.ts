@@ -27,7 +27,7 @@ export async function applyFactoryReset(userData: string, clearBrowserData: () =
 
   await clearBrowserData();
   for (const name of STATE_FILES) await rm(join(root, name), { force: true });
-  for (const name of ["connectors", "workflows"]) {
+  for (const name of ["agent-graphs", "connectors", "workflows"]) {
     const path = join(root, name);
     const entry = await lstat(path).catch((error: NodeJS.ErrnoException) => {
       if (error.code !== "ENOENT") throw error;

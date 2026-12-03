@@ -1,6 +1,6 @@
 import electron = require("electron");
 import type { IpcRendererEvent } from "electron";
-import type { FreebuffTerminalEvent, HoneycombApi, IpcCalls, Run, WorkflowChange } from "../shared/contracts.js" with { "resolution-mode": "import" };
+import type { FreebuffTerminalEvent, GraphChange, HoneycombApi, IpcCalls, Run, WorkflowChange } from "../shared/contracts.js" with { "resolution-mode": "import" };
 
 const { contextBridge, ipcRenderer } = electron;
 
@@ -50,6 +50,27 @@ const api: HoneycombApi = {
   copyFreebuffExport: () => invoke("copy-freebuff-export"),
   discardWorktree: (worktreeId) => invoke("discard-worktree", worktreeId),
   showSidebarMenu: (request) => invoke("sidebar-menu", request),
+  listAgentGraphs: () => invoke("list-agent-graphs"),
+  readAgentGraph: (id) => invoke("read-agent-graph", id),
+  readAgentGraphLayout: (id) => invoke("read-agent-graph-layout", id),
+  saveAgentGraph: (request) => invoke("save-agent-graph", request),
+  saveAgentGraphLayout: (request) => invoke("save-agent-graph-layout", request),
+  deleteAgentGraph: (request) => invoke("delete-agent-graph", request),
+  migrateAgentGraphs: () => invoke("migrate-agent-graphs"),
+  readWorkflowGraphLayout: (scope) => invoke("read-workflow-graph-layout", scope),
+  saveWorkflowGraphLayout: (request) => invoke("save-workflow-graph-layout", request),
+  listGraphExecutions: () => invoke("list-graph-executions"),
+  readGraphExecution: (id) => invoke("read-graph-execution", id),
+  startGraphExecution: (request) => invoke("start-graph-execution", request),
+  stopGraphExecution: (request) => invoke("stop-graph-execution", request),
+  retryGraphAgent: (request) => invoke("retry-graph-agent", request),
+  delegateGraphTask: (request) => invoke("delegate-graph-task", request),
+  approveGraphDelegation: (request) => invoke("approve-graph-delegation", request),
+  addGraphAgent: (request) => invoke("add-graph-agent", request),
+  updateGraphAgent: (request) => invoke("update-graph-agent", request),
+  removeGraphAgent: (request) => invoke("remove-graph-agent", request),
+  addGraphEdge: (request) => invoke("add-graph-edge", request),
+  removeGraphEdge: (request) => invoke("remove-graph-edge", request),
   listWorkflows: () => invoke("list-workflows"),
   workflowTemplates: () => invoke("workflow-templates"),
   planWorkflow: (request) => invoke("plan-workflow", request),
@@ -94,6 +115,11 @@ const api: HoneycombApi = {
     const listener = (_event: IpcRendererEvent, change: WorkflowChange) => callback(change);
     ipcRenderer.on("honeycomb:workflow-changed", listener);
     return () => ipcRenderer.removeListener("honeycomb:workflow-changed", listener);
+  },
+  onGraphChanged(callback) {
+    const listener = (_event: IpcRendererEvent, change: GraphChange) => callback(change);
+    ipcRenderer.on("honeycomb:graph-changed", listener);
+    return () => ipcRenderer.removeListener("honeycomb:graph-changed", listener);
   },
 };
 

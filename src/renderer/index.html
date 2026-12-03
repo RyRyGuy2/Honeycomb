@@ -69,12 +69,23 @@
         <button type="button" id="new-workflow" class="button sidebar-action">
           <span aria-hidden="true">+</span> New workflow
         </button>
+        <button type="button" id="new-agent-graph" class="button sidebar-action">
+          <span aria-hidden="true">+</span> New agent graph
+        </button>
         <div class="sidebar-list">
           <button type="button" id="select-solo" class="sidebar-item" aria-current="true" aria-controls="workflows">
             <span class="workflow-marker" aria-hidden="true"></span>
             Solo
           </button>
           <div id="workflow-list" class="workflow-list"></div>
+        </div>
+        <div class="sidebar-section">
+          <h3>Agent graphs</h3>
+          <div id="agent-graph-list" class="workflow-list"></div>
+        </div>
+        <div class="sidebar-section">
+          <h3>Graph runs</h3>
+          <div id="graph-run-list" class="workflow-list"></div>
         </div>
         <button type="button" id="refresh-workflows" class="button sidebar-action">Refresh</button>
       </aside>

@@ -9,7 +9,7 @@ export function workflowDirectory(userData: string) {
   return join(userData, "workflows");
 }
 
-async function readDirectory(directory: string): Promise<SavedWorkflow[]> {
+async function readDirectory(directory: string, issues?: Array<{ file: string; error: string }>): Promise<SavedWorkflow[]> {
   let entries;
   try {
     entries = await readdir(directory, { withFileTypes: true });
@@ -19,16 +19,21 @@ async function readDirectory(directory: string): Promise<SavedWorkflow[]> {
   }
   const saved: SavedWorkflow[] = [];
   for (const entry of entries) {
-    if (!entry.isFile() || !WORKFLOW_FILE.test(entry.name)) continue;
+    if (!WORKFLOW_FILE.test(entry.name)) continue;
+    if (!entry.isFile()) {
+      issues?.push({ file: entry.name, error: "Not a regular workflow file." });
+      continue;
+    }
     try {
       const file = join(directory, entry.name);
       const info = await stat(file);
-      if (info.size > 1_000_000) continue;
+      if (info.size > 1_000_000) throw new Error("Workflow file is too large.");
       const definition = validateWorkflow(JSON.parse(await readFile(file, "utf8")));
-      if (entry.name !== `${definition.id}.json`) continue;
+      if (entry.name !== `${definition.id}.json`) throw new Error("Workflow file id does not match its name.");
       saved.push({ ...definition, updatedAt: info.mtime.toISOString() });
-    } catch {
-      // Invalid or partially written workflow files are ignored.
+    } catch (error) {
+      // Normal listing ignores invalid files; migration can report them explicitly.
+      issues?.push({ file: entry.name, error: error instanceof Error ? error.message : "Invalid workflow file." });
     }
   }
   return saved.sort((a, b) => a.name.localeCompare(b.name));
@@ -55,6 +60,10 @@ export function createWorkflowStore(userData: () => string) {
 
   return {
     list: () => readDirectory(directory()),
+    async listWithIssues() {
+      const issues: Array<{ file: string; error: string }> = [];
+      return { workflows: await readDirectory(directory(), issues), issues };
+    },
     save: (value: unknown) => mutate(() => save(value)),
     async importLegacy(projects: readonly string[]) {
       const marker = join(directory(), ".project-workflows-imported");

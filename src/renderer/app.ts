@@ -14,6 +14,12 @@ import { isCliProvider, supportsWorktreeEditing } from "../shared/editing.js";
 import { chatPresets, isChatPreset } from "../shared/chat-presets.js";
 import { copilotClipboardMarkdown, copilotCodeBlock } from "./copilot-clipboard.js";
 import { createSmartUi } from "./smart.js";
+import { createWorkflowGraphView } from "./workflow-graph.js";
+import { createGraphLayoutPersistence } from "./graph-layout-persistence.js";
+import { createAgentGraphView } from "./agent-graph-view.js";
+import { workflowGraph } from "../shared/workflow-graph.js";
+import type { WorkflowGraphNode } from "../shared/workflow-graph.js";
+import type { GraphDefinition, GraphExecution, StoredGraph } from "../shared/agent-graph.js";
 import type { FreebuffAttachment, FreebuffContext, FreebuffReview, WorktreeRecord } from "../shared/contracts.js";
 import {
   DEFAULT_GATE_REVISIONS, DEFAULT_STEP_TIMEOUT_MS, MAX_FREEBUFF_REPLY, MAX_GATE_FEEDBACK, MAX_GATE_REVISIONS,
@@ -166,7 +172,11 @@ type WorkflowView =
   | { kind: "plan" }
   | { kind: "detail"; id: string }
   | { kind: "edit"; draft: WorkflowDefinition; existing: boolean }
-  | { kind: "run"; runId: string };
+  | { kind: "run"; runId: string }
+  | { kind: "graph"; workflowId?: string; runId?: string }
+  | { kind: "attempt"; runId: string; workflowRunId: string }
+  | { kind: "agent-graph"; graphId?: string; newDraft?: boolean; nonce?: number }
+  | { kind: "agent-execution"; executionId: string };
 
 let workflows: SavedWorkflow[] = [];
 let workflowTemplates: WorkflowDefinition[] = [];
@@ -175,6 +185,15 @@ const smartUi = createSmartUi(api, { connectors: () => connectors, runs: () => r
 let smartSelected = true;
 let selectedChatWorkflowId: string | undefined;
 let workflowView: WorkflowView = { kind: "solo" };
+let graphViewer: { key: string; view: ReturnType<typeof createWorkflowGraphView>; persistence: ReturnType<typeof createGraphLayoutPersistence> } | undefined;
+let agentGraphViewer: { key: string; view: ReturnType<typeof createAgentGraphView> } | undefined;
+let agentGraphs: StoredGraph<GraphDefinition>[] = [];
+let agentGraphIssues: Array<{ file: string; error: string }> = [];
+const graphExecutions = new Map<string, GraphExecution>();
+let graphExecutionIssues: Array<{ file: string; error: string }> = [];
+let agentGraphBusy = false;
+let agentDraftNonce = 0;
+let graphUpdate: ReturnType<typeof setTimeout> | undefined;
 const plannerProvider = get("workflow-plan-provider", HTMLSelectElement);
 const plannerModel = get("workflow-plan-model", HTMLSelectElement);
 const plannerGoal = get("workflow-plan-goal", HTMLTextAreaElement);
@@ -2347,6 +2366,7 @@ function workflowBadge(status: string, label: string) {
 function selectedWorkflowId() {
   if (workflowView.kind === "detail") return workflowView.id;
   if (workflowView.kind === "edit") return workflowView.draft.id;
+  if (workflowView.kind === "graph") return workflowView.workflowId;
   return undefined;
 }
 
@@ -2528,9 +2548,15 @@ function renderChatWorkflow() {
     steps.append(item);
   }
   const orchestrator = record.smart?.orchestrator;
+  const graphButton = element("button", "button button-small", "View graph");
+  graphButton.type = "button";
+  graphButton.addEventListener("click", () => {
+    workflowView = { kind: "graph", runId: record.id };
+    showView("workflows");
+  });
   outline.replaceChildren(element("h3", "", "Workflow outline"),
     element("p", "history-meta", record.folder?.name ?? "Chat-only · no project access"),
-    ...(orchestrator ? [element("p", "history-meta", `Orchestrator: ${orchestratorLabel(orchestrator)}`)] : []), steps);
+    ...(orchestrator ? [element("p", "history-meta", `Orchestrator: ${orchestratorLabel(orchestrator)}`)] : []), steps, graphButton);
 
   const content = element("section", "conversation-turn");
   if (record.goal) content.append(feedEntry("You", record.goal, "user"));
@@ -2648,6 +2674,40 @@ async function loadWorkflows() {
   renderWorkflowTemplates();
 }
 
+function rememberGraphExecution(execution: GraphExecution) {
+  const current = graphExecutions.get(execution.id);
+  if (current && current.revision >= execution.revision) return false;
+  graphExecutions.set(execution.id, execution);
+  return true;
+}
+
+async function loadAgentGraphs() {
+  agentGraphBusy = true;
+  renderWorkflowSidebar();
+  try {
+    const result = await api.listAgentGraphs();
+    agentGraphs = result.graphs;
+    agentGraphIssues = result.issues;
+  } catch (error) {
+    agentGraphs = [];
+    agentGraphIssues = [{ file: "agent graphs", error: workflowErrorText(error) }];
+  } finally {
+    agentGraphBusy = false;
+    renderWorkflowSidebar();
+  }
+}
+
+async function loadGraphExecutions() {
+  try {
+    const result = await api.listGraphExecutions();
+    for (const stored of result.executions) rememberGraphExecution(stored.data);
+    graphExecutionIssues = result.issues;
+  } catch (error) {
+    graphExecutionIssues = [{ file: "graph executions", error: workflowErrorText(error) }];
+  }
+  renderWorkflowSidebar();
+}
+
 async function loadWorkflowTemplates() {
   try {
     workflowTemplates = await api.workflowTemplates();
@@ -2707,8 +2767,9 @@ async function refreshWorkflows() {
   try {
     workflows = await api.listWorkflows();
     await loadWorkflowRuns();
+    await Promise.all([loadAgentGraphs(), loadGraphExecutions()]);
     renderWorkflowTemplates();
-    workflowNote = "Saved workflows reloaded.";
+    workflowNote = "Saved workflows and graphs reloaded.";
   } catch (error) {
     workflowError = workflowErrorText(error);
   } finally {
@@ -2754,10 +2815,78 @@ function renderWorkflowSidebar() {
   const planner = get("plan-workflow");
   if (workflowView.kind === "plan") planner.setAttribute("aria-current", "true");
   else planner.removeAttribute("aria-current");
-  get("refresh-workflows", HTMLButtonElement).disabled = workflowBusy;
+  get("refresh-workflows", HTMLButtonElement).disabled = workflowBusy || agentGraphBusy;
+  renderAgentGraphSidebar();
+}
+
+function renderAgentGraphSidebar() {
+  const selectedGraph = workflowView.kind === "agent-graph" ? workflowView.graphId : undefined;
+  const graphList = get("agent-graph-list");
+  const graphItems: HTMLElement[] = agentGraphs.map((stored) => {
+    const button = element("button", "sidebar-item workflow-workflow");
+    button.type = "button";
+    button.title = stored.data.description || stored.data.name;
+    if (stored.data.id === selectedGraph) button.setAttribute("aria-current", "true");
+    const text = element("span", "connector-row");
+    text.append(
+      element("span", "workflow-item-name", stored.data.name),
+      element("span", "connector-row-status", stored.data.legacy
+        ? "Workflow projection"
+        : `${stored.data.agents.length} ${stored.data.agents.length === 1 ? "agent" : "agents"}`),
+    );
+    button.append(element("span", "workflow-marker"), text);
+    button.addEventListener("click", () => openAgentGraph(stored.data.id));
+    return button;
+  });
+  if (agentGraphIssues.length) {
+    const issue = element("p", "workflow-empty", `${agentGraphIssues.length} graph file${agentGraphIssues.length === 1 ? "" : "s"} could not be read.`);
+    issue.title = agentGraphIssues.map((entry) => `${entry.file}: ${entry.error}`).join("\n");
+    graphItems.push(issue);
+  }
+  graphList.replaceChildren(...(graphItems.length ? graphItems : [element("p", "workflow-empty", "No agent graphs yet.")]));
+
+  const runList = get("graph-run-list");
+  const runs = [...graphExecutions.values()].sort((a, b) => b.startedAt.localeCompare(a.startedAt)).slice(0, 10);
+  const runItems: HTMLElement[] = runs.map((execution) => {
+    const button = element("button", "sidebar-item workflow-history-run");
+    button.type = "button";
+    button.title = execution.definition.name;
+    if (workflowView.kind === "agent-execution" && workflowView.executionId === execution.id) {
+      button.setAttribute("aria-current", "true");
+    }
+    const label = execution.status === "queued" ? "Queued" : workflowStatusLabels[execution.status as keyof typeof workflowStatusLabels] ?? execution.status;
+    button.append(
+      workflowBadge(execution.status, label),
+      element("span", "workflow-step-meta", `${execution.definition.name} · ${new Date(execution.startedAt).toLocaleString()}`),
+    );
+    button.addEventListener("click", () => openAgentExecution(execution.id));
+    return button;
+  });
+  if (graphExecutionIssues.length) {
+    const issue = element("p", "workflow-empty", `${graphExecutionIssues.length} execution file${graphExecutionIssues.length === 1 ? "" : "s"} could not be read.`);
+    issue.title = graphExecutionIssues.map((entry) => `${entry.file}: ${entry.error}`).join("\n");
+    runItems.push(issue);
+  }
+  runList.replaceChildren(...(runItems.length ? runItems : [element("p", "workflow-empty", "No graph runs yet.")]));
+}
+
+function openAgentGraph(graphId: string) {
+  workflowView = { kind: "agent-graph", graphId };
+  workflowError = "";
+  workflowNote = "";
+  renderWorkflows();
+}
+
+function openAgentExecution(executionId: string) {
+  workflowView = { kind: "agent-execution", executionId };
+  workflowError = "";
+  workflowNote = "";
+  renderWorkflows();
 }
 
 function renderWorkflows() {
+  const agentGraphActive = workflowView.kind === "agent-graph" || workflowView.kind === "agent-execution";
+  get("workflows").classList.toggle("graph-active", workflowView.kind === "graph" || agentGraphActive);
   get("workflow-solo").hidden = workflowView.kind !== "solo";
   get("workflow-panel").hidden = workflowView.kind === "solo" || workflowView.kind === "plan";
   get("workflow-planner").hidden = workflowView.kind !== "plan";
@@ -2767,6 +2896,67 @@ function renderWorkflows() {
 
 function renderWorkflowPanel() {
   const panel = get("workflow-panel");
+  if (workflowView.kind === "agent-graph" || workflowView.kind === "agent-execution") {
+    if (graphViewer) void graphViewer.persistence.flush();
+    renderAgentGraphPanel();
+    return;
+  }
+  if (workflowView.kind === "graph") {
+    const record = workflowView.runId ? workflowRuns.get(workflowView.runId) : undefined;
+    const definition = record?.definition ?? workflowById(workflowView.workflowId);
+    if (!definition) {
+      panel.replaceChildren(element("p", "workflow-empty", "This workflow is no longer available."));
+      return;
+    }
+    const key = workflowView.runId ?? `definition:${definition.id}`;
+    if (!graphViewer || graphViewer.key !== key || (graphViewer.persistence.isFailed() && !panel.contains(graphViewer.view.root))) {
+      if (graphViewer) void graphViewer.persistence.flush();
+      const workflowId = workflowView.workflowId;
+      const runId = workflowView.runId;
+      let view: ReturnType<typeof createWorkflowGraphView>;
+      const persistence = createGraphLayoutPersistence({
+        api,
+        scope: runId ? { kind: "run", id: runId } : { kind: "workflow", id: definition.id },
+        restore: (layout) => view.restore(layout),
+        status: (message) => view.setSaveStatus(message),
+      });
+      view = createWorkflowGraphView({
+        title: record?.workflowName ?? definition.name,
+        hasRun: Boolean(record),
+        onBack: () => {
+          workflowView = runId ? { kind: "run", runId } : workflowId ? { kind: "detail", id: workflowId } : { kind: "solo" };
+          renderWorkflows();
+        },
+        onOpen: (node) => openGraphNode(node, runId),
+        onLayoutChange: (layout) => persistence.change(layout),
+      });
+      graphViewer = { key, view, persistence };
+      panel.replaceChildren(view.root);
+      void persistence.load();
+    } else if (!panel.contains(graphViewer.view.root)) {
+      panel.replaceChildren(graphViewer.view.root);
+    }
+    graphViewer.view.update(workflowGraph(definition, record, [...runs.values()]));
+    return;
+  }
+  if (graphViewer) void graphViewer.persistence.flush();
+  if (workflowView.kind === "attempt") {
+    const { runId, workflowRunId } = workflowView;
+    const run = runs.get(runId);
+    if (!run) {
+      panel.replaceChildren(element("p", "workflow-empty", "This recorded attempt is no longer available."));
+      return;
+    }
+    const header = element("div", "library-header");
+    header.append(element("h1", "", run.providerName), element("p", "", "Recorded agent attempt"));
+    const back = element("button", "button", "Back to graph");
+    back.type = "button";
+    back.dataset.graphBack = "true";
+    back.addEventListener("click", () => { workflowView = { kind: "graph", runId: workflowRunId }; renderWorkflows(); });
+    const replies = run.events.flatMap((event) => event.type === "message" && event.text.trim() ? [agentReply(run.providerName, event.text)] : []);
+    panel.replaceChildren(header, back, feedEntry("Task", run.prompt, "user"), ...replies, runActivity(run));
+    return;
+  }
   if (workflowView.kind === "solo") {
     panel.replaceChildren();
     return;
@@ -2797,6 +2987,97 @@ function renderWorkflowPanel() {
     return;
   }
   panel.replaceChildren(...workflowDetail(workflow));
+}
+
+function renderAgentGraphPanel() {
+  const panel = get("workflow-panel");
+  if (workflowView.kind !== "agent-graph" && workflowView.kind !== "agent-execution") return;
+  const key = workflowView.kind === "agent-graph"
+    ? workflowView.newDraft ? `agent-new:${workflowView.nonce ?? 0}` : `agent:${workflowView.graphId ?? ""}`
+    : `execution:${workflowView.executionId}`;
+  if (!agentGraphViewer) {
+    const view = createAgentGraphView({
+      api,
+      connectors: () => connectors,
+      folder: () => mode === "code" ? folder : undefined,
+      onBack: () => {
+        if (workflowView.kind === "agent-execution") {
+          const execution = graphExecutions.get(workflowView.executionId);
+          workflowView = execution ? { kind: "agent-graph", graphId: execution.graphId } : { kind: "solo" };
+        } else {
+          workflowView = { kind: "solo" };
+        }
+        renderWorkflows();
+      },
+      onSaved: (graphId) => {
+        void loadAgentGraphs();
+        workflowView = { kind: "agent-graph", graphId };
+        renderWorkflows();
+      },
+      onExecutionStarted: (execution) => {
+        rememberGraphExecution(execution);
+        workflowView = { kind: "agent-execution", executionId: execution.id };
+        renderWorkflows();
+      },
+      onOpenConversation: (conversationId) => openGraphConversation(conversationId),
+    });
+    agentGraphViewer = { key, view };
+    panel.replaceChildren(view.root);
+    if (workflowView.kind === "agent-graph") {
+      if (workflowView.newDraft) view.showNew();
+      else if (workflowView.graphId) void view.showGraph(workflowView.graphId);
+      else view.showNew();
+    } else {
+      void view.showExecution(workflowView.executionId);
+    }
+    return;
+  }
+  if (agentGraphViewer.key !== key) {
+    void agentGraphViewer.view.flushLayout();
+    agentGraphViewer.key = key;
+    panel.replaceChildren(agentGraphViewer.view.root);
+    if (workflowView.kind === "agent-graph") {
+      if (workflowView.newDraft) agentGraphViewer.view.showNew();
+      else if (workflowView.graphId) void agentGraphViewer.view.showGraph(workflowView.graphId);
+      else agentGraphViewer.view.showNew();
+    } else {
+      void agentGraphViewer.view.showExecution(workflowView.executionId);
+    }
+    return;
+  }
+  if (!panel.contains(agentGraphViewer.view.root)) panel.replaceChildren(agentGraphViewer.view.root);
+}
+
+function openGraphConversation(id: string) {
+  const run = [...runs.values()].find((entry) => conversationId(entry) === id);
+  const targetMode: WorkspaceMode = run?.folder ? "code" : "chat";
+  const open = () => {
+    selectChat(id);
+    showView("chats");
+  };
+  if (mode !== targetMode) {
+    if (activeRun() || starting || switchingMode) {
+      showError(new Error("Stop the current run before opening this graph session."));
+      return;
+    }
+    void switchMode(targetMode).then(() => { if (mode === targetMode) open(); });
+    return;
+  }
+  open();
+}
+
+function openGraphNode(node: WorkflowGraphNode, workflowRunId: string | undefined) {
+  if (!workflowRunId) return;
+  if (node.manual && node.stepId) {
+    workflowView = { kind: "run", runId: workflowRunId };
+    renderWorkflows();
+    const item = [...get("workflow-panel").querySelectorAll<HTMLElement>(`[data-graph-step="${CSS.escape(node.stepId)}"]`)].at(-1);
+    item?.scrollIntoView({ block: "center" });
+    item?.focus({ preventScroll: true });
+  } else if (node.runId) {
+    workflowView = { kind: "attempt", runId: node.runId, workflowRunId };
+    renderWorkflows();
+  }
 }
 
 function openWorkflow(id: string) {
@@ -2849,7 +3130,10 @@ function workflowDetail(workflow: SavedWorkflow) {
   remove.type = "button";
   remove.dataset.action = "delete-workflow";
   remove.disabled = workflowBusy;
-  actions.append(run, edit, remove);
+  const graph = element("button", "button", "View graph");
+  graph.type = "button";
+  graph.dataset.action = "view-workflow-graph";
+  actions.append(run, graph, edit, remove);
 
   const hint = element("p", "workflow-note", needsProject
     ? project ? `Code steps run in ${project.name}.` : "Choose a project in Code to run this workflow’s Code steps."
@@ -3288,6 +3572,15 @@ async function onWorkflowClick(event: MouseEvent) {
     case "run-workflow":
       void startWorkflowRun();
       return;
+    case "view-workflow-graph": {
+      const workflow = currentWorkflow();
+      if (workflow) { workflowView = { kind: "graph", workflowId: workflow.id }; renderWorkflows(); }
+      return;
+    }
+    case "view-run-graph": {
+      if (run) { workflowView = { kind: "graph", runId: run.id }; renderWorkflows(); }
+      return;
+    }
     case "show-definition": {
       const record = currentWorkflowRun();
       if (!record) return;
@@ -3443,12 +3736,26 @@ async function handleWorkflowFreebuff(stepId: string, submit: boolean, record: W
 }
 
 function scheduleWorkflowRunRender(run: Run) {
-  if (!run.workflowRunId || workflowView.kind !== "run" || workflowRunRender) return;
-  const record = currentWorkflowRun();
-  if (!record || record.id !== run.workflowRunId) return;
+  if (!run.workflowRunId || workflowRunRender) return;
+  const watchingRun = workflowView.kind === "run" && workflowView.runId === run.workflowRunId;
+  const watchingAttempt = workflowView.kind === "attempt" && workflowView.runId === run.id;
+  if (!watchingRun && !watchingAttempt) return;
   workflowRunRender = setTimeout(() => {
     workflowRunRender = undefined;
-    if (workflowView.kind === "run") renderWorkflowPanel();
+    if ((workflowView.kind === "run" && workflowView.runId === run.workflowRunId) ||
+        (workflowView.kind === "attempt" && workflowView.runId === run.id)) {
+      const focused = document.activeElement instanceof HTMLElement && document.activeElement.dataset.graphBack === "true";
+      renderWorkflowPanel();
+      if (focused) get("workflow-panel").querySelector<HTMLButtonElement>("[data-graph-back]")?.focus({ preventScroll: true });
+    }
+  }, 150);
+}
+
+function scheduleGraphUpdate(runId: string) {
+  if (workflowView.kind !== "graph" || workflowView.runId !== runId || graphUpdate) return;
+  graphUpdate = setTimeout(() => {
+    graphUpdate = undefined;
+    if (workflowView.kind === "graph" && workflowView.runId === runId) renderWorkflowPanel();
   }, 150);
 }
 
@@ -3564,6 +3871,10 @@ function workflowRunView(record: WorkflowRun) {
   if (totalUsage.length) header.append(facts(totalUsage));
 
   const actions = element("div", "workflow-actions");
+  const graph = element("button", "button", "View graph");
+  graph.type = "button";
+  graph.dataset.action = "view-run-graph";
+  actions.append(graph);
   const back = element("button", "button", "Workflow");
   back.type = "button";
   back.dataset.action = "show-definition";
@@ -3583,6 +3894,8 @@ function workflowRunView(record: WorkflowRun) {
     const step = record.definition.steps[index];
     if (!step) continue;
     const item = element("li", "workflow-timeline-step");
+    item.dataset.graphStep = step.id;
+    item.tabIndex = -1;
     if (record.status !== "completed" && stepRun === record.steps[record.currentIndex]) item.dataset.current = "true";
     const head = element("div", "workflow-timeline-head");
     head.append(
@@ -3763,6 +4076,14 @@ get("new-workflow").addEventListener("click", () => {
   renderWorkflows();
   get("workflow-panel").querySelector<HTMLInputElement>('input[data-field="workflow-name"]')?.focus();
 });
+get("new-agent-graph").addEventListener("click", () => {
+  agentDraftNonce++;
+  workflowView = { kind: "agent-graph", newDraft: true, nonce: agentDraftNonce };
+  workflowError = "";
+  workflowNote = "";
+  workflowConfirmDelete = false;
+  renderWorkflows();
+});
 get("plan-workflow").addEventListener("click", () => openWorkflowPlanner());
 plannerProvider.addEventListener("change", () => {
   plannerModel.value = "";
@@ -3835,6 +4156,7 @@ api.onWorkflowChanged((change) => {
     return;
   }
   if (!rememberWorkflowRun(change.run)) return;
+  scheduleGraphUpdate(change.run.id);
   if (!get("settings").hidden) smartUi.renderUsage();
   renderSidebar();
   if (workflowView.kind === "run" && workflowView.runId === change.run.id) renderWorkflowPanel();
@@ -3844,6 +4166,17 @@ api.onWorkflowChanged((change) => {
     renderControls();
   }
   renderWorkflowSidebar();
+});
+api.onGraphChanged((change) => {
+  if (change.type === "definitions") {
+    void loadAgentGraphs();
+    return;
+  }
+  if (!rememberGraphExecution(change.execution)) return;
+  renderWorkflowSidebar();
+  if (workflowView.kind === "agent-execution" && workflowView.executionId === change.execution.id) {
+    agentGraphViewer?.view.updateExecution(change.execution);
+  }
 });
 get("select-solo").addEventListener("click", () => {
   workflowView = { kind: "solo" };
@@ -4138,11 +4471,13 @@ function refreshLatestFreebuff() {
   });
 }
 window.addEventListener("focus", refreshLatestFreebuff);
+window.addEventListener("pagehide", () => { void graphViewer?.persistence.flush(); });
 
 api.onRunChanged((run) => {
   const previous = runs.get(run.id);
   if (!previous?.finishedAt && run.finishedAt) void refreshCheckpoints();
   if (!remember(run)) return;
+  if (run.workflowRunId) scheduleGraphUpdate(run.workflowRunId);
   const inspected = currentWorkflowRun();
   if (previous?.status !== run.status && inspected?.status === "waiting" && inspected.smart && !inspected.smart.pending) renderWorkflowPanel();
   if (!get("settings").hidden && (!previous || previous.status !== run.status || run.events.at(-1)?.type === "usage")) smartUi.renderUsage();
@@ -4186,5 +4521,7 @@ api.getState().then((state) => {
   void loadWorkflows();
   void loadWorkflowTemplates();
   void loadWorkflowRuns();
+  void loadAgentGraphs();
+  void loadGraphExecutions();
   void refreshCheckpoints();
 }).catch(showError);
