@@ -3,6 +3,7 @@ import { test } from "node:test";
 import { composerConnectors, configuredConnectors } from "../dist/shared/connectors.js";
 import { providers } from "../dist/providers/index.js";
 import { streamHeadlessCli } from "../dist/providers/stream.js";
+import { supportsWorktreeEditing } from "../dist/shared/editing.js";
 
 test("the connector sidebar only includes connected and configured connectors", () => {
   const connectors = [
@@ -86,4 +87,18 @@ test("GitHub Copilot detects versions with sentence-ending punctuation", () => {
   assert.equal(provider.parseVersion("1.0.119-preview.1"), "1.0.119-preview.1");
   assert.equal(provider.parseVersion("GitHub Copilot CLI is not installed"), undefined);
   assert.equal(provider.parseVersion("1.0.119.4"), undefined);
+});
+
+test("Freecode recognizes its release but refuses unsupported automated runs", async () => {
+  const provider = providers.get("freecode");
+  assert.equal(provider.parseVersion("freecode 0.1.0-rc.1944\n"), "0.1.0-rc.1944");
+  assert.equal(provider.parseVersion("not installed"), undefined);
+  assert.match(provider.versionIssue("0.1.0-rc.1944"), /interactive terminals only/);
+  assert.equal(supportsWorktreeEditing("freecode"), false);
+  for (const mode of ["chat", "review", "edit"]) {
+    assert.throws(() => provider.command("Hello", undefined, undefined, mode), /interactive terminals only/);
+  }
+  await assert.rejects(streamHeadlessCli(provider, {
+    file: "must-not-be-launched", args: [], env: {}, timeoutMs: 1000,
+  }, "Hello", undefined, "chat", () => assert.fail("No reply expected")), /interactive terminals only/);
 });

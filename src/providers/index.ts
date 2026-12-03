@@ -6,6 +6,7 @@ import type { Connector } from "../shared/contracts.js";
 import { antigravity } from "./antigravity.js";
 import { claude } from "./claude.js";
 import { codex } from "./codex.js";
+import { freecode } from "./freecode.js";
 import { githubCopilot } from "./github-copilot.js";
 import { opencode } from "./opencode.js";
 import type { ProviderAdapter } from "./types.js";
@@ -16,6 +17,7 @@ export const providers = new Map<string, ProviderAdapter>([
   [claude.id, claude],
   [antigravity.id, antigravity],
   [githubCopilot.id, githubCopilot],
+  [freecode.id, freecode],
 ]);
 
 interface Executable {

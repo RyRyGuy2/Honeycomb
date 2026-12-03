@@ -23,6 +23,8 @@ On Windows, `npm.cmd ci` and `npm.cmd start` also work from PowerShell.
 
 ### Settings
 
+**Freecode** is listed in **Connectors → Add connector** with the install command `npm install -g freecode-sh`. Run `freecode login`, then `freecode` in your project folder to use it interactively. Honeycomb detects the installed version but reports it as unavailable for automated Chat and Code runs: the current Freecode CLI only supports interactive terminals. For custom installations, set `HONEYCOMB_FREECODE_PATH` to an absolute executable path. [Freecode terminal setup](https://freecode.sh/docs/terminal-install)
+
 Use **Settings → Factory reset** to clear Honeycomb’s local history, saved workflows, connections, and Copilot Web sign-in. The app restarts with its defaults. Project files and Git worktrees stay on disk.
 
 **Commit attribution** controls how applying a reviewed worktree credits the commit. Honeycomb uses your configured Git name and email (`user.name` and `user.email`) so the commit belongs to your GitHub identity, and adds a `Co-Authored-By: Honeycomb` trailer unless you clear **Credit Honeycomb as a co-author**. If the project has no configured Git identity, Honeycomb authors the commit itself as before.

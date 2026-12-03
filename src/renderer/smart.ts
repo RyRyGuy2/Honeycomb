@@ -17,7 +17,7 @@ interface TerminalInstance {
 
 const connectorNames: Record<SmartConnector, string> = {
   opencode: "OpenCode", codex: "Codex", claude: "Claude Code", antigravity: "Google Antigravity CLI",
-  "github-copilot": "GitHub Copilot CLI", freebuff: "Freebuff",
+  "github-copilot": "GitHub Copilot CLI", freebuff: "Freebuff", freecode: "Freecode",
 };
 const tagLabels: Record<SmartStrength, string> = { fast: "Fast lookup", coding: "Coding", deep: "Deep reasoning" };
 const billingLabels: Record<SmartBilling, string> = { free: "Free or local", included: "Included quota", metered: "Metered" };

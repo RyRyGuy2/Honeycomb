@@ -87,10 +87,10 @@ const readOnlyCalls = new Set<keyof IpcCalls>([
   "review-freebuff", "list-workflows", "workflow-templates", "list-workflow-runs", "list-checkpoints",
   "smart-settings", "commit-settings", "connector-quotas",
 ]);
-const selectedModels: Record<CliProviderId, string> = { codex: "", opencode: "", claude: "", antigravity: "", "github-copilot": "" };
+const selectedModels: Record<CliProviderId, string> = { codex: "", opencode: "", claude: "", antigravity: "", "github-copilot": "", freecode: "" };
 const modelParsers = {
   codex: parseCodexModel, opencode: parseOpenCodeModel, claude: parseClaudeModel,
-  antigravity: parseChatModel, "github-copilot": parseChatModel,
+  antigravity: parseChatModel, "github-copilot": parseChatModel, freecode: parseChatModel,
 };
 let downloading: Promise<void> | undefined;
 const connectorAbort = new AbortController();
@@ -464,7 +464,7 @@ async function listClaudeModels(signal: AbortSignal) {
 
 function listCliModels(providerId: CliProviderId, signal: AbortSignal) {
   if (providerId === "claude") return listClaudeModels(signal);
-  if (providerId === "antigravity" || providerId === "github-copilot") {
+  if (providerId === "antigravity" || providerId === "github-copilot" || providerId === "freecode") {
     return Promise.resolve({ models: [], selected: selectedModels[providerId], localError: "Uses the model configured in the CLI." });
   }
   return providerId === "codex" ? listCodexModels(selectedModels.codex, signal)

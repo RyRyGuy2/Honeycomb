@@ -36,6 +36,7 @@ const installCommands = {
   opencode: "npm install -g @opencode/cli",
   claude: "npm install -g @anthropic-ai/claude-code@latest",
   "github-copilot": "npm install -g @github/copilot",
+  freecode: "npm install -g freecode-sh",
   freebuff: "npm install -g freebuff",
 } satisfies Record<Exclude<CliProviderId, "antigravity"> | "freebuff", string>;
 let freebuffWorktrees: WorktreeRecord[] = [];
@@ -90,6 +91,7 @@ const connectorDescriptions = {
   claude: "Uses Claude Code with read and search tools only, no MCP servers, and no project settings.",
   antigravity: "Uses the agy CLI for Chat and project review in plan mode. Run agy in a terminal to sign in.",
   "github-copilot": "Uses the copilot CLI for Chat and read-only project review. Run copilot login in a terminal to sign in.",
+  freecode: "Interactive terminal only. Install freecode-sh, run freecode login, then freecode in your project folder. Automated runs are unavailable.",
 } satisfies Record<CliProviderId, string>;
 const providerNames = {
   codex: "Codex",
@@ -97,6 +99,7 @@ const providerNames = {
   claude: "Claude Code",
   antigravity: "Google Antigravity CLI",
   "github-copilot": "GitHub Copilot CLI",
+  freecode: "Freecode",
   freebuff: "Freebuff",
 } satisfies Record<WorkflowProviderId, string>;
 const usageLabels = [
@@ -153,6 +156,7 @@ let connectors: Connector[] = [
   { id: "claude", name: "Claude Code", status: "checking" },
   { id: "antigravity", name: providerNames.antigravity, status: "checking" },
   { id: "github-copilot", name: providerNames["github-copilot"], status: "checking" },
+  { id: "freecode", name: providerNames.freecode, status: "checking" },
 ];
 const runs = new Map<string, Run>();
 const openActivity = new Set<string>();
