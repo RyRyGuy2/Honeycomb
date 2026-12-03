@@ -41,7 +41,11 @@ export function createModelSubmissionDetector() {
 export function createFreebuffSessions(options: {
   copy: (text: string) => void;
   send: (event: FreebuffTerminalEvent) => void;
+}, dependencies?: {
+  spawn: typeof import("node-pty").spawn;
+  readHistory: (cwd: string) => ReturnType<typeof readSavedFreebuffExchange>;
 }) {
+  const readHistory = dependencies?.readHistory ?? ((cwd: string) => readSavedFreebuffExchange(cwd, undefined, true));
   const terminals = new Map<string, { runId: string; pty: IPty; directoryKey: string; isPending: () => boolean; input: (text: string, enter: boolean) => void; stopPolling: () => void }>();
   const opening = new Set<string>();
   const activeDirectories = new Map<string, number>();
@@ -65,8 +69,8 @@ export function createFreebuffSessions(options: {
       opening.add(runId);
       try {
         const directoryKey = process.platform === "win32" ? cwd.toLowerCase() : cwd;
-        const baseline = await readSavedFreebuffExchange(cwd, undefined, true);
-        const { spawn } = await import("node-pty");
+        const baseline = await readHistory(cwd);
+        const spawn = dependencies?.spawn ?? (await import("node-pty")).spawn;
         if (!isPending()) throw new Error("This Freebuff handoff is no longer pending.");
         const id = randomUUID();
         const [file, ...args] = target;
@@ -81,7 +85,7 @@ export function createFreebuffSessions(options: {
         const timer = setInterval(() => {
           if (ambiguousDirectories.has(directoryKey) || checking || delivered || !isPending() || !onReply) return;
           checking = true;
-          void readSavedFreebuffExchange(cwd, undefined, true).then(async (exchange) => {
+          void readHistory(cwd).then(async (exchange) => {
             if (!exchange || !isPending() || !terminals.has(id) || delivered ||
                 !isFreshFreebuffReply(prompt, baseline, exchange) || ambiguousDirectories.has(directoryKey)) return;
             delivered = true;

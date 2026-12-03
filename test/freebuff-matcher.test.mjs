@@ -3,7 +3,36 @@ import assert from "node:assert/strict";
 import { mkdtemp, mkdir, writeFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { isFreshFreebuffReply, normalizeFreebuffInput } from "../dist/service/freebuff-session.js";
+import { createFreebuffSessions, isFreshFreebuffReply, normalizeFreebuffInput } from "../dist/service/freebuff-session.js";
+
+test("a fresh saved answer completes a session without observing keyboard input", async (t) => {
+  t.mock.timers.enable({ apis: ["setInterval"] });
+  let history = { historyId: "chat:1", prompt: "old task", reply: "old reply" };
+  let pending = true;
+  const replies = [];
+  const events = [];
+  const sessions = createFreebuffSessions({ copy() {}, send: (event) => events.push(event) }, {
+    spawn: () => ({ write() {}, kill() {}, onData() {}, onExit() {} }),
+    readHistory: async () => history,
+  });
+  t.after(() => sessions.closeAll());
+  await sessions.open("run", ["fake-freebuff"], "isolated-project", "new task", () => pending, () => {}, async (reply) => {
+    replies.push(reply);
+    pending = false;
+  });
+  const poll = async () => { t.mock.timers.tick(2000); await new Promise((resolve) => setImmediate(resolve)); };
+  await poll();
+  assert.deepEqual(replies, []);
+  history = { historyId: "chat:3", prompt: "another session's task", reply: "wrong reply" };
+  await poll();
+  assert.deepEqual(replies, []);
+  history = { historyId: "chat:5", prompt: "new task", reply: "completed answer" };
+  await poll();
+  assert.deepEqual(replies, ["completed answer"]);
+  assert.equal(events.some((event) => event.state === "reply"), true);
+  await poll();
+  assert.equal(replies.length, 1);
+});
 import { readSavedFreebuffExchange } from "../dist/service/freebuff.js";
 
 test("fresh history requires matching task and a new message identity", () => {
