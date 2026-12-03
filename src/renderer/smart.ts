@@ -5,6 +5,7 @@ import type {
 import { addRunUsage } from "../shared/workflows.js";
 
 interface TerminalInstance {
+  options: { fontSize?: number };
   open(container: HTMLElement): void;
   focus(): void;
   dispose(): void;
@@ -86,11 +87,54 @@ export function createSmartUi(api: HoneycombApi, sources: {
   const screens = elem("freebuff-terminal-screens");
   const tabs = elem("freebuff-terminal-tabs");
   const terminalStatus = elem("freebuff-terminal-status");
-  type TerminalSession = { id: string; runId: string; stepId?: string; taskKey: string; model: string; view: TerminalInstance; screen: HTMLElement; status: string; stage: "model" | "task"; closed: boolean; cols: number; rows: number; observer?: ResizeObserver };
+  type TerminalSession = { id: string; runId: string; stepId?: string; taskKey: string; model: string; view: TerminalInstance; screen: HTMLElement; status: string; stage: "model" | "task"; closed: boolean; hiddenTab: boolean; cols: number; rows: number; observer?: ResizeObserver };
   const terminals = new Map<string, TerminalSession>();
   let terminal: TerminalSession | undefined;
   let openingTerminal = false;
   let earlyEvents: FreebuffTerminalEvent[] = [];
+  let fontSize = 14;
+  let panelWidth = 480;
+
+  function clampPanelWidth(width: number) {
+    const style = getComputedStyle(document.body);
+    const rail = parseFloat(style.getPropertyValue("--rail-width")) || 56;
+    const sidebar = parseFloat(style.getPropertyValue("--sidebar-width")) || 232;
+    const maximum = Math.max(180, window.innerWidth - rail - sidebar - 220);
+    return Math.round(Math.max(Math.min(280, maximum), Math.min(maximum, width)));
+  }
+
+  function setPanelWidth(width: number) {
+    panelWidth = clampPanelWidth(width);
+    document.body.style.setProperty("--freebuff-panel-width", `${panelWidth}px`);
+    const handle = elem("terminal-resize-handle");
+    handle.setAttribute("aria-valuenow", String(panelWidth));
+    handle.setAttribute("aria-valuetext", `${panelWidth} pixels`);
+    if (terminal && !dialog.hidden) requestAnimationFrame(() => resizeTerminal(terminal!));
+  }
+
+  function sessionPending(session: TerminalSession) {
+    if (session.closed) return false;
+    const run = [...sources.workflows()].find((entry) => entry.id === session.runId);
+    if (!run) return true;
+    if (run.status !== "waiting") return false;
+    if (session.stepId) return run.steps.some((step) => step.stepId === session.stepId && step.status === "waiting");
+    return run.smart?.pending?.kind === "freebuff" && run.smart.pending.stepId === session.taskKey;
+  }
+
+  function setPanelVisible(visible: boolean) {
+    if (!visible && (openingTerminal || [...terminals.values()].some(sessionPending))) {
+      window.alert("A Freebuff handoff is still active. Keep the panel visible while it runs; you can minimize Honeycomb.");
+      return false;
+    }
+    dialog.hidden = !visible;
+    document.body.classList.toggle("has-freebuff", visible);
+    elem("toggle-freebuff-terminal").setAttribute("aria-expanded", String(visible));
+    if (visible) {
+      setPanelWidth(panelWidth);
+      if (terminal) requestAnimationFrame(() => resizeTerminal(terminal!));
+    }
+    return true;
+  }
 
   function renderUsage() {
     const period = elem<HTMLSelectElement>("usage-period").value;
@@ -323,34 +367,82 @@ export function createSmartUi(api: HoneycombApi, sources: {
   }
 
   function resizeTerminal(session: TerminalSession) {
-    if (session.screen.hidden || session.closed) return;
+    if (session.screen.hidden || dialog.hidden) return;
     const xterm = session.screen.querySelector<HTMLElement>(".xterm-screen");
     if (!xterm) return;
     const cellWidth = xterm.clientWidth / session.cols;
     const cellHeight = xterm.clientHeight / session.rows;
     if (!cellWidth || !cellHeight) return;
     const cols = Math.max(20, Math.min(240, Math.floor((session.screen.clientWidth - 16) / cellWidth)));
-    const rows = Math.max(5, Math.min(100, Math.floor(Math.max(240, session.screen.clientHeight - 16) / cellHeight)));
+    const rows = Math.max(5, Math.min(100, Math.floor((session.screen.clientHeight - 16) / cellHeight)));
     if (cols === session.cols && rows === session.rows) return;
     session.cols = cols; session.rows = rows;
     session.view.resize(cols, rows);
-    void api.resizeFreebuffTerminal({ id: session.id, cols, rows }).catch(() => undefined);
+    if (!session.closed) void api.resizeFreebuffTerminal({ id: session.id, cols, rows }).catch(() => undefined);
   }
 
-  function selectTerminal(session: TerminalSession) {
-    terminal = session;
-    for (const item of terminals.values()) item.screen.hidden = item !== session;
-    tabs.replaceChildren(...[...terminals.values()].map((item, index) => {
-      const tab = button(`Session ${index + 1}`, () => selectTerminal(item));
+  function renderTerminalTabs() {
+    const visible = [...terminals.values()].filter((item) => !item.hiddenTab);
+    const all = [...terminals.values()];
+    tabs.replaceChildren(...visible.map((item) => {
+      const index = all.indexOf(item) + 1;
+      const wrapper = node("span", undefined, "freebuff-terminal-tab");
+      wrapper.setAttribute("role", "presentation");
+      const tab = button(`Session ${index}`, () => selectTerminal(item));
+      tab.id = `freebuff-tab-${item.id}`;
       tab.setAttribute("role", "tab");
-      tab.setAttribute("aria-selected", String(item === session));
-      return tab;
+      tab.setAttribute("aria-selected", String(item === terminal));
+      tab.setAttribute("aria-controls", item.screen.id);
+      tab.tabIndex = item === terminal ? 0 : -1;
+      tab.addEventListener("keydown", (event) => {
+        if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
+        event.preventDefault();
+        const current = visible.indexOf(item);
+        const next = event.key === "Home" ? 0 : event.key === "End" ? visible.length - 1
+          : (current + (event.key === "ArrowRight" ? 1 : -1) + visible.length) % visible.length;
+        const target = visible[next];
+        if (!target) return;
+        selectTerminal(target, false);
+        elem(`freebuff-tab-${target.id}`).focus();
+      });
+      const close = button("×", () => void closeTab(item));
+      close.classList.add("freebuff-terminal-tab-close");
+      close.setAttribute("aria-label", `Close session ${index} tab`);
+      wrapper.append(tab, close);
+      return wrapper;
     }));
-    elem("freebuff-terminal-instructions").textContent = `Recommended model: ${session.model || "Freebuff default"}.`;
-    terminalStatus.textContent = session.status;
-    terminalStep(session.stage);
-    resizeTerminal(session);
-    session.view.focus();
+    const reopen = elem<HTMLSelectElement>("terminal-reopen");
+    const hidden = all.filter((item) => item.hiddenTab);
+    reopen.replaceChildren(new Option(hidden.length ? "Reopen a session…" : "No closed tabs", ""),
+      ...hidden.map((item) => new Option(`Session ${all.indexOf(item) + 1}`, item.id)));
+    reopen.disabled = hidden.length === 0;
+    for (const item of all) item.screen.hidden = item !== terminal || item.hiddenTab;
+    const instructions = elem("freebuff-terminal-instructions");
+    instructions.textContent = terminal ? `Recommended model: ${terminal.model || "Freebuff default"}.` : "No open session. Start a Freebuff handoff or reopen a closed tab.";
+    terminalStatus.textContent = terminal?.status ?? "";
+    for (const item of ["model", "task"] as const) elem<HTMLButtonElement>(`terminal-copy-${item}`).disabled = !terminal || terminal.closed;
+    if (terminal) terminalStep(terminal.stage);
+    else for (const name of ["model", "task"]) elem(`terminal-step-${name}`).removeAttribute("aria-current");
+  }
+
+  function selectTerminal(session: TerminalSession, focus = true) {
+    session.hiddenTab = false;
+    terminal = session;
+    setPanelVisible(true);
+    renderTerminalTabs();
+    requestAnimationFrame(() => resizeTerminal(session));
+    if (focus) session.view.focus();
+  }
+
+  async function closeTab(session: TerminalSession) {
+    try {
+      await api.closeFreebuffTerminal(session.id);
+      session.closed = true;
+      session.hiddenTab = true;
+      if (terminal === session) terminal = [...terminals.values()].find((item) => !item.hiddenTab);
+      renderTerminalTabs();
+      if (terminal) requestAnimationFrame(() => resizeTerminal(terminal!));
+    } catch (error) { window.alert(errorText(error)); }
   }
 
   function freebuffEvent(event: FreebuffTerminalEvent) {
@@ -383,16 +475,18 @@ export function createSmartUi(api: HoneycombApi, sources: {
     if (openingTerminal) throw new Error("Wait for the Freebuff session to open.");
     const Terminal = (window as Window & { Terminal?: new (options: object) => TerminalInstance }).Terminal;
     if (!Terminal) throw new Error("The Freebuff terminal could not load. Use the manual handoff.");
-    const view = new Terminal({ cols: 90, rows: 24, cursorBlink: true, allowProposedApi: false });
+    const view = new Terminal({ cols: 90, rows: 24, fontSize, cursorBlink: true, allowProposedApi: false });
     openingTerminal = true;
     try {
       const id = stepId ? await api.openWorkflowFreebuff({ runId, stepId }) : await api.openSmartFreebuff(runId);
       const screen = node("div", undefined, "freebuff-terminal-screen");
+      screen.id = `freebuff-screen-${id}`;
+      screen.setAttribute("role", "tabpanel");
+      screen.setAttribute("aria-labelledby", `freebuff-tab-${id}`);
       screens.append(screen);
-      const session: TerminalSession = { id, runId, stepId, taskKey, model, view, screen, status: "/model copied.", stage: "model", closed: false, cols: 90, rows: 24 };
+      const session: TerminalSession = { id, runId, stepId, taskKey, model, view, screen, status: "/model copied.", stage: "model", closed: false, hiddenTab: false, cols: 90, rows: 24 };
       terminals.set(id, session);
-      dialog.hidden = false;
-      document.body.classList.add("has-freebuff");
+      setPanelVisible(true);
       view.open(screen);
       session.observer = new ResizeObserver(() => resizeTerminal(session));
       session.observer.observe(screen);
@@ -517,19 +611,48 @@ export function createSmartUi(api: HoneycombApi, sources: {
       }).catch((error) => { session.status = errorText(error); if (terminal === session) terminalStatus.textContent = session.status; });
     });
   }
-  elem("terminal-remove").addEventListener("click", () => {
-    const session = terminal;
-    if (!session) return;
-    void api.closeFreebuffTerminal(session.id).then(() => {
-      session.observer?.disconnect();
-      session.view.dispose();
-      session.screen.remove();
-      terminals.delete(session.id);
-      const next = [...terminals.values()].at(-1);
-      if (next) selectTerminal(next);
-      else { terminal = undefined; tabs.replaceChildren(); dialog.hidden = true; document.body.classList.remove("has-freebuff"); }
-    }).catch((error) => window.alert(errorText(error)));
+  elem("toggle-freebuff-terminal").addEventListener("click", () => setPanelVisible(Boolean(dialog.hidden)));
+  elem("terminal-panel-close").addEventListener("click", () => setPanelVisible(false));
+  elem<HTMLSelectElement>("terminal-reopen").addEventListener("change", (event) => {
+    const select = event.currentTarget as HTMLSelectElement;
+    const session = terminals.get(select.value);
+    if (session) selectTerminal(session);
   });
+  const resizeHandle = elem("terminal-resize-handle");
+  resizeHandle.addEventListener("pointerdown", (event) => {
+    if (event.button !== 0) return;
+    event.preventDefault();
+    const startX = event.clientX;
+    const startWidth = panelWidth;
+    resizeHandle.setPointerCapture(event.pointerId);
+    const move = (moveEvent: PointerEvent) => setPanelWidth(startWidth + startX - moveEvent.clientX);
+    const finish = () => {
+      resizeHandle.removeEventListener("pointermove", move);
+      resizeHandle.removeEventListener("pointerup", finish);
+      resizeHandle.removeEventListener("pointercancel", finish);
+      resizeHandle.removeEventListener("lostpointercapture", finish);
+    };
+    resizeHandle.addEventListener("pointermove", move);
+    resizeHandle.addEventListener("pointerup", finish);
+    resizeHandle.addEventListener("pointercancel", finish);
+    resizeHandle.addEventListener("lostpointercapture", finish);
+  });
+  resizeHandle.addEventListener("keydown", (event) => {
+    if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
+    event.preventDefault();
+    setPanelWidth(event.key === "Home" ? 0 : event.key === "End" ? window.innerWidth
+      : panelWidth + (event.key === "ArrowLeft" ? 24 : -24));
+  });
+  window.addEventListener("resize", () => setPanelWidth(panelWidth));
+  for (const [id, delta] of [["terminal-font-smaller", -1], ["terminal-font-larger", 1]] as const) {
+    elem(id).addEventListener("click", () => {
+      fontSize = Math.max(10, Math.min(24, fontSize + delta));
+      for (const session of terminals.values()) session.view.options.fontSize = fontSize;
+      if (terminal) requestAnimationFrame(() => resizeTerminal(terminal!));
+    });
+  }
+  setPanelWidth(panelWidth);
+  renderTerminalTabs();
   elem("usage-period").addEventListener("change", renderUsage);
   elem("refresh-quotas").addEventListener("click", () => void refreshQuota(true));
   window.setInterval(() => {

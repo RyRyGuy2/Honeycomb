@@ -1070,12 +1070,26 @@ textarea.workflow-input { resize: vertical; line-height: 1.5; }
 .checkpoint-item:first-child { border-top: 0; }
 .checkpoint-task { font-weight: 620; overflow-wrap: anywhere; }
 .apply-dialog [role="status"] { white-space: pre-wrap; }
-body.has-freebuff { grid-template-columns: var(--rail-width) var(--sidebar-width) minmax(0, 1fr) minmax(340px, 40vw); }
-.freebuff-terminal-dialog { grid-column: 4; grid-row: 1; min-width: 0; min-height: 0; overflow: auto; padding: 14px; background: var(--surface); border-left: 1px solid var(--border); }
+body.has-freebuff { grid-template-columns: var(--rail-width) var(--sidebar-width) minmax(0, 1fr) var(--freebuff-panel-width, min(440px, 40vw)); }
+.freebuff-terminal-dialog { position: relative; display: flex; flex-direction: column; gap: 8px; grid-column: 4; grid-row: 1; min-width: 0; min-height: 0; overflow: hidden; padding: 14px; background: var(--surface); border-left: 1px solid var(--border); }
 .freebuff-terminal-dialog h2 { margin-bottom: 6px; }
 .freebuff-terminal-tabs { display: flex; gap: 5px; overflow-x: auto; padding: 8px 0; }
 .freebuff-terminal-tabs [aria-selected="true"] { border-color: var(--accent); }
-.freebuff-terminal-screen { margin: .75rem 0; background: #000; border-radius: .4rem; min-height: 12rem; overflow: auto; padding: .5rem; }
+.freebuff-terminal-screen { height: 100%; background: #000; border-radius: .4rem; min-height: 0; overflow: hidden; padding: .5rem; }
+#freebuff-terminal-screens { flex: 1; min-height: 120px; overflow: hidden; }
+.terminal-panel-header, .terminal-panel-tools { display: flex; align-items: center; gap: 6px; }
+.terminal-panel-header h2 { flex: 1; font-size: 14px; margin: 0; }
+.terminal-panel-tools select { min-width: 0; flex: 1; }
+.terminal-help { color: var(--muted); font-size: 12px; flex: none; max-height: 30vh; overflow: auto; }
+.terminal-help > summary { cursor: pointer; padding: 4px 0; }
+.terminal-panel-toggle svg { display: block; fill: none; stroke: currentColor; stroke-width: 1.6; }
+.terminal-panel-toggle[aria-expanded="true"] { color: var(--accent); border-color: var(--accent-border); }
+.terminal-resize-handle { position: absolute; z-index: 5; left: 0; top: 0; bottom: 0; width: 6px; cursor: col-resize; touch-action: none; }
+.terminal-resize-handle:hover, .terminal-resize-handle:focus-visible { background: var(--accent-border); outline: none; }
+body.resizing-terminal { cursor: col-resize; user-select: none; }
+.freebuff-terminal-tab { display: inline-flex; align-items: center; flex: none; border: 1px solid var(--border); border-radius: 6px; }
+.freebuff-terminal-tab > button { border: 0; border-radius: 4px; background: transparent; color: var(--text); padding: 6px 8px; white-space: nowrap; }
+.freebuff-terminal-tab > button:hover { background: var(--hover); }
 .composer-menu { position: relative; min-width: 0; max-width: 100%; }
 .composer-menu > summary { cursor: pointer; color: var(--muted); font-size: 12px; font-weight: 620; padding: 6px 8px; border-radius: 6px; max-width: 330px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .composer-menu > summary:hover, .composer-menu[open] > summary { color: var(--text); background: var(--control); }

@@ -101,6 +101,9 @@
         <div class="chat-header">
           <h1 id="chat-title" tabindex="-1">New task</h1>
           <button type="button" id="stop-run" class="button button-small" hidden>Stop run</button>
+          <button type="button" id="toggle-freebuff-terminal" class="button button-small terminal-panel-toggle" title="Show Freebuff terminal panel" aria-label="Toggle Freebuff terminal panel" aria-controls="freebuff-terminal-dialog" aria-expanded="false">
+            <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M15 4v16M6 9l3 3-3 3"/></svg>
+          </button>
         </div>
         <div id="thread" class="thread">
           <details id="chat-workflow-details" class="chat-workflow-details" hidden>
@@ -457,21 +460,33 @@
       </div>
     </dialog>
     <aside id="freebuff-terminal-dialog" class="freebuff-terminal-dialog" aria-labelledby="freebuff-terminal-title" hidden>
-      <h2 id="freebuff-terminal-title">Freebuff sessions</h2>
-      <p class="connector-note">Keep the session visible while it runs. You can minimize Honeycomb; follow your Freebuff usage requirements.</p>
+      <div id="terminal-resize-handle" class="terminal-resize-handle" role="separator" aria-orientation="vertical" aria-label="Resize Freebuff terminal panel" tabindex="0" title="Drag to resize · Arrow keys to adjust"></div>
+      <div class="terminal-panel-header">
+        <h2 id="freebuff-terminal-title">Freebuff sessions</h2>
+        <button type="button" id="terminal-panel-close" class="button button-small" aria-label="Hide Freebuff terminal panel" title="Hide terminal panel">×</button>
+      </div>
       <div id="freebuff-terminal-tabs" class="freebuff-terminal-tabs" role="tablist" aria-label="Freebuff sessions"></div>
+      <div class="terminal-panel-tools">
+        <label class="visually-hidden" for="terminal-reopen">Reopen a closed session tab</label>
+        <select id="terminal-reopen" class="composer-select" aria-label="Reopen a closed session tab"><option value="">Reopen session…</option></select>
+        <button type="button" id="terminal-font-smaller" class="button button-small" title="Smaller terminal text" aria-label="Smaller terminal text">A−</button>
+        <button type="button" id="terminal-font-larger" class="button button-small" title="Larger terminal text" aria-label="Larger terminal text">A+</button>
+      </div>
       <p id="freebuff-terminal-instructions" class="connector-note"></p>
+      <details class="terminal-help">
+      <summary>Handoff instructions</summary>
+      <p class="connector-note">Keep active sessions visible. You can minimize Honeycomb.</p>
       <ol class="handoff-steps" aria-label="Freebuff handoff steps">
         <li id="terminal-step-model">Paste <code>/model</code> into Freebuff and press Enter.</li>
         <li id="terminal-step-task">Choose a model. Then paste the copied task and press Enter.</li>
         <li>Wait for a completed reply. Honeycomb checks saved public replies; paste it manually if needed.</li>
       </ol>
+      </details>
       <div id="freebuff-terminal-screens"></div>
       <p id="freebuff-terminal-status" class="chat-status" role="status"></p>
       <div class="workflow-actions">
         <button type="button" class="button" id="terminal-copy-model">Copy /model</button>
         <button type="button" class="button" id="terminal-copy-task">Copy task</button>
-        <button type="button" class="button" id="terminal-remove">Remove session</button>
       </div>
     </aside>
   </body>
