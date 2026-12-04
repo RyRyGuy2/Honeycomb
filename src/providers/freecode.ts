@@ -1,6 +1,6 @@
 import type { ProviderAdapter } from "./types.js";
 
-export const FREECODE_INTERACTIVE_ONLY = "Freecode currently supports interactive terminals only. Run freecode login, then freecode in your project folder. Automated Chat and Code runs are not supported by this CLI.";
+export const FREECODE_INTERACTIVE_ONLY = "Freecode currently supports interactive terminals only. Run freecode login, then freecode in your project folder. Automated Chat and Code runs are not supported by this CLI. Honeycomb can open it in an editing worktree for you to drive.";
 
 export const freecode: ProviderAdapter = {
   id: "freecode",

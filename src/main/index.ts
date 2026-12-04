@@ -22,6 +22,7 @@ import { applyFactoryReset, requestFactoryReset } from "../service/factory-reset
 import { runProcess } from "../service/process.js";
 import { FREEBUFF_EXPORT_PATTERN, findFreebuffCommand, findFreebuffTerminal, findFreebuffTranscript, openFreebuffTerminal, readFreebuffTranscript, readSavedFreebuffExchange, readSavedFreebuffExchanges } from "../service/freebuff.js";
 import { createFreebuffSessions } from "../service/freebuff-session.js";
+import { findFreecodeTerminal } from "../service/freecode.js";
 import { createFreebuffHelper } from "./freebuff-helper.js";
 import { createConnectorQuotas, quotaWarning } from "../service/connector-quota.js";
 import { createRunService } from "../service/runs.js";
@@ -693,43 +694,49 @@ function registerHandlers() {
   });
   let openingFreebuff = false;
   handle("open-freebuff", async (request) => {
-    const { prompt, id, replace } = asRecord(request) ?? {};
+    const { prompt, id, replace, handoff } = asRecord(request) ?? {};
     const project = folder;
     if (mode !== "code" || !project) throw new Error("Choose a project in Code first.");
     if (id !== undefined && (typeof id !== "string" || !id)) throw new Error("Invalid Freebuff worktree.");
+    if (handoff !== undefined && handoff !== "freecode") throw new Error("Invalid terminal handoff.");
+    const existing = typeof id === "string" ? worktrees.find(id) : undefined;
+    // A saved worktree remembers which terminal CLI it belongs to.
+    const freecodeHandoff = existing ? existing.handoff === "freecode" : handoff === "freecode";
+    const label = freecodeHandoff ? "Freecode" : "Freebuff";
     if (typeof prompt !== "string" || prompt.length > 8000 || prompt.includes("\0") || (!id && !prompt.trim())) {
-      throw new Error("Enter a prompt to copy to Freebuff.");
+      throw new Error(`Enter a prompt to copy to ${label}.`);
     }
-    if (openingFreebuff) throw new Error("A Freebuff handoff is already opening.");
+    if (openingFreebuff) throw new Error("A terminal handoff is already opening.");
     openingFreebuff = true;
     try {
-      const target = await findFreebuffTerminal();
+      const target = freecodeHandoff ? await findFreecodeTerminal() : await findFreebuffTerminal();
       if (mode !== "code" || folder?.path !== project.path) throw new Error("The selected project changed. Try again.");
-      let record = typeof id === "string" ? worktrees.find(id) : undefined;
+      let record = existing;
       if (id && (!record || record.freebuffProject !== project.path || record.state === "discarded" || record.state === "applied")) {
-        throw new Error("This Freebuff worktree is no longer available.");
+        throw new Error(`This ${label} worktree is no longer available.`);
       }
       if (record && worktrees.isChanging(record.id)) throw new Error("Wait for the worktree action to finish.");
       if (record && !(await worktrees.exists(record))) {
-        if (replace !== true) throw new Error("This Freebuff folder is no longer a Git worktree. Create a replacement from its card.");
+        if (replace !== true) throw new Error(`This ${label} folder is no longer a Git worktree. Create a replacement from its card.`);
         record = undefined;
       }
       const resume = Boolean(record);
-      record ??= await worktrees.create(project.path, project.path);
-      if (!await workspace.save(workspaceState())) throw new Error("Could not save the Freebuff worktree.");
+      record ??= await worktrees.create(project.path, project.path, freecodeHandoff ? "freecode" : undefined);
+      if (!await workspace.save(workspaceState())) throw new Error(`Could not save the ${label} worktree.`);
       if (prompt.trim()) clipboard.writeText(prompt);
-      await openFreebuffTerminal(target, record.path, resume);
-      freebuffHelper.show(prompt.trim() ? "manual" : "manual-empty", `manual:${record.id}`);
+      // Freecode's terminal UI takes no resume flag, so it always opens fresh in the worktree.
+      await openFreebuffTerminal(target, record.path, resume && !freecodeHandoff, label);
+      if (!freecodeHandoff) freebuffHelper.show(prompt.trim() ? "manual" : "manual-empty", `manual:${record.id}`);
       if (prompt.trim()) {
         try {
           if (Notification.isSupported()) {
-            const notice = new Notification({ title: "Freebuff prompt copied", body: "When Freebuff is ready, paste and send your prompt." });
+            const notice = new Notification({ title: `${label} prompt copied`, body: `When ${label} is ready, paste and send your prompt.` });
             notice.on("click", () => { mainWindow?.show(); mainWindow?.focus(); });
             notice.on("close", () => orchestratorNotifications.delete(notice));
             orchestratorNotifications.add(notice);
             notice.show();
           }
-        } catch (error) { console.error("Could not show the Freebuff prompt notification", error); }
+        } catch (error) { console.error(`Could not show the ${label} prompt notification`, error); }
       }
       return record;
     } finally {
@@ -739,10 +746,12 @@ function registerHandlers() {
   handle("review-freebuff", async (id) => {
     const record = typeof id === "string" ? worktrees.find(id) : undefined;
     if (!record?.freebuffProject || !(await worktrees.exists(record))) return { available: false };
+    // Freecode keeps no history Honeycomb can read, so only the diff is reviewed.
+    const freecodeHandoff = record.handoff === "freecode";
     const [diff, transcript, savedExchanges] = await Promise.all([
       worktrees.diff(record, (path, status) => status !== "added" || !FREEBUFF_EXPORT_PATTERN.test(path)),
-      findFreebuffTranscript(record.path),
-      readSavedFreebuffExchanges(record.path),
+      freecodeHandoff ? undefined : findFreebuffTranscript(record.path),
+      freecodeHandoff ? [] : readSavedFreebuffExchanges(record.path),
     ]);
     return {
       available: true,
@@ -1048,7 +1057,7 @@ function registerHandlers() {
       type: "warning",
       title: "Discard worktree",
       message: `Discard ${record.branch}?`,
-      detail: `${record.freebuffProject ? "Close Freebuff before discarding this worktree.\n\n" : ""}Honeycomb deletes the worktree folder and the branch it created:\n${record.path}`,
+      detail: `${record.freebuffProject ? `Close ${record.handoff === "freecode" ? "Freecode" : "Freebuff"} before discarding this worktree.\n\n` : ""}Honeycomb deletes the worktree folder and the branch it created:\n${record.path}`,
       buttons: ["Cancel", "Discard worktree"],
       defaultId: 0,
       cancelId: 0,

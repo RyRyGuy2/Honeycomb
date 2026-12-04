@@ -98,7 +98,7 @@ const connectorDescriptions = {
   claude: "Uses Claude Code with read and search tools only, no MCP servers, and no project settings.",
   antigravity: "Uses the agy CLI for Chat and project review in plan mode. Run agy in a terminal to sign in.",
   "github-copilot": "Uses the copilot CLI for Chat, read-only project review, and editing in a Git worktree. Run copilot login in a terminal to sign in.",
-  freecode: "Interactive terminal only. Install freecode-sh, run freecode login, then freecode in your project folder. Automated runs are unavailable.",
+  freecode: "Interactive terminal only, so runs cannot be automated. Install freecode-sh, then choose Use Freecode to open it in an editing worktree on Windows and paste your prompt yourself.",
 } satisfies Record<CliProviderId, string>;
 const providerNames = {
   codex: "Codex",
@@ -329,7 +329,11 @@ function renderControls() {
   const freebuffOption = get("freebuff-provider", HTMLOptionElement);
   freebuffOption.hidden = smartSelected || mode !== "code";
   freebuffOption.disabled = smartSelected || mode !== "code";
-  const freebuff = !smartSelected && providerField.value === "freebuff";
+  const freecodeOption = get("freecode-provider", HTMLOptionElement);
+  freecodeOption.hidden = smartSelected || mode !== "code";
+  freecodeOption.disabled = smartSelected || mode !== "code";
+  const freebuff = !smartSelected && handoffProvider() !== undefined;
+  const handoffName = handoffProvider() === "freecode" ? "Freecode" : "Freebuff";
   const copilot = isCopilotProvider(providerId);
   const webSigningIn = providerId === "copilot-web" && copilotWebSignInPending;
   const modelRequired = providerId.startsWith("chat:");
@@ -381,9 +385,9 @@ function renderControls() {
   timeoutPicker.value = [...timeoutPicker.options].some((option) => option.value === timeoutChoice) ? timeoutChoice : "300000";
   get("composer-settings-summary").textContent = [
     smartSelected ? "Smart" : "Solo",
-    mode === "code" ? freebuff ? "Freebuff handoff" : editing ? "Edit in worktree" : "Read-only" : "Chat",
+    mode === "code" ? freebuff ? `${handoffName} handoff` : editing ? "Edit in worktree" : "Read-only" : "Chat",
   ].join(" · ");
-  get("send-label").textContent = workflowInvocation ? "Run workflow" : smartSelected ? "Run Smart" : freebuff ? (resumeFreebuff ? "Continue in Freebuff" : "Open in Freebuff")
+  get("send-label").textContent = workflowInvocation ? "Run workflow" : smartSelected ? "Run Smart" : freebuff ? (resumeFreebuff ? `Continue in ${handoffName}` : `Open in ${handoffName}`)
     : editing ? "Send edit" : selectedChatId || mode === "chat" ? "Send" : "Run task";
   if (workflow && !isWorkflowInProgress(workflow) && !workflow.smart) get("send-label").textContent = "Continue workflow";
   chatStatus.dataset.error = String(Boolean(actionError));
@@ -396,8 +400,8 @@ function renderControls() {
       : `${active.providerName} is ${statusLabels[active.status].toLowerCase()}.`;
   }
   if (!message && smartSelected && workflowsBusy()) message = "A workflow is running.";
-  if (!message && freebuff) message = worktreeBusy ? "Opening Freebuff and copying your prompt…"
-    : "Write a task, then choose Open in Freebuff. Honeycomb will copy it and show the next steps.";
+  if (!message && freebuff) message = worktreeBusy ? `Opening ${handoffName} and copying your prompt…`
+    : `Write a task, then choose Open in ${handoffName}. Honeycomb will copy it and show the next steps.`;
   if (!message && provider?.status === "checking") message = `Checking for ${provider.name}…`;
   if (!message && provider?.status !== "detected") message = `${provider?.name ?? "The connector"} is unavailable. See Connectors for details.`;
   if (!message && modelPending) message = saving ? `Saving ${provider?.name} model…` : `Loading ${provider?.name} models…`;
@@ -427,6 +431,12 @@ function chatProviderId(): ProviderId {
   return isCopilotProvider(value) || value.startsWith("chat:") || isCliProvider(value) ? value as ProviderId : "codex";
 }
 
+/** Freebuff and Freecode are manual terminal handoffs rather than runs Honeycomb starts. */
+function handoffProvider(): "freebuff" | "freecode" | undefined {
+  const value = providerField.value;
+  return value === "freebuff" || value === "freecode" ? value : undefined;
+}
+
 function isCopilotProvider(value: string): value is "windows-copilot" | "copilot-web" {
   return value === "windows-copilot" || value === "copilot-web";
 }
@@ -434,20 +444,23 @@ function isCopilotProvider(value: string): value is "windows-copilot" | "copilot
 function renderChatProviders(first = chatTurns()[0]) {
   const previous = (smartSelected ? undefined : first?.providerId) ?? providerField.value;
   const freebuffOption = get("freebuff-provider", HTMLOptionElement);
-  const available = composerConnectors(connectors, { mode, smart: smartSelected });
+  const freecodeOption = get("freecode-provider", HTMLOptionElement);
+  const available = composerConnectors(connectors, { mode, smart: smartSelected })
+    // Freecode is never runnable, so it is offered only as its own handoff entry.
+    .filter((connector) => connector.id !== "freecode");
   providerField.replaceChildren(...available.map((connector) => {
     const option = element("option", "", connector.name);
     option.value = connector.id;
     if (connector.chatOnly) option.dataset.chatConnector = "";
     return option;
-  }), freebuffOption);
+  }), freebuffOption, freecodeOption);
   const choices: string[] = available.map((connector) => connector.id);
-  if (mode === "code" && !smartSelected) choices.push("freebuff");
+  if (mode === "code" && !smartSelected) choices.push("freebuff", "freecode");
   providerField.value = previous && choices.includes(previous) ? previous : choices[0] ?? "";
 }
 
 function renderComposerProvider() {
-  if (mode === "code" && providerField.value === "freebuff") {
+  if (mode === "code" && handoffProvider()) {
     renderControls();
     return;
   }
@@ -1173,11 +1186,16 @@ async function freebuffAction(action: FreebuffAction, id?: string) {
   renderChats();
   try {
     if (action === "open" || action === "replace" || action === "send" || action === "fresh") {
-      const prompt = action === "open" || (action === "replace" && providerField.value !== "freebuff") ? "" : promptField.value;
-      const record = await api.openFreebuff({ prompt, id, replace: action === "replace" });
-      freebuffNotices.set(record.id, prompt.trim() ? "Prompt copied. Paste it into Freebuff and press Enter." : "Freebuff opened in Windows Terminal.");
+      const prompt = action === "open" || (action === "replace" && !handoffProvider()) ? "" : promptField.value;
+      // A saved worktree remembers its terminal CLI; a new one follows the selected connector.
+      const known = id ? freebuffWorktrees.find((record) => record.id === id) : undefined;
+      const handoff = known ? known.handoff : handoffProvider() === "freecode" ? "freecode" as const : undefined;
+      const name = handoff === "freecode" ? "Freecode" : "Freebuff";
+      const record = await api.openFreebuff({ prompt, id, replace: action === "replace", ...(handoff ? { handoff } : {}) });
+      freebuffNotices.set(record.id, prompt.trim() ? `Prompt copied. Paste it into ${name} and press Enter.` : `${name} opened in Windows Terminal.`);
       if (targetDraft && targetDraft === draftKey && targetProject === folder?.path && mode === "code") {
-        freebuffAttachments.set(targetDraft, { worktreeId: record.id, source: "saved" });
+        // Freecode keeps no history Honeycomb can read, so there is no exchange to attach later.
+        if (handoff !== "freecode") freebuffAttachments.set(targetDraft, { worktreeId: record.id, source: "saved" });
         if (!selectedChatId) viewedFreebuffId = record.id;
       }
     } else if (id && action === "view") {
@@ -1202,7 +1220,7 @@ async function freebuffAction(action: FreebuffAction, id?: string) {
         promptField.value = "Review the Freebuff results and tell me what to do next.";
         promptField.select();
       }
-      if (providerField.value === "freebuff") {
+      if (handoffProvider()) {
         providerField.value = "codex";
         renderComposerProvider();
       }
@@ -1248,16 +1266,22 @@ function pendingFreebuff() {
 }
 
 function latestActiveFreebuff() {
-  const records = projectFreebuffWorktrees();
+  const records = projectFreebuffWorktrees().filter(matchesHandoff);
   const latest = records.find((record) => record.id === viewedFreebuffId) ?? records[0];
   return latest?.state === "active" && freebuffReviews.get(latest.id)?.available !== false ? latest : undefined;
+}
+
+/** When Freebuff or Freecode is the selected connector, only its own worktrees continue. */
+function matchesHandoff(record: WorktreeRecord) {
+  const selected = handoffProvider();
+  return !selected || (record.handoff === "freecode") === (selected === "freecode");
 }
 
 function freebuffChatWorktree() {
   if (selectedChatId) return;
   const records = projectFreebuffWorktrees();
   const id = viewedFreebuffId ?? pendingFreebuff()?.worktreeId;
-  return records.find((record) => record.id === id) ?? (providerField.value === "freebuff" ? records[0] : undefined);
+  return records.find((record) => record.id === id) ?? (handoffProvider() ? records.find(matchesHandoff) : undefined);
 }
 
 function freebuffCard(record: WorktreeRecord, latest: boolean) {
@@ -1265,7 +1289,9 @@ function freebuffCard(record: WorktreeRecord, latest: boolean) {
   const diff = review?.available ? review.diff : undefined;
   const card = runChanges({ worktree: record, diff }, false, true)!;
   const count = diff?.files.length ?? 0;
-  card.querySelector("h3")!.textContent = count ? `Freebuff · ${countLabel(count, "changed file")}` : "Freebuff worktree";
+  const freecodeCard = record.handoff === "freecode";
+  const name = freecodeCard ? "Freecode" : "Freebuff";
+  card.querySelector("h3")!.textContent = count ? `${name} · ${countLabel(count, "changed file")}` : `${name} worktree`;
   const actions = element("div", "diff-actions");
   const error = freebuffErrors.get(record.id);
   const unavailable = review?.available === false;
@@ -1307,17 +1333,18 @@ function freebuffCard(record: WorktreeRecord, latest: boolean) {
     } else if (review?.available && review.transcriptReady) {
       addAction(actions, "import", "Use transcript");
       addAction(extras, "export", "Copy new export command");
-    } else {
+    } else if (!freecodeCard) {
+      // Freecode keeps no history or export Honeycomb can read; its changes are reviewed from the diff.
       addAction(actions, "export", "Copy export command");
     }
-    if (record.state !== "applied") addAction(extras, "open", "Resume in Freebuff");
+    if (record.state !== "applied") addAction(extras, "open", `Resume in ${name}`);
     if (record.state === "active") addAction(extras, "keep", "Keep worktree");
   }
-  if (latest && providerField.value === "freebuff") {
+  if (latest && handoffProvider() && matchesHandoff(record)) {
     const fresh = addAction(extras, "fresh", "Start new worktree");
     fresh.dataset.freebuffFresh = "";
     fresh.disabled = runButton.disabled;
-    fresh.title = "Use the current draft to start a separate Freebuff worktree.";
+    fresh.title = `Use the current draft to start a separate ${name} worktree.`;
   }
   addAction(extras, "discard", "Discard worktree");
   options.append(extras);
@@ -1785,6 +1812,19 @@ function renderCatalog() {
       get("connector-title").focus();
     });
     actions.append(details);
+    if (connector.id === "freecode") {
+      const use = element("button", "button button-small", "Use Freecode");
+      use.type = "button";
+      use.addEventListener("click", async () => {
+        if (mode !== "code") await switchMode("code");
+        if (mode !== "code" || starting || activeRun()) return;
+        selectChat(undefined);
+        providerField.value = "freecode";
+        showView("chats");
+        (newProjectPath ? promptField : projectPicker).focus();
+      });
+      actions.append(use);
+    }
     if (connector.downloadAvailable && !(connector.managed && connector.status === "detected")) {
       const download = element("button", "button button-small button-primary", "Download OpenCode");
       download.type = "button";
@@ -4354,7 +4394,7 @@ get("smart-mode").addEventListener("click", () => {
 });
 providerField.addEventListener("change", () => {
   actionError = "";
-  if (providerField.value === "freebuff" && draftKey && !pendingFreebuff()) {
+  if (handoffProvider() === "freebuff" && draftKey && !pendingFreebuff()) {
     const worktree = latestActiveFreebuff();
     if (worktree) freebuffAttachments.set(draftKey, { worktreeId: worktree.id, source: "saved" });
   }
@@ -4452,7 +4492,7 @@ get("composer").addEventListener("submit", (event) => {
     void runSmartFromChat();
     return;
   }
-  if (providerField.value === "freebuff") {
+  if (handoffProvider()) {
     const existing = latestActiveFreebuff();
     void freebuffAction("send", existing?.id);
   }

@@ -79,7 +79,10 @@ export interface RunWorktree {
 
 /** A worktree record Honeycomb can clean up later. */
 export interface WorktreeRecord extends RunWorktree {
+  /** The project a manual terminal handoff (Freebuff, or Freecode when `handoff` says so) belongs to. */
   freebuffProject?: string;
+  /** Which terminal CLI the handoff opened; absent means Freebuff. */
+  handoff?: "freecode";
   repository: string;
   createdAt: string;
 }
@@ -479,7 +482,7 @@ export interface SidebarMenuRequest {
 export interface IpcCalls {
   "copy-install-command": (command: string) => void;
   "copy-workflow-command": (id: string) => void;
-  "open-freebuff": (request: { prompt: string; id?: string; replace?: boolean }) => WorktreeRecord;
+  "open-freebuff": (request: { prompt: string; id?: string; replace?: boolean; handoff?: "freecode" }) => WorktreeRecord;
   "review-freebuff": (id: string) => FreebuffReview;
   "copy-freebuff-model": () => void;
   "copy-freebuff-export": () => void;

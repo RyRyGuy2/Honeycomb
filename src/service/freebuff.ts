@@ -146,17 +146,23 @@ export async function findFreebuffCommand(): Promise<[string, ...string[]]> {
   return [node, entry];
 }
 
-export async function findFreebuffTerminal() {
-  if (process.platform !== "win32") throw new Error("Freebuff handoff currently requires Windows Terminal.");
+export async function findWindowsTerminal() {
   // Windows exposes wt.exe as an execution alias. Node cannot stat its target.
   const terminal = await findOnPath(["wt.exe"], true);
   if (!terminal) throw new Error("Install Windows Terminal and enable its wt.exe execution alias.");
-  return { terminal, command: await findFreebuffCommand() };
+  return terminal;
 }
 
-export async function openFreebuffTerminal(target: Awaited<ReturnType<typeof findFreebuffTerminal>>, path: string, resume = false) {
+export async function findFreebuffTerminal() {
+  if (process.platform !== "win32") throw new Error("Freebuff handoff currently requires Windows Terminal.");
+  return { terminal: await findWindowsTerminal(), command: await findFreebuffCommand() };
+}
+
+export async function openFreebuffTerminal(
+  target: { terminal: string; command: readonly [string, ...string[]] }, path: string, resume = false, label = "Freebuff",
+) {
   const args = ["-w", "new", "new-tab", "-d", path, ...target.command, ...(resume ? ["--continue"] : [])];
-  if (args.some((arg) => /[;\r\n]/.test(arg))) throw new Error("Open Freebuff manually in this worktree. Windows Terminal cannot safely use its path.");
+  if (args.some((arg) => /[;\r\n]/.test(arg))) throw new Error(`Open ${label} manually in this worktree. Windows Terminal cannot safely use its path.`);
   await new Promise<void>((resolve, reject) => {
     const child = spawn(target.terminal, args, { cwd: path, stdio: "ignore", windowsHide: false, shell: false });
     let startup: ReturnType<typeof setTimeout> | undefined;
@@ -174,7 +180,7 @@ export async function openFreebuffTerminal(target: Awaited<ReturnType<typeof fin
     child.once("exit", (code) => {
       clearTimeout(startup);
       if (code === 0) resolve();
-      else reject(new Error("Windows Terminal could not open Freebuff."));
+      else reject(new Error(`Windows Terminal could not open ${label}.`));
     });
   });
 }

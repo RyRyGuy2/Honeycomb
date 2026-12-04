@@ -23,7 +23,7 @@ On Windows, `npm.cmd ci` and `npm.cmd start` also work from PowerShell.
 
 ### Settings
 
-**Freecode** is listed in **Connectors → Add connector** with the install command `npm install -g freecode-sh`. Run `freecode login`, then `freecode` in your project folder to use it interactively. Honeycomb detects the installed version but reports it as unavailable for automated Chat and Code runs: the current Freecode CLI only supports interactive terminals. For custom installations, set `HONEYCOMB_FREECODE_PATH` to an absolute executable path. [Freecode terminal setup](https://freecode.sh/docs/terminal-install)
+**Freecode** is listed in **Connectors → Add connector** with the install command `npm install -g freecode-sh`. Run `freecode login` first. Its CLI only supports interactive terminals, so Honeycomb reports it as unavailable for automated Chat and Code runs and does not type into its session. Its terms permit ordinary agent automation only "through supported features", and Freecode offers none, so on Windows choose **Freecode** as the connector in a Code chat for a manual handoff like Freebuff's: Honeycomb opens `freecode` in a separate Git worktree (Windows Terminal required), copies your prompt, and you paste and send it. Return to Honeycomb to review the diff, then apply, keep or discard the worktree. Freecode keeps no history Honeycomb reads, so replies are not imported. For custom installations, set `HONEYCOMB_FREECODE_PATH` to an absolute executable path. [Freecode terminal setup](https://freecode.sh/docs/terminal-install)
 
 Use **Settings → Factory reset** to clear Honeycomb’s local history, saved workflows, connections, and Copilot Web sign-in. The app restarts with its defaults. Project files and Git worktrees stay on disk.
 

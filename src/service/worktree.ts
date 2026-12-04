@@ -37,7 +37,7 @@ export interface WorktreeManager {
   onAvailabilityChange(listener: () => void): () => void;
   restore(saved: readonly WorktreeRecord[]): void;
   inspect(repository: string): Promise<RepositoryState>;
-  create(repository: string, freebuffProject?: string): Promise<WorktreeRecord>;
+  create(repository: string, freebuffProject?: string, handoff?: "freecode"): Promise<WorktreeRecord>;
   exists(worktree: RunWorktree): Promise<boolean>;
   diff(worktree: RunWorktree, include?: (path: string, status: DiffStatus) => boolean): Promise<RunDiff>;
   keep(id: string): boolean;
@@ -350,7 +350,7 @@ export function createWorktreeManager(directory: () => string, onChanged: () => 
       }
     },
     inspect,
-    async create(repository, freebuffProject) {
+    async create(repository, freebuffProject, handoff) {
       const { root, baseCommit } = await inspect(repository);
       const id = randomUUID();
       const short = id.slice(0, 8);
@@ -369,6 +369,7 @@ export function createWorktreeManager(directory: () => string, onChanged: () => 
         createdAt: new Date().toISOString(),
         state: "active",
         ...(freebuffProject ? { freebuffProject } : {}),
+        ...(freebuffProject && handoff ? { handoff } : {}),
       };
       list.push(record);
       onChanged();

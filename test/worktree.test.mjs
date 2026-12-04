@@ -220,6 +220,23 @@ test("parallel Code runs use separate worktrees and queue conflicting writers", 
   }
 });
 
+test("a restored Freecode handoff remembers its terminal and reviews the diff", async (t) => {
+  const { root, repository } = await repositoryWithCommit(t);
+  const directory = () => join(root, "worktrees");
+  const manager = createWorktreeManager(directory);
+  const record = await manager.create(repository, repository, "freecode");
+  assert.equal(record.handoff, "freecode");
+  await writeFile(join(record.path, "app.txt"), "freecode edit\n");
+  const restored = createWorktreeManager(directory);
+  restored.restore(JSON.parse(JSON.stringify(manager.records())));
+  const handoff = restored.find(record.id);
+  assert.equal(handoff.handoff, "freecode");
+  assert.equal(handoff.freebuffProject, repository);
+  const { files } = await restored.diff(handoff);
+  assert.match(files.find((file) => file.path === "app.txt").patch, /\+freecode edit/);
+  assert.equal((await manager.create(repository, repository)).handoff, undefined);
+});
+
 test("a restored Freebuff handoff reviews commits and new files without staging them", async (t) => {
   const { root, repository } = await repositoryWithCommit(t);
   const directory = () => join(root, "worktrees");
