@@ -505,6 +505,8 @@ export interface IpcCalls {
   "continue-run": (request: ContinueRunRequest) => string;
   "list-checkpoints": () => import("./checkpoints.js").Checkpoint[];
   "export-checkpoint": (id: string) => boolean;
+  "export-checkpoint-json": (id: string) => boolean;
+  "import-checkpoint": () => import("./checkpoints.js").Checkpoint | undefined;
   "resume-checkpoint": (request: ResumeCheckpointRequest) => string;
   "open-reply-link": (url: string) => void;
   "stop-run": (runId: string) => void;
@@ -600,6 +602,8 @@ export interface HoneycombApi {
   continueRun: Invoke<"continue-run">;
   listCheckpoints: Invoke<"list-checkpoints">;
   exportCheckpoint: Invoke<"export-checkpoint">;
+  exportCheckpointJson: Invoke<"export-checkpoint-json">;
+  importCheckpoint: Invoke<"import-checkpoint">;
   resumeCheckpoint: Invoke<"resume-checkpoint">;
   openReplyLink: Invoke<"open-reply-link">;
   stopRun: Invoke<"stop-run">;

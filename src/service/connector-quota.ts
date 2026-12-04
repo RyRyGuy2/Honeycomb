@@ -111,12 +111,29 @@ export function createConnectorQuotas(signal: AbortSignal) {
   return { get };
 }
 
-export function remainingPercent(quota: ConnectorQuota | undefined, model: string, now = Date.now()) {
-  if (quota?.status !== "available") return;
-  if (quota.connector === "opencode" && !model.startsWith("opencode-go/")) return;
-  const applicable = quota.windows.filter((window) => window.unit === "percent" &&
+/** Warn while a run can still be stopped and resumed instead of after the limit is hit. */
+export const QUOTA_WARNING_REMAINING = 15;
+
+function applicableWindows(quota: ConnectorQuota, model: string, now: number) {
+  if (quota.connector === "opencode" && !model.startsWith("opencode-go/")) return [];
+  return quota.windows.filter((window) => window.unit === "percent" &&
     (!window.models || window.models.includes(model)) &&
     (quota.connector !== "codex" || window.id.startsWith("codex:") || Boolean(window.models)) &&
     (window.resetsAt === undefined || window.resetsAt > now));
+}
+
+export function remainingPercent(quota: ConnectorQuota | undefined, model: string, now = Date.now()) {
+  if (quota?.status !== "available") return;
+  const applicable = applicableWindows(quota, model, now);
   if (applicable.length) return Math.min(...applicable.map((window) => window.remaining));
+}
+
+/** The tightest window that is nearly spent, or undefined when nothing is known or close. */
+export function quotaWarning(quota: ConnectorQuota | undefined, model: string, now = Date.now()) {
+  if (quota?.status !== "available") return;
+  const applicable = applicableWindows(quota, model, now);
+  const worst = applicable.reduce<QuotaWindow | undefined>(
+    (lowest, window) => !lowest || window.remaining < lowest.remaining ? window : lowest, undefined);
+  if (!worst || worst.remaining > QUOTA_WARNING_REMAINING) return;
+  return { remainingPercent: Math.round(worst.remaining), label: worst.label, windowId: worst.id };
 }

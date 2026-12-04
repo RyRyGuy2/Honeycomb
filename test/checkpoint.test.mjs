@@ -5,7 +5,8 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { createCheckpointStore } from "../dist/service/checkpoints.js";
 import {
-  checkpointContinuationSource, checkpointFromRun, checkpointMarkdown, redactSecrets, validateCheckpoint,
+  checkpointContinuationSource, checkpointExportFile, checkpointFromRun, checkpointMarkdown, parseCheckpointExport, redactSecrets,
+  validateCheckpoint,
 } from "../dist/shared/checkpoints.js";
 
 const project = { name: "Example", path: "C:/project" };
@@ -137,4 +138,48 @@ test("a corrupt checkpoint file is ignored instead of blocking the app", async (
   const store = createCheckpointStore(() => filename);
   assert.deepEqual(await store.list(), []);
   assert.equal(await store.markInterrupted(), 0);
+});
+
+test("a checkpoint file round-trips through export and import", () => {
+  const checkpoint = checkpointFromRun(finishedRun(), "Use sk-abcdefghijklmnopqrstuvwx to call the API");
+  const file = checkpointExportFile(checkpoint);
+  assert.match(file, /"kind": "honeycomb-checkpoint"/);
+  assert.doesNotMatch(file, /sk-abcdefghijklmnopqrstuvwx/);
+  assert.deepEqual(parseCheckpointExport(file), validateCheckpoint(checkpoint));
+  assert.throws(() => parseCheckpointExport("not json"), /not a Honeycomb checkpoint/);
+  assert.throws(() => parseCheckpointExport(JSON.stringify({ kind: "other", version: 1, checkpoint })), /not a Honeycomb checkpoint/);
+  assert.throws(() => parseCheckpointExport(JSON.stringify({ kind: "honeycomb-checkpoint", version: 2, checkpoint })), /unsupported version/);
+  assert.throws(() => parseCheckpointExport("x".repeat(600_000)), /too large/);
+});
+
+test("a quota warning is recorded, bounded and exported with the checkpoint", () => {
+  const active = checkpointFromRun(finishedRun({ status: "running", finishedAt: undefined }), "Goal");
+  const withRisk = { ...active, quotaRisk: { remainingPercent: 14.6, label: "Codex · weekly", message: "14% of Codex · weekly remains." } };
+  const validated = validateCheckpoint(withRisk);
+  assert.equal(validated.quotaRisk.remainingPercent, 15);
+  assert.equal(validated.quotaRisk.label, "Codex · weekly");
+  assert.match(checkpointMarkdown(validated), /## Quota warning/);
+  assert.deepEqual(parseCheckpointExport(checkpointExportFile(validated)).quotaRisk, validated.quotaRisk);
+  assert.equal(validateCheckpoint(active).quotaRisk, undefined);
+});
+
+test("importing keeps another run's checkpoint beside a shared id and updates its own", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "honeycomb-checkpoint-import-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const store = createCheckpointStore(() => join(root, "checkpoints.json"));
+  await store.save(checkpointFromRun(finishedRun({ id: "run-local" }), "Local goal", "2026-01-01T12:06:00.000Z"));
+
+  // A checkpoint from another run that happens to use the same id is imported beside it.
+  const foreign = checkpointFromRun(finishedRun({ id: "run-other", prompt: "Another machine" }), "Imported goal", "2026-01-05T00:00:00.000Z");
+  const first = await store.importFile(checkpointExportFile({ ...foreign, id: "run-local" }));
+  assert.ok(first.id.startsWith("run-local-"));
+  assert.equal(first.sourceRunId, "run-other");
+  assert.equal((await store.list()).length, 2);
+
+  // Re-importing the same run replaces its record instead of adding another.
+  const newer = checkpointFromRun(finishedRun({ id: "run-other", prompt: "Another machine" }), "Imported goal", "2026-01-06T00:00:00.000Z");
+  const second = await store.importFile(checkpointExportFile({ ...newer, id: "run-local" }));
+  assert.equal(second.id, first.id);
+  assert.equal((await store.list()).length, 2);
+  await store.flush();
 });

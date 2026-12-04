@@ -2,8 +2,11 @@ import type { Run, RunContinuation, RunWorktree } from "./contracts.js";
 import type { ContinuationSource } from "./continuation.js";
 
 export const CHECKPOINT_VERSION = 1 as const;
+export const CHECKPOINT_KIND = "honeycomb-checkpoint" as const;
 export const MAX_CHECKPOINTS = 40;
 export const MAX_CHECKPOINT_TEXT = 4_000;
+/** Imported checkpoint files are local app data, so they stay far below any useful size. */
+export const MAX_CHECKPOINT_FILE = 512 * 1_024;
 const MAX_LIST = 30;
 const MAX_ITEM = 500;
 
@@ -49,7 +52,15 @@ export interface Checkpoint {
   lastEvent?: CheckpointEvent;
   /** A limit Honeycomb actually observed. Unknown provider quota is never treated as unlimited. */
   quota?: { observed: true; message: string };
+  /** A limit that was still ahead when the task ran, recorded before it was hit. */
+  quotaRisk?: CheckpointQuotaRisk;
   continuation?: RunContinuation;
+}
+
+export interface CheckpointQuotaRisk {
+  remainingPercent: number;
+  label: string;
+  message: string;
 }
 
 function bounded(value: string, limit: number) {
@@ -171,6 +182,7 @@ export function checkpointMarkdown(checkpoint: Checkpoint) {
   section("Blockers", checkpoint.blockers, "None recorded.");
   section("Pending work", checkpoint.pending, "Nothing pending.");
   if (checkpoint.quota) section("Observed limit", [checkpoint.quota.message], "None.");
+  if (checkpoint.quotaRisk) section("Quota warning", [checkpoint.quotaRisk.message], "None.");
   if (checkpoint.lastEvent) {
     lines.push("", "## Last verified event", `- ${checkpoint.lastEvent.type} at ${checkpoint.lastEvent.at}: ${checkpoint.lastEvent.text}`);
   }
@@ -219,6 +231,13 @@ export function validateCheckpoint(value: unknown): Checkpoint {
     }).slice(0, MAX_LIST) : [];
   const lastEventSource = source.lastEvent && typeof source.lastEvent === "object" ? source.lastEvent as Record<string, unknown> : undefined;
   const quotaSource = source.quota && typeof source.quota === "object" ? source.quota as Record<string, unknown> : undefined;
+  const riskSource = source.quotaRisk && typeof source.quotaRisk === "object" ? source.quotaRisk as Record<string, unknown> : undefined;
+  const quotaRisk = riskSource && typeof riskSource.remainingPercent === "number" && Number.isFinite(riskSource.remainingPercent)
+    ? {
+      remainingPercent: Math.max(0, Math.min(100, Math.round(riskSource.remainingPercent))),
+      label: text(riskSource.label, 100), message: text(riskSource.message, 300),
+    }
+    : undefined;
   const projectSource = source.project && typeof source.project === "object" ? source.project as Record<string, unknown> : undefined;
   const createdAt = text(source.createdAt, 60);
   const updatedAt = text(source.updatedAt, 60);
@@ -257,6 +276,37 @@ export function validateCheckpoint(value: unknown): Checkpoint {
       ? { lastEvent: { at: text(lastEventSource.at, 60), type: text(lastEventSource.type, 40), text: text(lastEventSource.text, 400) } } : {}),
     ...(quotaSource && quotaSource.observed === true
       ? { quota: { observed: true as const, message: text(quotaSource.message, 300) } } : {}),
+    ...(quotaRisk ? { quotaRisk } : {}),
     ...(continuation ? { continuation } : {}),
   };
+}
+
+export interface CheckpointExport {
+  kind: typeof CHECKPOINT_KIND;
+  version: typeof CHECKPOINT_VERSION;
+  checkpoint: Checkpoint;
+}
+
+/** A local, re-importable copy of a checkpoint. It is validated first, so it stays bounded and redacted. */
+export function checkpointExportFile(checkpoint: Checkpoint) {
+  const file: CheckpointExport = { kind: CHECKPOINT_KIND, version: CHECKPOINT_VERSION, checkpoint: validateCheckpoint(checkpoint) };
+  return `${JSON.stringify(file, null, 2)}\n`;
+}
+
+/** Imported files are untrusted: the envelope is checked, then the checkpoint gets the same validation. */
+export function parseCheckpointExport(source: string): Checkpoint {
+  if (typeof source !== "string" || source.length > MAX_CHECKPOINT_FILE) {
+    throw new Error("This checkpoint file is too large to import.");
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(source);
+  } catch {
+    throw new Error("This file is not a Honeycomb checkpoint.");
+  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error("This file is not a Honeycomb checkpoint.");
+  const file = parsed as Record<string, unknown>;
+  if (file.kind !== CHECKPOINT_KIND) throw new Error("This file is not a Honeycomb checkpoint.");
+  if (file.version !== CHECKPOINT_VERSION) throw new Error("This checkpoint uses an unsupported version.");
+  return validateCheckpoint(file.checkpoint);
 }

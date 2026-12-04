@@ -986,32 +986,71 @@ async function exportCheckpoint(id: string) {
   }
 }
 
+async function exportCheckpointJson(id: string) {
+  const status = get("checkpoint-status");
+  try {
+    status.textContent = "Preparing the checkpoint file…";
+    status.textContent = await api.exportCheckpointJson(id) ? "Checkpoint exported." : "Export canceled.";
+  } catch (error) {
+    status.textContent = actionMessage(error, "Could not export the checkpoint.");
+  }
+}
+
+async function importCheckpoint() {
+  const status = get("checkpoint-status");
+  try {
+    const imported = await api.importCheckpoint();
+    if (!imported) {
+      status.textContent = "Import canceled.";
+      return;
+    }
+    await refreshCheckpoints();
+    status.textContent = `Imported ${imported.task.split("\n")[0]?.trim() || "a checkpoint"}.`;
+  } catch (error) {
+    status.textContent = actionMessage(error, "Could not import the checkpoint.");
+  }
+}
+
+/** A checkpoint can only be resumed where its worktree still exists for this app. */
+function checkpointWorktreeLocal(id: string | undefined) {
+  if (!id) return false;
+  if (freebuffWorktrees.some((record) => record.id === id && record.state !== "applied" && record.state !== "discarded")) return true;
+  return [...runs.values()].some((run) => run.worktree?.id === id);
+}
+
 function renderCheckpointHistory() {
   const section = get("checkpoint-history");
   const list = get("checkpoint-list");
-  section.hidden = !recoverableCheckpoints.length;
+  section.hidden = false;
   if (!recoverableCheckpoints.length) {
-    list.replaceChildren();
+    list.replaceChildren(element("p", "diff-meta", "No checkpoints yet. Import one to pick up work from another install."));
     return;
   }
   list.replaceChildren(...recoverableCheckpoints.slice(0, 4).map((checkpoint) => {
     const item = element("div", "checkpoint-item");
     item.append(element("p", "checkpoint-task", checkpoint.task.split("\n")[0]?.trim() || "Untitled task"));
-    const worktree = checkpoint.worktree ? checkpoint.worktree.state : "no worktree";
+    const local = checkpointWorktreeLocal(checkpoint.worktree?.id);
+    const worktree = checkpoint.worktree ? `${checkpoint.worktree.state}${local ? "" : " · not on this machine"}` : "no worktree";
     item.append(element("p", "diff-meta", `${checkpoint.providerName ?? "Unknown"} · ${checkpoint.status} · ${worktree} · ${checkpoint.changedFiles.length} changed`));
+    if (checkpoint.quotaRisk) item.append(element("p", "diff-note", checkpoint.quotaRisk.message));
     const actions = element("div", "diff-actions");
     const resume = element("button", "button button-small", "Resume checkpoint");
     resume.type = "button";
-    resume.disabled = !checkpoint.worktree || checkpoint.worktree.state === "applied" || checkpoint.worktree.state === "discarded";
+    resume.disabled = !local || checkpoint.worktree?.state === "applied" || checkpoint.worktree?.state === "discarded";
     resume.addEventListener("click", () => openResumeDialog(checkpoint));
     const exportButton = element("button", "button button-small", "Export handoff (.md)");
     exportButton.type = "button";
     exportButton.addEventListener("click", () => void exportCheckpoint(checkpoint.id));
-    actions.append(resume, exportButton);
+    const exportFileButton = element("button", "button button-small", "Export checkpoint (.json)");
+    exportFileButton.type = "button";
+    exportFileButton.addEventListener("click", () => void exportCheckpointJson(checkpoint.id));
+    actions.append(resume, exportButton, exportFileButton);
     item.append(actions);
     return item;
   }));
 }
+
+get("import-checkpoint").addEventListener("click", () => void importCheckpoint());
 
 continueProvider.addEventListener("change", refreshContinuePreview);
 continueModel.addEventListener("input", refreshContinuePreview);

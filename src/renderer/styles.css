@@ -1163,6 +1163,7 @@ textarea.workflow-input { resize: vertical; line-height: 1.5; }
 .workflow-template { display: grid; gap: 6px; padding: 12px; border: 1px solid var(--border); border-radius: 8px; }
 .workflow-template h3 { font-size: 14px; }
 .workflow-template .diff-meta { overflow-wrap: anywhere; }
+.checkpoint-heading { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .checkpoint-item { display: grid; gap: 4px; padding: 7px 0; border-top: 1px solid var(--border); }
 .checkpoint-item:first-child { border-top: 0; }
 .checkpoint-task { font-weight: 620; overflow-wrap: anywhere; }

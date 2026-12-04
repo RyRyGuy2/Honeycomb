@@ -556,6 +556,13 @@ export function createRunService(
       }
       return changed;
     },
+    /** Adds a notice to a turn that is still running, for warnings the app raises itself. */
+    notice(runId: string, text: string) {
+      const activity = active.get(runId);
+      if (!activity) return false;
+      append(activity.run, { type: "notice", text });
+      return true;
+    },
     hasActiveRun() {
       return active.size > 0;
     },

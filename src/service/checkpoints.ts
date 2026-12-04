@@ -1,6 +1,9 @@
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
+import { randomUUID } from "node:crypto";
 import { dirname } from "node:path";
-import { CHECKPOINT_VERSION, MAX_CHECKPOINTS, checkpointMarkdown, validateCheckpoint } from "../shared/checkpoints.js";
+import {
+  CHECKPOINT_VERSION, MAX_CHECKPOINTS, checkpointExportFile, checkpointMarkdown, parseCheckpointExport, validateCheckpoint,
+} from "../shared/checkpoints.js";
 import type { Checkpoint } from "../shared/checkpoints.js";
 
 interface CheckpointFile {
@@ -67,6 +70,27 @@ export function createCheckpointStore(filename: () => string) {
     async exportMarkdown(id: string) {
       const checkpoint = (await read()).find((entry) => entry.id === id);
       return checkpoint ? checkpointMarkdown(checkpoint) : undefined;
+    },
+    async exportFile(id: string) {
+      const checkpoint = (await read()).find((entry) => entry.id === id);
+      return checkpoint ? checkpointExportFile(checkpoint) : undefined;
+    },
+    /**
+     * Validates an imported file and stores it. Re-importing the same run updates its
+     * existing record; a different run that happens to share the id is kept beside it.
+     */
+    async importFile(source: string) {
+      const imported = parseCheckpointExport(source);
+      const checkpoints = await read();
+      const own = checkpoints.find((entry) => entry.sourceRunId === imported.sourceRunId);
+      const taken = checkpoints.find((entry) => entry.id === imported.id);
+      const checkpoint = own
+        ? (imported.updatedAt > own.updatedAt ? { ...imported, id: own.id } : own)
+        : taken ? { ...imported, id: `${imported.id}-${randomUUID().slice(0, 8)}` } : imported;
+      saved = [checkpoint, ...checkpoints.filter((entry) => entry.id !== checkpoint.id)]
+        .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)).slice(0, MAX_CHECKPOINTS);
+      await write(saved);
+      return { ...checkpoint };
     },
     /** On restart, unfinished tasks are recoverable but no writer may still be running. */
     async markInterrupted(now = new Date().toISOString()) {

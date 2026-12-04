@@ -23,7 +23,7 @@ import { runProcess } from "../service/process.js";
 import { FREEBUFF_EXPORT_PATTERN, findFreebuffCommand, findFreebuffTerminal, findFreebuffTranscript, openFreebuffTerminal, readFreebuffTranscript, readSavedFreebuffExchange, readSavedFreebuffExchanges } from "../service/freebuff.js";
 import { createFreebuffSessions } from "../service/freebuff-session.js";
 import { createFreebuffHelper } from "./freebuff-helper.js";
-import { createConnectorQuotas } from "../service/connector-quota.js";
+import { createConnectorQuotas, quotaWarning } from "../service/connector-quota.js";
 import { createRunService } from "../service/runs.js";
 import { createSmartWorkflows } from "../service/smart-workflow.js";
 import { parseSmartSettings } from "../service/smart-routing.js";
@@ -40,6 +40,7 @@ import type { CliProviderId, FreebuffContext, GraphChange, IpcCalls, ProjectFold
 import { CLI_PROVIDER_IDS } from "../shared/contracts.js";
 import { conversationContext, runMode } from "../shared/conversations.js";
 import { checkpointContinuationSource, checkpointFromRun } from "../shared/checkpoints.js";
+import type { Checkpoint, CheckpointQuotaRisk } from "../shared/checkpoints.js";
 import { MAX_CONTINUATION_BRIEF, buildContinuationPacket, continuationSource } from "../shared/continuation.js";
 import { isCliProvider, supportsWorktreeEditing } from "../shared/editing.js";
 import { asRecord } from "../shared/records.js";
@@ -110,6 +111,10 @@ const modelFile = (providerId: CliProviderId) => join(app.getPath("userData"), `
 const workspace = createWorkspaceStore(() => join(app.getPath("userData"), "workspace.json"));
 const checkpoints = createCheckpointStore(() => join(app.getPath("userData"), "checkpoints.json"));
 const checkpointTimers = new Map<string, ReturnType<typeof setTimeout>>();
+/** A quota warning stays on the run's checkpoints until the run finishes. */
+const runQuotaRisks = new Map<string, CheckpointQuotaRisk>();
+/** A warning is raised once per run and quota window, while the run can still be stopped. */
+const quotaWarningsRaised = new Set<string>();
 
 function checkpointGoal(run: Run) {
   return (run.conversationId ? runs.conversation(run.conversationId)[0]?.prompt : undefined) ?? run.prompt;
@@ -121,7 +126,14 @@ function saveCheckpoint(run: Run) {
   const timer = checkpointTimers.get(run.id);
   if (timer) clearTimeout(timer);
   checkpointTimers.delete(run.id);
-  void checkpoints.save(checkpointFromRun(run, checkpointGoal(run)));
+  const checkpoint = checkpointFromRun(run, checkpointGoal(run));
+  const risk = runQuotaRisks.get(run.id);
+  void checkpoints.save(risk ? { ...checkpoint, quotaRisk: risk } : checkpoint);
+  if (run.finishedAt) runQuotaRisks.delete(run.id);
+}
+
+function checkpointFileName(checkpoint: Checkpoint) {
+  return (checkpoint.task.split("\n")[0] ?? "honeycomb-handoff").replace(/[^\w.-]+/g, "-").replace(/^-+|-+$/g, "") || "honeycomb-handoff";
 }
 
 function scheduleCheckpoint(run: Run) {
@@ -163,6 +175,9 @@ const runs = createRunService((run) => {
   if (run.revision === 1 || run.finishedAt) void workspace.save(workspaceState());
   if (run.revision === 1 || run.finishedAt) saveCheckpoint(run);
   else scheduleCheckpoint(run);
+  if (run.finishedAt) {
+    for (const key of quotaWarningsRaised) if (key.startsWith(`${run.id}:`)) quotaWarningsRaised.delete(key);
+  }
 }, (providerId) => ({
   executable: providerId === "opencode" ? getOpenCodePath() : undefined,
   model: selectedModels[providerId],
@@ -182,6 +197,46 @@ const runs = createRunService((run) => {
       streamHttpChat(connection, model, messages, AbortSignal.any([signal, AbortSignal.timeout(300_000)]), receive),
   };
 });
+/** A limit that is close is worth a desktop notification, not just a transcript line. */
+function notifyQuotaWarning(message: string) {
+  try {
+    if (!Notification.isSupported()) return;
+    const notice = new Notification({ title: "Running low on connector quota", body: message });
+    notice.on("click", () => { mainWindow?.show(); mainWindow?.focus(); });
+    notice.on("close", () => orchestratorNotifications.delete(notice));
+    orchestratorNotifications.add(notice);
+    notice.show();
+  } catch (error) {
+    console.error("Could not show the connector quota notification", error);
+  }
+}
+
+/**
+ * Warns before a plain run reaches a provider limit, so it can be stopped and resumed.
+ * Unknown or stale quota says nothing rather than implying unlimited headroom.
+ */
+async function checkQuotaWarnings() {
+  if (!app.isReady() || quitting || resetting) return;
+  for (const run of runs.history()) {
+    if (run.status !== "running" || run.workflowPlanner || run.workflowRunId || run.graphExecutionId) continue;
+    if (run.providerId !== "codex" && run.providerId !== "opencode") continue;
+    const quota = await quotas.get(run.providerId).catch(() => undefined);
+    const warning = quotaWarning(quota, run.modelOverride || run.model || selectedModels[run.providerId] || "");
+    if (!warning) continue;
+    const key = `${run.id}:${warning.windowId}`;
+    if (quotaWarningsRaised.has(key)) continue;
+    quotaWarningsRaised.add(key);
+    const message = `${warning.remainingPercent}% of ${warning.label} remains. Honeycomb saved a checkpoint; stop before the limit, then resume it with another connector.`;
+    runQuotaRisks.set(run.id, { remainingPercent: warning.remainingPercent, label: warning.label, message });
+    runs.notice(run.id, message);
+    const current = runs.runById(run.id);
+    if (current) saveCheckpoint(current);
+    notifyQuotaWarning(message);
+  }
+}
+
+setInterval(() => { void checkQuotaWarnings(); }, 60_000).unref();
+
 const workflowStore = createWorkflowStore(() => app.getPath("userData"));
 const agentGraphs = createAgentGraphStore(() => app.getPath("userData"));
 const graphJobs = new Set<Promise<unknown>>();
@@ -850,21 +905,41 @@ function registerHandlers() {
       continuedFrom: { runId: source.id, providerId: source.providerId, providerName: source.providerName, worktreeId: record.id },
     });
   });
+  // Handoff and checkpoint files share one save dialog so both are written the same way.
+  async function saveCheckpointFile(window: BrowserWindow, title: string, name: string, extension: string, label: string, text: string) {
+    const selection = await dialog.showSaveDialog(window, {
+      title,
+      defaultPath: join(app.getPath("documents"), `${name.slice(0, 60)}.${extension}`),
+      filters: [{ name: label, extensions: [extension] }],
+    });
+    if (selection.canceled || !selection.filePath || window.isDestroyed()) return false;
+    await writeFile(selection.filePath, text, { mode: 0o600 });
+    return true;
+  }
   handle("list-checkpoints", () => checkpoints.list());
   handle("export-checkpoint", async (id, window) => {
     if (typeof id !== "string") throw new Error("Invalid checkpoint.");
     const checkpoint = await checkpoints.find(id);
     const markdown = await checkpoints.exportMarkdown(id);
     if (!checkpoint || !markdown) throw new Error("This checkpoint is no longer available.");
-    const name = (checkpoint.task.split("\n")[0] ?? "honeycomb-handoff").replace(/[^\w.-]+/g, "-").replace(/^-+|-+$/g, "") || "honeycomb-handoff";
-    const selection = await dialog.showSaveDialog(window, {
-      title: "Export handoff",
-      defaultPath: join(app.getPath("documents"), `${name.slice(0, 60)}.md`),
-      filters: [{ name: "Markdown", extensions: ["md"] }],
+    return saveCheckpointFile(window, "Export handoff", checkpointFileName(checkpoint), "md", "Markdown", markdown);
+  });
+  handle("export-checkpoint-json", async (id, window) => {
+    if (typeof id !== "string") throw new Error("Invalid checkpoint.");
+    const checkpoint = await checkpoints.find(id);
+    const file = await checkpoints.exportFile(id);
+    if (!checkpoint || !file) throw new Error("This checkpoint is no longer available.");
+    return saveCheckpointFile(window, "Export checkpoint", checkpointFileName(checkpoint), "json", "Honeycomb checkpoint", file);
+  });
+  handle("import-checkpoint", async (_request, window) => {
+    const selection = await dialog.showOpenDialog(window, {
+      title: "Import checkpoint",
+      properties: ["openFile"],
+      filters: [{ name: "Honeycomb checkpoint", extensions: ["json"] }],
     });
-    if (selection.canceled || !selection.filePath || window.isDestroyed()) return false;
-    await writeFile(selection.filePath, markdown, { mode: 0o600 });
-    return true;
+    const file = selection.filePaths[0];
+    if (selection.canceled || !file || window.isDestroyed()) return undefined;
+    return checkpoints.importFile(await readFile(file, "utf8"));
   });
   handle("resume-checkpoint", async (value) => {
     if (mode !== "code" || !folder) throw new Error("Open the project in Code before resuming a checkpoint.");

@@ -135,6 +135,18 @@ test("cancelling a blocked queue head admits the next eligible provider", async 
   await service.shutdown();
 });
 
+test("a notice reaches a running turn and is refused once it finished", async () => {
+  const { service, pending } = controlledService();
+  const id = service.start(undefined, request);
+  assert.equal(service.notice(id, "12% of Codex · weekly remains."), true);
+  assert.equal(service.runById(id).events.at(-1).type, "notice");
+  assert.match(service.runById(id).events.at(-1).text, /12%/);
+  pending.get(id)();
+  await service.waitForRun(id);
+  assert.equal(service.notice(id, "Too late."), false);
+  await service.shutdown();
+});
+
 test("a queued request keeps the task that was submitted", async () => {
   const { service } = controlledService(1);
   const first = service.start(undefined, request);

@@ -88,6 +88,30 @@ Verification: `npm run typecheck` pass; `npm test` 102/102 pass, including a tes
 that both templates validate, planning/review are read-only, the worker edits, the
 gate is human with two revisions, and Freebuff is optional.
 
+### 4. Checkpoint import and quota warning
+
+- `src/shared/checkpoints.ts` adds a `.json` envelope (`checkpointExportFile`,
+  `parseCheckpointExport` with a 512 KB cap) and a `quotaRisk` field on the checkpoint,
+  bounded and redacted like every other text field and exported in the Markdown handoff
+  as a **Quota warning** section.
+- `src/service/checkpoints.ts` adds `exportFile` and `importFile`, which re-imports the
+  same run onto its existing record and keeps a different run that shares the id beside
+  it under a new id.
+- `export-checkpoint-json` and `import-checkpoint` go through the same save/open dialog
+  and file permissions as the Markdown export; both count as mutations at the IPC
+  boundary. `Chats → Recoverable checkpoints` gains **Export checkpoint (.json)** and
+  **Import checkpoint…**, stays visible when the list is empty, and disables **Resume
+  checkpoint** when the worktree is not on this machine.
+- `quotaWarning` in `src/service/connector-quota.ts` reports the tightest applicable
+  window at or below `QUOTA_WARNING_REMAINING` (15%). Main polls that once a minute for
+  running plain turns, and on the crossing adds a transcript notice through the new
+  `runs.notice`, a desktop notification, and a checkpoint marked with the risk. Unknown,
+  stale and expired windows say nothing.
+
+Verification: not run in the session that wrote this — `npm run typecheck` and
+`npm test` still need to be run, and the checkpoint section has not been inspected in a
+running window.
+
 ## Final verification
 
 - `npm run typecheck`: pass.
@@ -113,20 +137,19 @@ gate is human with two revisions, and Freebuff is optional.
 
 ## Known gaps (explicit, not claimed as done)
 
-- The Chats composer does not expose the per-run time limit even though the run
-  contract and workflow steps accept `timeoutMs`.
-- The 85% proactive quota checkpoint is not added to plain chat runs. Existing
-  Smart routing keeps its quota fallback; plain runs record an observed limit and
-  offer **Continue with…** after it happens.
-- Checkpoint import is validated in shared/store code but has no UI; only export
-  and resume are exposed.
 - No live Codex/OpenCode/Freebuff smoke test was run. Live validation with real
   credentials and data sharing remains outstanding.
-- The new dialogs were not visually inspected in a running Electron window.
+- The new dialogs and the checkpoint section were not visually inspected in a running
+  Electron window.
+- The quota warning covers plain Chat and Code runs only; Smart and workflow runs keep
+  their own fallback and records.
+- Checkpoint import accepts only file Honeycomb exported. An imported checkpoint whose
+  worktree is not on this machine can be listed and exported, not resumed.
 
 ## Next slice
 
-Expose the run time limit in Chats (elapsed time, stop, retry already exist), then
-use **Build Honeycomb** on one small real milestone, e.g. the fallback project
-context provider described in the bootstrap plan. Keep each milestone reviewed and
-merged separately.
+Parallel graph execution: `createRunService` in `src/main/index.ts` still uses the
+default limit of one, so independent agents in an agent graph can never overlap. Raise
+that behind an explicit user setting, verify it with the existing fake-provider
+harnesses, and document the gate from `docs/agent-graph-plan.md` phase 1. Keep each
+milestone reviewed and merged separately.
