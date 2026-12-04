@@ -5,6 +5,9 @@ const options = [
   "--no-auto-update", "--silent", "--mode=interactive", "--no-custom-instructions",
   "--disable-builtin-mcps", "--no-ask-user", "--disallow-temp-dir", "--sync-session=off",
 ];
+const REVIEW_PROMPT = "Review the project and report your findings without changing files.\n\n";
+const CHAT_PROMPT = "Answer the following directly without tools.\n\n";
+const EDIT_PROMPT = "You are editing inside a dedicated Git worktree created by Honeycomb. The working directory is that worktree. Make the requested change there only, run focused tests when they help verify it, then summarize what changed. Do not modify any other checkout.\n\n";
 
 export const githubCopilot: ProviderAdapter = {
   id: "github-copilot",
@@ -21,14 +24,19 @@ export const githubCopilot: ProviderAdapter = {
   },
   command(prompt, model, _version, mode, effort) {
     const chat = mode === "chat";
+    // Editing runs in Honeycomb's own worktree, so the CLI may change files there and run
+    // focused commands. URL access and the agent's stored memory stay denied.
+    const edit = mode === "edit";
     return {
-      args: [...options, "--deny-tool=shell,write,url",
-        ...(chat
-          ? ["--available-tools=ask_user", "--deny-tool=read"]
-          : ["--available-tools=view,grep,glob", "--allow-tool=read"]),
+      args: [...options,
+        ...(edit
+          ? ["--allow-tool=read,write,shell", "--deny-tool=url,memory"]
+          : ["--deny-tool=shell,write,url",
+            ...(chat
+              ? ["--available-tools=ask_user", "--deny-tool=read"]
+              : ["--available-tools=view,grep,glob", "--allow-tool=read"])]),
         ...(model ? ["--model=" + model] : []), ...(effort ? ["--effort=" + effort] : [])],
-      input: (chat ? "Answer the following directly without tools.\n\n"
-        : "Review the project and report your findings without changing files.\n\n") + prompt,
+      input: (chat ? CHAT_PROMPT : edit ? EDIT_PROMPT : REVIEW_PROMPT) + prompt,
     };
   },
   decode() {

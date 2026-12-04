@@ -5,8 +5,11 @@ export function isCliProvider(provider: unknown): provider is CliProviderId {
   return CLI_PROVIDER_IDS.some((id) => id === provider);
 }
 
-export function supportsWorktreeEditing(provider: unknown): provider is "codex" | "opencode" | "claude" {
-  return provider === "codex" || provider === "opencode" || provider === "claude";
+/** Connectors whose CLI can be launched unattended to edit and test inside a Honeycomb Git worktree. */
+export type WorktreeEditingProvider = "codex" | "opencode" | "claude" | "github-copilot";
+
+export function supportsWorktreeEditing(provider: unknown): provider is WorktreeEditingProvider {
+  return provider === "codex" || provider === "opencode" || provider === "claude" || provider === "github-copilot";
 }
 
 /** Only branches with this prefix were created by Honeycomb, and only they may be deleted. */

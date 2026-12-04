@@ -881,7 +881,7 @@ function registerHandlers() {
     const providerId = payload.providerId;
     if (!isCliProvider(providerId)) throw new Error("Choose a CLI connector to continue.");
     if (!supportsWorktreeEditing(providerId)) {
-      throw new Error("Choose Codex, OpenCode or Claude Code to edit in this worktree. Freebuff keeps its manual handoff.");
+      throw new Error("Choose Codex, OpenCode, Claude Code or GitHub Copilot CLI to edit in this worktree. Freebuff keeps its manual handoff.");
     }
     const model = typeof payload.model === "string" ? payload.model.trim() : "";
     const effort = typeof payload.effort === "string" ? payload.effort.trim() : "";
@@ -969,7 +969,7 @@ function registerHandlers() {
     }
     const providerId = payload.providerId;
     if (!isCliProvider(providerId)) throw new Error("Choose a CLI connector to resume.");
-    if (!supportsWorktreeEditing(providerId)) throw new Error("Choose Codex, OpenCode or Claude Code to edit in this worktree.");
+    if (!supportsWorktreeEditing(providerId)) throw new Error("Choose Codex, OpenCode, Claude Code or GitHub Copilot CLI to edit in this worktree.");
     const model = typeof payload.model === "string" ? payload.model.trim() : "";
     const effort = typeof payload.effort === "string" ? payload.effort.trim() : "";
     const brief = typeof payload.brief === "string" ? payload.brief.trim() : "";

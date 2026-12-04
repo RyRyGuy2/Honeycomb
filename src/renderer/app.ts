@@ -97,7 +97,7 @@ const connectorDescriptions = {
   opencode: "Uses OpenCode’s scoped agent permissions to read, search and edit in a worktree.",
   claude: "Uses Claude Code with read and search tools only, no MCP servers, and no project settings.",
   antigravity: "Uses the agy CLI for Chat and project review in plan mode. Run agy in a terminal to sign in.",
-  "github-copilot": "Uses the copilot CLI for Chat and read-only project review. Run copilot login in a terminal to sign in.",
+  "github-copilot": "Uses the copilot CLI for Chat, read-only project review, and editing in a Git worktree. Run copilot login in a terminal to sign in.",
   freecode: "Interactive terminal only. Install freecode-sh, run freecode login, then freecode in your project folder. Automated runs are unavailable.",
 } satisfies Record<CliProviderId, string>;
 const providerNames = {

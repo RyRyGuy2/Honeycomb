@@ -79,6 +79,28 @@ test("GitHub Copilot sends a review prompt over stdin with read tools and report
 });
 
 
+test("GitHub Copilot edits in a worktree with write and shell tools", async () => {
+  const provider = providers.get("github-copilot");
+  const events = [];
+  await streamHeadlessCli(provider, {
+    file: process.execPath,
+    args: ["-e", `
+      const assert = require("node:assert/strict");
+      assert.ok(process.argv.includes("--allow-tool=read,write,shell"));
+      assert.ok(process.argv.includes("--deny-tool=url,memory"));
+      assert.ok(!process.argv.includes("--deny-tool=shell,write,url"));
+      assert.ok(!process.argv.some((arg) => arg.startsWith("--available-tools")));
+      const input = require("node:fs").readFileSync(0, "utf8");
+      assert.ok(input.startsWith("You are editing inside a dedicated Git worktree"));
+      assert.ok(input.endsWith("Fix the typo"));
+      process.stdout.write("Edited src/app.ts");
+    `, "--"],
+    env: process.env, timeoutMs: 5000,
+  }, "Fix the typo", undefined, "edit", (event) => events.push(event));
+  assert.deepEqual(events, [{ type: "message", id: "github-copilot", text: "Edited src/app.ts" }]);
+});
+
+
 test("GitHub Copilot detects versions with sentence-ending punctuation", () => {
   const provider = providers.get("github-copilot");
   assert.equal(provider.parseVersion("GitHub Copilot CLI 1.0.119.\nRun 'copilot update' to check for updates."), "1.0.119");

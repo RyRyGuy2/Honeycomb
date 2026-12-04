@@ -31,7 +31,7 @@ Run history lives in memory. The app reports provider-supplied token counts and 
 
 ## 2. Isolated editing and diff review
 
-**Partly implemented.** The Code composer offers **Read-only** review by default and **Edit in worktree** for Codex, OpenCode and Claude Code. Honeycomb reads the project's current commit once, creates a dedicated branch and worktree under its data directory, and reports both in the reply and Run details. Follow-up edits in that conversation reuse the worktree. Chats shows the changed files, a per-file diff (including new files), and available test results. The user can apply the reviewed changes as a local commit, keep the worktree for later, or discard it after confirmation.
+**Partly implemented.** The Code composer offers **Read-only** review by default and **Edit in worktree** for Codex, OpenCode, Claude Code and GitHub Copilot CLI. Honeycomb reads the project's current commit once, creates a dedicated branch and worktree under its data directory, and reports both in the reply and Run details. Follow-up edits in that conversation reuse the worktree. Chats shows the changed files, a per-file diff (including new files), and available test results. The user can apply the reviewed changes as a local commit, keep the worktree for later, or discard it after confirmation.
 
 - Resolve the base commit once and create a dedicated branch and Git worktree for each editing run. Show both in Run details. Git worktrees isolate changes to the checkout. The connector's execution controls govern filesystem and command access.
 - Enable editing only for providers with verified isolation and approval behavior. Surface requested approvals in Chats for providers that can pause and honor a reply. Keep the run available for review after failure or cancellation.
@@ -39,7 +39,7 @@ Run history lives in memory. The app reports provider-supplied token counts and 
 
 **Apply reviewed changes** shows the diff against the project’s checked-out branch. Approval binds to the worktree snapshot, its base, and the target branch and commit. If any of them change, the user reviews the new diff. Conflicts leave the worktree available for revision.
 
-A finished run offers **Continue with…** so another Codex, OpenCode or Claude Code run can continue the same worktree. The handoff is a bounded task packet, not a transcript dump, and rejects stale, applied or cross-project worktrees. Freebuff stays a manual handoff in its own worktree.
+A finished run offers **Continue with…** so another Codex, OpenCode, Claude Code or GitHub Copilot CLI run can continue the same worktree. The handoff is a bounded task packet, not a transcript dump, and rejects stale, applied or cross-project worktrees. Freebuff stays a manual handoff in its own worktree.
 
 ## 3. Saved workflows and manual handoffs
 

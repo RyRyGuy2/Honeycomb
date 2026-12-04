@@ -18,7 +18,7 @@ type Publish = (event: StreamEvent) => void;
 
 export async function streamHeadlessCli(
   provider: ProviderAdapter, transport: Transport, prompt: string, model: string | undefined,
-  mode: "chat" | "review", publish: Publish, effort?: string,
+  mode: "chat" | "review" | "edit", publish: Publish, effort?: string,
 ) {
   const command = provider.command(prompt, model, undefined, mode, effort);
   const json = provider.id === "antigravity";
