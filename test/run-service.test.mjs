@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { createRunService } from "../dist/service/runs.js";
+import { MAX_PARALLEL_AGENT_RUNS } from "../dist/shared/agent-runs.js";
 
-function controlledService(maxActiveRuns, maxRunsPerProvider) {
+function controlledService(maxActiveRuns, maxRunsPerProvider, parallelRuns) {
   const pending = new Map();
   const service = createRunService(() => {}, undefined, undefined, (id) => ["copilot-web", "windows-copilot"].includes(id) ? {
     id, name: "Test chat",
@@ -13,7 +14,10 @@ function controlledService(maxActiveRuns, maxRunsPerProvider) {
         else signal.addEventListener("abort", resolve, { once: true });
       });
     },
-  } : undefined, maxActiveRuns === undefined ? undefined : { maxActiveRuns, maxRunsPerProvider });
+  } : undefined, {
+    ...(maxActiveRuns === undefined ? {} : { maxActiveRuns, maxRunsPerProvider }),
+    ...(parallelRuns === undefined ? {} : { parallelRuns }),
+  });
   return { service, pending };
 }
 
@@ -156,5 +160,71 @@ test("a queued request keeps the task that was submitted", async () => {
   service.stop(first);
   const id = await queued;
   assert.equal(service.runById(id).prompt, "Original task");
+  await service.shutdown();
+});
+
+test("graph agents overlap only when the owner raised the agent run limit", async () => {
+  const { service, pending } = controlledService(undefined, undefined, () => 2);
+  const graph = { ...request, graphExecutionId: "graph-1" };
+  const first = service.start(undefined, graph);
+  const second = service.start(undefined, { ...graph, prompt: "Second agent" });
+  assert.throws(() => service.start(undefined, { ...request, prompt: "A plain chat" }), /active run/);
+  assert.throws(() => service.start(undefined, { ...graph, prompt: "Third agent" }), /active run/);
+  service.stop(first);
+  assert.equal((await service.waitForRun(first)).status, "cancelled");
+  assert.equal(service.runById(second).status, "running");
+  pending.get(second)();
+  assert.equal((await service.waitForRun(second)).status, "completed");
+  await service.shutdown();
+});
+
+test("graph agents wait their turn until the owner raises the limit", async () => {
+  const { service } = controlledService();
+  const first = service.start(undefined, { ...request, graphExecutionId: "graph-1" });
+  assert.throws(() => service.start(undefined, { ...request, graphExecutionId: "graph-1", prompt: "Next agent" }), /active run/);
+  await service.shutdown();
+  assert.equal(service.runById(first).status, "cancelled");
+});
+
+test("an unsupported agent run limit keeps one active turn and a large one is capped", async () => {
+  for (const limit of [0, 1.5, Number.NaN]) {
+    const { service } = controlledService(undefined, undefined, () => limit);
+    const first = service.start(undefined, { ...request, graphExecutionId: "graph-1" });
+    assert.throws(() => service.start(undefined, { ...request, graphExecutionId: "graph-1", prompt: "Other" }), /active run/);
+    await service.shutdown();
+    assert.equal(service.runById(first).status, "cancelled");
+  }
+  const { service } = controlledService(undefined, undefined, () => MAX_PARALLEL_AGENT_RUNS + 5);
+  const graph = { ...request, graphExecutionId: "graph-1" };
+  for (let index = 0; index < MAX_PARALLEL_AGENT_RUNS; index++) {
+    service.start(undefined, { ...graph, prompt: `Agent ${index + 1}` });
+  }
+  assert.throws(() => service.start(undefined, { ...graph, prompt: "Extra agent" }), /active run/);
+  await service.shutdown();
+});
+
+test("Code agents wait for the running graph turns even when the limit is raised", async () => {
+  const project = { name: "Example", path: process.cwd() };
+  const { service } = controlledService(undefined, undefined, () => 2);
+  const chat = service.start(undefined, { ...request, graphExecutionId: "graph-1" });
+  assert.throws(() => service.start(project, {
+    providerId: "opencode", mode: "code", prompt: "Inspect", graphExecutionId: "graph-1",
+  }), /active run/);
+  await service.shutdown();
+  assert.equal(service.runById(chat).status, "cancelled");
+});
+
+test("a queued graph agent starts in order once a slot frees up", async () => {
+  const { service } = controlledService(undefined, undefined, () => 2);
+  const graph = { ...request, graphExecutionId: "graph-1" };
+  const first = service.start(undefined, graph);
+  const second = service.start(undefined, { ...graph, prompt: "Second agent" });
+  const third = service.schedule(undefined, { ...graph, prompt: "Third agent" });
+  assert.equal(service.history().length, 2, "a queued graph agent does not start early");
+  service.stop(first);
+  await service.waitForRun(first);
+  const thirdId = await third;
+  assert.equal(service.runById(thirdId).status, "running");
+  assert.equal(service.runById(second).status, "running");
   await service.shutdown();
 });

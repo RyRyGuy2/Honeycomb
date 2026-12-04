@@ -29,6 +29,8 @@ Use **Settings → Factory reset** to clear Honeycomb’s local history, saved w
 
 **Commit attribution** controls how applying a reviewed worktree credits the commit. Honeycomb uses your configured Git name and email (`user.name` and `user.email`) so the commit belongs to your GitHub identity, and adds a `Co-Authored-By: Honeycomb` trailer unless you clear **Credit Honeycomb as a co-author**. If the project has no configured Git identity, Honeycomb authors the commit itself as before.
 
+**Agent runs** sets how many independent agents in one agent graph may work at once. **Settings → Agent runs → Concurrent agent turns in a graph** keeps one turn at a time by default; choose 2, 3, or 4 to let independent agents overlap. A graph’s own **Maximum concurrent agents** can only lower that limit. Agents that have to wait stay queued in order and start when a slot frees up, and a Code agent waits for the running turns to finish. Every other chat and every code run stays exclusive.
+
 **Connector usage** shows quota windows and reset times for supported accounts, plus hourly, daily, and weekly activity recorded by Honeycomb. Codex quota uses the signed-in CLI. To show OpenCode Go quota, set `OPENCODE_GO_API_KEY` or `OPENCODE_API_KEY` to the same Go key used by the CLI before launching Honeycomb.
 
 ### Run a Smart workflow

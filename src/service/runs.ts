@@ -9,6 +9,7 @@ import { checkProvider, providerEnvironment, providers } from "../providers/inde
 import { parseEffort, streamCodexChat, streamCodexEdit, streamHeadlessCli, streamOpenCodeChat, streamOpenCodeEdit, streamProvider } from "../providers/stream.js";
 import type { StreamEvent } from "../providers/stream.js";
 import type { ProviderAdapter, ProviderUsageEvent } from "../providers/types.js";
+import { MAX_PARALLEL_AGENT_RUNS } from "../shared/agent-runs.js";
 import type {
   CliProviderId, FinishedRunStatus, FreebuffContext, ProjectFolder, Run, RunEventData, RunUsage, WorktreeState,
 } from "../shared/contracts.js";
@@ -84,8 +85,11 @@ export function createRunService(
     id: Run["providerId"]; name: string;
     stream(run: Run, messages: ChatMessage[], signal: AbortSignal, receive: (event: StreamEvent) => void, update: () => void): Promise<void>;
   } | undefined,
-  /** Internal test and future scheduler limit. The app keeps its existing single-run default. */
-  options: { maxActiveRuns?: number; maxRunsPerProvider?: number; parallelCode?: boolean } = {},
+  /**
+   * Internal test and future scheduler limit. The app keeps its existing single-run
+   * default; `parallelRuns` reads the owner's agent run limit from Settings.
+   */
+  options: { maxActiveRuns?: number; maxRunsPerProvider?: number; parallelCode?: boolean; parallelRuns?: () => number } = {},
 ) {
   const history: Run[] = [];
   const waiters = new Map<string, Array<(run: Run) => void>>();
@@ -98,6 +102,21 @@ export function createRunService(
   let dispatching = false;
   let closing = false;
 
+  /** The owner's limit counts only when it is a whole number inside the supported range. */
+  function parallelLimit() {
+    const configured = options.parallelRuns?.() ?? 1;
+    return Number.isSafeInteger(configured) && configured >= 1 ? Math.min(configured, MAX_PARALLEL_AGENT_RUNS) : 1;
+  }
+
+  /** Only graph agents may use the raised limit; every other caller keeps the existing one. */
+  function limitFor(payload: Record<string, unknown> | undefined) {
+    return typeof payload?.graphExecutionId === "string" ? Math.max(maxActiveRuns, parallelLimit()) : maxActiveRuns;
+  }
+
+  function providerLimitFor(payload: Record<string, unknown> | undefined) {
+    return typeof payload?.graphExecutionId === "string" ? Math.max(maxRunsPerProvider, limitFor(payload)) : maxRunsPerProvider;
+  }
+
   function canShareActiveRuns(payload: Record<string, unknown> | undefined) {
     if (!active.size) return true;
     const code = (payload?.mode ?? "code") === "code";
@@ -107,8 +126,8 @@ export function createRunService(
 
   function available(request: unknown) {
     const payload = asRecord(request);
-    if (active.size >= maxActiveRuns) return false;
-    if ([...active.values()].filter(({ run }) => run.providerId === payload?.providerId).length >= maxRunsPerProvider) return false;
+    if (active.size >= limitFor(payload)) return false;
+    if ([...active.values()].filter(({ run }) => run.providerId === payload?.providerId).length >= providerLimitFor(payload)) return false;
     if (typeof payload?.conversationId === "string" && [...active.values()].some(({ run }) => conversationId(run) === payload.conversationId)) return false;
     if (!canShareActiveRuns(payload)) return false;
     if (typeof payload?.worktreeId === "string" && [...active.values()].some(({ run }) =>
@@ -382,13 +401,13 @@ export function createRunService(
     start(folder: ProjectFolder | undefined, request: unknown, attachedFreebuff?: FreebuffContext) {
       if (closing) throw new Error("Honeycomb is closing.");
       if (queue.length && !dispatching) throw new Error("Wait for queued runs before starting another.");
-      if (active.size >= maxActiveRuns) throw new Error("Stop or finish the active run before starting another.");
       const payload = asRecord(request);
+      if (active.size >= limitFor(payload)) throw new Error("Stop or finish the active run before starting another.");
       const mode = payload?.mode ?? "code";
       if (mode !== "code" && mode !== "chat") throw new Error("Choose Code or Chat.");
       if (mode === "code" && !folder) throw new Error("Choose a project folder first.");
       const providerId = payload?.providerId;
-      if ([...active.values()].filter(({ run }) => run.providerId === providerId).length >= maxRunsPerProvider) {
+      if ([...active.values()].filter(({ run }) => run.providerId === providerId).length >= providerLimitFor(payload)) {
         throw new Error("Stop or finish the active run for this connector before starting another.");
       }
       const provider = typeof providerId === "string" ? providers.get(providerId) : undefined;

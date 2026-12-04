@@ -423,6 +423,22 @@
           <p id="commit-settings-status" class="chat-status" role="status"></p>
         </form>
       </section>
+      <section class="connector-card smart-settings-card" aria-labelledby="agent-runs-title">
+        <h2 id="agent-runs-title">Agent runs</h2>
+        <form id="agent-run-settings-form">
+          <label class="model-field" for="agent-run-limit">Concurrent agent turns in a graph
+            <select id="agent-run-limit" class="connector-input">
+              <option value="1">1 · one at a time</option>
+              <option value="2">2</option>
+              <option value="3">3</option>
+              <option value="4">4</option>
+            </select>
+          </label>
+          <p class="connector-note">Independent agents in an agent graph can overlap up to the lower of this limit and the graph’s own maximum. Agents wait for a free slot, in order. Code agents and every other chat keep one active turn.</p>
+          <button type="submit" class="button button-primary">Save agent run settings</button>
+          <p id="agent-run-settings-status" class="chat-status" role="status"></p>
+        </form>
+      </section>
       <section class="connector-card" aria-labelledby="factory-reset-title">
         <h2 id="factory-reset-title">Factory reset</h2>
         <p class="connector-note" id="factory-reset-description">Clear Honeycomb’s local history, saved workflows, project list, connectors, and Copilot Web sign-in. Project files and Git worktrees stay on disk.</p>

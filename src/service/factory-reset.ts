@@ -7,6 +7,7 @@ const STATE_FILES = [
   "workspace.json", "workspace.json.tmp", "workflow-runs.json", "workflow-runs.json.tmp",
   "smart-runs.json", "smart-runs.json.tmp", "smart-settings.json", "smart-settings.json.tmp",
   "commit-settings.json", "commit-settings.json.tmp",
+  "agent-runs.json", "agent-runs.json.tmp",
   "chat-connections.json", "chat-connections.json.tmp", ...CLI_PROVIDER_IDS.map((id) => id + "-model"),
 ];
 

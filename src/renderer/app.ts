@@ -9,6 +9,7 @@ import { checkpointContinuationSource } from "../shared/checkpoints.js";
 import type { Checkpoint } from "../shared/checkpoints.js";
 import { buildContinuationPacket, continuationSource } from "../shared/continuation.js";
 import type { ContinuationOptions } from "../shared/continuation.js";
+import type { AgentRunSettings } from "../shared/agent-runs.js";
 import type { CommitSettings } from "../shared/commit-attribution.js";
 import { isCliProvider, supportsWorktreeEditing } from "../shared/editing.js";
 import { chatPresets, isChatPreset } from "../shared/chat-presets.js";
@@ -251,6 +252,7 @@ function showView(name: string) {
   if (name === "settings") {
     smartUi.openSettings();
     loadCommitSettings();
+    loadAgentRunSettings();
   }
 }
 
@@ -4022,6 +4024,37 @@ get("commit-settings-form", HTMLFormElement).addEventListener("submit", (event) 
     status.textContent = actionMessage(error, "Could not save commit settings.");
     status.dataset.error = "true";
   }).finally(() => { commitSettingsBusy = false; });
+});
+let agentRunSettings: AgentRunSettings | undefined;
+let agentRunSettingsBusy = false;
+function showAgentRunSettings(saved: AgentRunSettings) {
+  agentRunSettings = saved;
+  get("agent-run-limit", HTMLSelectElement).value = String(saved.maxConcurrentRuns);
+}
+function loadAgentRunSettings() {
+  if (agentRunSettings || agentRunSettingsBusy) return;
+  agentRunSettingsBusy = true;
+  void api.agentRunSettings().then(showAgentRunSettings)
+    .catch((error) => { get("agent-run-settings-status").textContent = actionMessage(error, "Could not load agent run settings."); })
+    .finally(() => { agentRunSettingsBusy = false; });
+}
+get("agent-run-settings-form", HTMLFormElement).addEventListener("submit", (event) => {
+  event.preventDefault();
+  if (agentRunSettingsBusy) return;
+  agentRunSettingsBusy = true;
+  const status = get("agent-run-settings-status");
+  status.textContent = "Saving…";
+  status.dataset.error = "false";
+  const limit = Number(get("agent-run-limit", HTMLSelectElement).value);
+  void api.saveAgentRunSettings({ maxConcurrentRuns: limit }).then((saved) => {
+    showAgentRunSettings(saved);
+    status.textContent = saved.maxConcurrentRuns === 1
+      ? "Agent run settings saved. Agents run one at a time."
+      : `Agent run settings saved. Up to ${saved.maxConcurrentRuns} graph agents can overlap.`;
+  }).catch((error) => {
+    status.textContent = actionMessage(error, "Could not save agent run settings.");
+    status.dataset.error = "true";
+  }).finally(() => { agentRunSettingsBusy = false; });
 });
 get("factory-reset", HTMLButtonElement).addEventListener("click", async (event) => {
   const button = event.currentTarget as HTMLButtonElement;

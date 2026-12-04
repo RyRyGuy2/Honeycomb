@@ -553,6 +553,8 @@ export interface IpcCalls {
   "save-smart-settings": (settings: SmartSettings) => SmartSettings;
   "commit-settings": () => CommitSettings;
   "save-commit-settings": (settings: CommitSettings) => CommitSettings;
+  "agent-run-settings": () => import("./agent-runs.js").AgentRunSettings;
+  "save-agent-run-settings": (settings: import("./agent-runs.js").AgentRunSettings) => import("./agent-runs.js").AgentRunSettings;
   "connector-quotas": (refresh: boolean) => ConnectorQuota[];
   "preview-smart": (request: SmartRunRequest) => { choice?: SmartChoice; reply?: string; orchestrator?: SmartOrchestrator };
   "start-smart": (request: SmartRunRequest) => string;
@@ -650,6 +652,8 @@ export interface HoneycombApi {
   saveSmartSettings: Invoke<"save-smart-settings">;
   commitSettings: Invoke<"commit-settings">;
   saveCommitSettings: Invoke<"save-commit-settings">;
+  agentRunSettings: Invoke<"agent-run-settings">;
+  saveAgentRunSettings: Invoke<"save-agent-run-settings">;
   connectorQuotas: Invoke<"connector-quotas">;
   previewSmart: Invoke<"preview-smart">;
   startSmart: Invoke<"start-smart">;

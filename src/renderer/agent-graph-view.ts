@@ -1127,7 +1127,7 @@ export function createAgentGraphView(options: AgentGraphViewOptions) {
     children.push(
       field("Name", name),
       field("Description", description),
-      field("Maximum concurrent agents", concurrency, "The product default remains one concurrent turn until parallel execution is verified."),
+      field("Maximum concurrent agents", concurrency, "Agents overlap only up to the lower of this limit and the agent run limit in Settings. Code agents wait for the running turns to finish."),
       field("Maximum tasks", tasks),
       field("Maximum messages", messages),
       approveLabel,

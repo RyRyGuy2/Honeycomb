@@ -112,11 +112,35 @@ Verification: not run in the session that wrote this — `npm run typecheck` and
 `npm test` still need to be run, and the checkpoint section has not been inspected in a
 running window.
 
+### 5. Parallel agent runs behind an explicit setting
+
+- `src/shared/agent-runs.ts` adds `AgentRunSettings`, `DEFAULT_AGENT_RUN_SETTINGS` and
+  `parseAgentRunSettings`. Missing, malformed or out-of-range values keep the one-turn
+  default, and `MAX_PARALLEL_AGENT_RUNS` is 4.
+- `createRunService` in `src/service/runs.ts` gains a `parallelRuns` getter. Only a
+  request carrying `graphExecutionId` may use the raised limit; every other caller, and
+  the per-connector limit for it, keeps the existing one. A graph agent that cannot be
+  admitted waits in the existing bounded FIFO queue instead of failing, and a Code run
+  still requires an idle service because it has no shared worktree yet.
+- Main reads `userData/agent-runs.json`, passes the limit to the run service, and adds
+  the read-only `agent-run-settings` and the mutation `save-agent-run-settings` IPC
+  channels; factory reset removes the new file.
+- `Settings → Agent runs` saves the limit (1–4) through `src/renderer/app.ts`. The
+  agent graph inspector states that its own maximum can only lower this limit.
+
+Verification: not run in the session that wrote this — `npm run typecheck` and
+`npm test` still need to be run (five run-service tests and two settings tests were
+added), and the Settings section and a live graph execution with two agents have not
+been inspected.
+
 ## Final verification
 
 - `npm run typecheck`: pass.
 - `npm test`: 102 tests, 102 pass, 0 fail.
 - `npm run build`: pass.
+- Slices 4 and 5 add checkpoint, quota-warning, agent run limit and parallel
+  admission tests after that run; re-run `npm run typecheck`, `npm test` and
+  `npm run build` before the next slice.
 - No secrets or private session data added to the repository. Checkpoints and
   exports live in userData or a user-chosen path.
 
@@ -145,11 +169,18 @@ running window.
   their own fallback and records.
 - Checkpoint import accepts only file Honeycomb exported. An imported checkpoint whose
   worktree is not on this machine can be listed and exported, not resumed.
+- Parallel agent runs were verified with fake connectors only. No graph execution with
+  two real agents was run, and the new Settings section was not inspected.
+- Graph Code agents still run one at a time: they have no shared worktree, so the run
+  service keeps them exclusive even when the limit is raised.
+- Smart and workflow runs, and every plain chat or code run, keep the one-run default.
 
 ## Next slice
 
-Parallel graph execution: `createRunService` in `src/main/index.ts` still uses the
-default limit of one, so independent agents in an agent graph can never overlap. Raise
-that behind an explicit user setting, verify it with the existing fake-provider
-harnesses, and document the gate from `docs/agent-graph-plan.md` phase 1. Keep each
-milestone reviewed and merged separately.
+Parallel Code agents in one graph: a graph Code agent has no leased worktree, so it
+waits for the running turns to finish. Give a graph execution one worktree, chosen
+explicitly, that its Code agents share through `worktreeId` in their requests; keep the
+existing write lease, review and apply flow, and verify it with the fake-provider
+harnesses before exposing it in the UI. Then run `npm run typecheck` and `npm test` for
+this slice and inspect the Settings section in a running window. Keep each milestone
+reviewed and merged separately.

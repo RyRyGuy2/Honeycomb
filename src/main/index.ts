@@ -35,6 +35,7 @@ import { createWorkflowRunStore } from "../service/workflow-runs.js";
 import { createWorkflowStore } from "../service/workflows.js";
 import { createWorkspaceStore } from "../service/workspace.js";
 import { createWorktreeManager, samePath } from "../service/worktree.js";
+import { parseAgentRunSettings } from "../shared/agent-runs.js";
 import { parseCommitSettings } from "../shared/commit-attribution.js";
 import type { CliProviderId, FreebuffContext, GraphChange, IpcCalls, ProjectFolder, Run, SmartRunRequest, SmartSettings, WorkflowChange, WorkflowDefinition, WorkspaceMode } from "../shared/contracts.js";
 import { CLI_PROVIDER_IDS } from "../shared/contracts.js";
@@ -95,7 +96,7 @@ const readOnlyCalls = new Set<keyof IpcCalls>([
   "review-freebuff", "list-workflows", "workflow-templates", "list-workflow-runs", "list-checkpoints",
   "list-agent-graphs", "read-agent-graph", "read-agent-graph-layout",
   "read-workflow-graph-layout", "list-graph-executions", "read-graph-execution",
-  "smart-settings", "commit-settings", "connector-quotas",
+  "smart-settings", "commit-settings", "agent-run-settings", "connector-quotas",
 ]);
 const selectedModels: Record<CliProviderId, string> = { codex: "", opencode: "", claude: "", antigravity: "", "github-copilot": "", freecode: "" };
 const modelParsers = {
@@ -161,6 +162,8 @@ const chatProfiles = createChatProfileStore(() => join(app.getPath("userData"), 
 });
 const commitSettingsPath = () => join(app.getPath("userData"), "commit-settings.json");
 let commitSettings = parseCommitSettings(undefined);
+const agentRunSettingsPath = () => join(app.getPath("userData"), "agent-runs.json");
+let agentRunSettings = parseAgentRunSettings(undefined);
 const worktrees = createWorktreeManager(
   () => join(app.getPath("userData"), "worktrees"),
   () => { void workspace.save(workspaceState()); },
@@ -196,6 +199,9 @@ const runs = createRunService((run) => {
     stream: (_run, messages, signal, receive) =>
       streamHttpChat(connection, model, messages, AbortSignal.any([signal, AbortSignal.timeout(300_000)]), receive),
   };
+}, {
+  // Only agent graph turns use the owner's limit. Every other run stays exclusive.
+  parallelRuns: () => agentRunSettings.maxConcurrentRuns,
 });
 /** A limit that is close is worth a desktop notification, not just a transcript line. */
 function notifyQuotaWarning(message: string) {
@@ -1275,6 +1281,20 @@ function registerHandlers() {
     await op;
     return settings;
   });
+  handle("agent-run-settings", () => agentRunSettings);
+  handle("save-agent-run-settings", async (value) => {
+    const settings = parseAgentRunSettings(value);
+    const file = agentRunSettingsPath();
+    const op = settingsWrites.then(async () => {
+      await mkdir(app.getPath("userData"), { recursive: true });
+      await writeFile(`${file}.tmp`, JSON.stringify(settings), { mode: 0o600 });
+      await rename(`${file}.tmp`, file);
+      agentRunSettings = settings;
+    });
+    settingsWrites = op.catch(() => undefined);
+    await op;
+    return settings;
+  });
   handle("connector-quotas", (force) => Promise.all(
     CLI_PROVIDER_IDS.map((connector) => trackConnectorJob(quotas.get(connector, force === true))),
   ));
@@ -1506,6 +1526,11 @@ app.whenReady().then(async () => {
     commitSettings = parseCommitSettings(JSON.parse(await readFile(commitSettingsPath(), "utf8")));
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== "ENOENT") console.error("Could not read commit settings", error);
+  }
+  try {
+    agentRunSettings = parseAgentRunSettings(JSON.parse(await readFile(agentRunSettingsPath(), "utf8")));
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") console.error("Could not read agent run settings", error);
   }
   await workflowStore.importLegacy(projects.map((project) => project.path)).catch((error) => {
     console.error("Could not finish importing project workflows", error);
