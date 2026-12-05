@@ -1201,6 +1201,12 @@ body.resizing-terminal { cursor: col-resize; user-select: none; }
 .composer-menu > summary:hover, .composer-menu[open] > summary { color: var(--text); background: var(--control); }
 .composer-menu > summary:focus-visible { outline: 2px solid var(--accent-hover); outline-offset: 2px; }
 .composer-menu-panel { position: absolute; bottom: calc(100% + 10px); left: 0; z-index: 20; display: grid; gap: 12px; padding: 14px; width: min(300px, 65vw); border: 1px solid var(--border); border-radius: 10px; background: var(--workspace); box-shadow: 0 8px 28px #0003; }
+.composer-menu-panel {
+  max-height: min(420px, 50vh);
+  overflow-y: auto;
+  overscroll-behavior-y: contain;
+  align-content: start;
+}
 .composer-menu-panel .composer-select, .composer-menu-panel #chat-model { width: 100%; max-width: 100%; }
 .composer-menu-panel label.visually-hidden { position: static; width: auto; height: auto; margin: 0; overflow: visible; clip: auto; clip-path: none; white-space: normal; color: var(--muted); font-size: 12px; }
 .composer-menu-panel #smart-mode { justify-self: start; }
