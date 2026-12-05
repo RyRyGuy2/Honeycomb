@@ -249,6 +249,7 @@ function showView(name: string) {
     renderComposerProvider();
   }
   if (name === "workflows") renderWorkflows();
+  if (name === "usage") smartUi.openSettings();
   if (name === "settings") {
     smartUi.openSettings();
     loadCommitSettings();

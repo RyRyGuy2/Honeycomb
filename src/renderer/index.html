@@ -35,6 +35,9 @@
             <path d="M9 3.5v5m6-5v5m-9 0h12m-11 0v3a5 5 0 0 0 10 0v-3m-5 8v4"/>
           </svg>
         </button>
+        <button type="button" data-view="usage" aria-label="Usage tracker" aria-controls="usage-sidebar usage">
+          <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M4 20h16M6 17v-5m6 5V5m6 12V9"/></svg>
+        </button>
         <button type="button" data-view="settings" aria-label="Settings" aria-controls="settings-sidebar settings">
           <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">
             <path d="M10.5 3h3l.6 2.7 2 .9 2.4-1.4 2.1 2.1-1.4 2.4.9 2 2.7.6v3l-2.7.6-.9 2 1.4 2.4-2.1 2.1-2.4-1.4-2 .9-.6 2.7h-3l-.6-2.7-2-.9-2.4 1.4-2.1-2.1 1.4-2.4-.9-2-2.7-.6v-3l2.7-.6.9-2-1.4-2.4 2.1-2.1 2.4 1.4 2-.9z" transform="translate(2 0) scale(.82)"/>
@@ -104,6 +107,10 @@
       </aside>
       <aside id="settings-sidebar" class="sidebar-panel" aria-labelledby="settings-sidebar-title" hidden>
         <h2 id="settings-sidebar-title" class="sidebar-title">Settings</h2>
+      </aside>
+      <aside id="usage-sidebar" class="sidebar-panel" aria-labelledby="usage-sidebar-title" hidden>
+        <h2 id="usage-sidebar-title" class="sidebar-title">Usage tracker</h2>
+        <p class="connector-note">Provider limits and your local budgets, by connector and model.</p>
       </aside>
     </div>
 
@@ -388,9 +395,9 @@
       <p class="connector-note">Sign in or set a default model in the CLI before running a task.</p>
       </div>
     </main>
-    <main id="settings" class="library" aria-labelledby="settings-title" hidden>
+    <main id="usage" class="library" aria-labelledby="usage-page-title" hidden>
       <div class="library-header">
-        <h1 id="settings-title">Settings</h1>
+        <h1 id="usage-page-title">Usage tracker</h1>
       </div>
       <section class="connector-card smart-settings-card" aria-labelledby="usage-title">
         <h2 id="usage-title">Connector usage</h2>
@@ -406,6 +413,19 @@
         <p id="quota-status" class="chat-status" role="status"></p>
         <div id="connector-usage"></div>
       </section>
+      <section class="connector-card smart-settings-card" aria-labelledby="usage-budget-title">
+        <h2 id="usage-budget-title">Local usage budgets</h2>
+        <p class="connector-note">Budgets are shared across a provider's models. OpenCode can use separate provider accounts such as opencode, opencode-go or ollama. Enter the known allowance and next reset when available; unknown reset times stay unknown. Existing model-specific budgets are labeled as exceptions and can be converted to a shared provider budget. Copilot request counts are a soft daily pacing estimate, not Microsoft's monthly premium-request meter. Freebuff uses timed task hours. Activity outside Honeycomb is not counted.</p>
+        <p class="connector-note">Token and cost estimates require the connector to report those values; missing reports are not proof of unused allowance. A request budget counts Honeycomb runs, which can each contain multiple model requests.</p>
+        <form id="usage-budget-form">
+          <div id="usage-budget-fields"></div>
+          <button type="submit" class="button button-primary">Save usage budgets</button>
+          <p id="usage-budget-status" role="status"></p>
+        </form>
+      </section>
+    </main>
+    <main id="settings" class="library" aria-labelledby="settings-title" hidden>
+      <div class="library-header"><h1 id="settings-title">Settings</h1></div>
       <section class="connector-card smart-settings-card" aria-labelledby="smart-settings-title">
         <h2 id="smart-settings-title">Smart routing</h2>
         <form id="smart-settings-form">
@@ -519,6 +539,8 @@
       <div class="workflow-actions">
         <button type="button" class="button" id="terminal-copy-model">Copy /model</button>
         <button type="button" class="button" id="terminal-copy-task">Copy task</button>
+        <button type="button" class="button" id="terminal-start-timer">Start task timer</button>
+        <button type="button" class="button" id="terminal-pause-timer">Pause task timer</button>
       </div>
     </aside>
   </body>

@@ -2,6 +2,7 @@ import { codex } from "../providers/codex.js";
 import { checkProvider, providerEnvironment } from "../providers/index.js";
 import type { ConnectorQuota, QuotaWindow } from "../shared/contracts.js";
 import { asRecord } from "../shared/records.js";
+import { quotaApplies } from "../shared/provider-usage.js";
 import { runJsonRpc } from "./json-rpc.js";
 
 const MAX_AGE = 5 * 60_000;
@@ -115,8 +116,9 @@ export function createConnectorQuotas(signal: AbortSignal) {
 export const QUOTA_WARNING_REMAINING = 15;
 
 function applicableWindows(quota: ConnectorQuota, model: string, now: number) {
-  if (quota.connector === "opencode" && !model.startsWith("opencode-go/")) return [];
-  return quota.windows.filter((window) => window.unit === "percent" &&
+  return quota.windows.filter((window) => !window.incomplete && window.unit === "percent" &&
+    quotaApplies(window, quota.connector, model) &&
+    (quota.connector !== "opencode" || model.startsWith("opencode-go/") || Boolean(window.models) || window.id.startsWith("local-")) &&
     (!window.models || window.models.includes(model)) &&
     (quota.connector !== "codex" || window.id.startsWith("codex:") || Boolean(window.models)) &&
     (window.resetsAt === undefined || window.resetsAt > now));

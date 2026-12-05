@@ -4,6 +4,7 @@ import type {
   WorkflowGateStep, WorkflowRun, WorkflowStep, WorkflowStepRun, WorkflowStepStatus,
 } from "../shared/contracts.js";
 import { asRecord } from "../shared/records.js";
+import { restoreUsageClock, setUsageClock } from "../shared/usage-clock.js";
 import {
   MAX_FREEBUFF_REPLY, MAX_GATE_FEEDBACK, MAX_HANDOFF, addRunUsage, cloneWorkflow, runSummary, workflowRequiresProject, workflowStepPrompt,
 } from "../shared/workflows.js";
@@ -61,6 +62,8 @@ export function createWorkflowRunner(options: {
   }
 
   function touch(run: WorkflowRun) {
+    for (const step of run.steps) if (step.activeIntervals &&
+      (!["running", "waiting"].includes(run.status) || !["running", "waiting"].includes(step.status))) setUsageClock(step, false);
     run.revision++;
     options.publish?.(run);
     options.save?.(history);
@@ -431,6 +434,7 @@ export function createWorkflowRunner(options: {
     },
     /** Keep the previous session's record without pretending it is still running. */
     restore(saved: readonly WorkflowRun[]) {
+      for (const run of saved) for (const step of run.steps) restoreUsageClock(step);
       for (const run of saved) {
         if (!run || typeof run !== "object") continue;
         if (run.status === "running" || run.status === "waiting" || run.status === "stopping") {
@@ -487,7 +491,16 @@ export function createWorkflowRunner(options: {
         throw new Error(`Paste a Freebuff reply of 1 to ${MAX_FREEBUFF_REPLY.toLocaleString("en-US")} characters.`);
       }
       freebuffHandoffs.delete(runId);
+      const run = find(runId)!;
+      const record = stepOf(run, handoff.stepId);
+      if (record) setUsageClock(record, false);
       handoff.resolve(reply);
+    },
+    usageTimer(runId: string, stepId: string, active: boolean) {
+      requireFreebuffHandoff({ runId, stepId });
+      const run = find(runId)!;
+      setUsageClock(stepOf(run, stepId)!, active);
+      touch(run);
     },
     async shutdown() {
       const running = history.filter((run) => run.status === "running" || run.status === "waiting");

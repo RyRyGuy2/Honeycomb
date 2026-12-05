@@ -1,8 +1,10 @@
 import type {
   Connector, ConnectorQuota, FreebuffTerminalEvent, HoneycombApi, Run, RunUsage, SmartConnector, SmartSettings,
-  SmartBilling, SmartStrength, WorkflowRun,
+  SmartBilling, SmartStrength, UsageBudget, WorkflowRun,
 } from "../shared/contracts.js";
 import { addRunUsage } from "../shared/workflows.js";
+import { isCliProvider } from "../shared/editing.js";
+import { groupWorkerOptions, quotaApplies } from "../shared/provider-usage.js";
 
 interface TerminalInstance {
   options: { fontSize?: number };
@@ -81,6 +83,7 @@ export function createSmartUi(api: HoneycombApi, sources: {
   let quotaBusy = false;
   let settings: SmartSettings | undefined;
   let settingsBusy = false;
+  const usageModels = new Map<string, string[]>();
   const drafts = new Map<string, { reply: string; model: string; error: string; notice: string }>();
   const working = new Set<string>();
   const dialog = elem("freebuff-terminal-dialog");
@@ -166,13 +169,13 @@ export function createSmartUi(api: HoneycombApi, sources: {
           const minutes = meter.durationMinutes;
           const duration = meter.id.endsWith(":monthly") ? "Monthly" : minutes === 10_080 ? "Weekly"
             : minutes === 1_440 ? "Daily" : minutes && minutes % 60 === 0 ? `${minutes / 60}h` : minutes ? `${minutes} min` : "";
-          const remaining = meter.unit === "percent" ? `${formatNumber.format(meter.remaining)}%` : `${formatNumber.format(meter.remaining)} ${meter.unit}`;
+          const remaining = meter.incomplete ? "Unknown (usage reports missing)" : meter.unit === "percent" ? `${formatNumber.format(meter.remaining)}%` : `${formatNumber.format(meter.remaining)} ${meter.unit}`;
           const until = meter.resetsAt === undefined ? undefined : Math.ceil((meter.resetsAt - now) / 60_000);
           const countdown = until !== undefined && until > 0 && until < 1_440
             ? `in ${until >= 60 ? `${Math.floor(until / 60)}h ` : ""}${until % 60}m` : "";
           const reset = meter.resetsAt ? (until !== undefined && until <= 0 ? " · refresh for next reset"
             : ` · resets ${countdown || new Date(meter.resetsAt).toLocaleString()}`) : "";
-          const label = node("li", `${[meter.label, duration].filter(Boolean).join(" · ")} · ${remaining} left${reset}`);
+          const label = node("li", `${[meter.label, duration].filter(Boolean).join(" · ")} · ${remaining} left${reset}${meter.source === "estimated" ? " · Estimated from Honeycomb activity" : " · Provider reported"}${meter.soft ? " · Soft limit" : ""}`);
           if (meter.resetsAt) label.title = new Date(meter.resetsAt).toLocaleString();
           windows.append(label);
         }
@@ -181,6 +184,22 @@ export function createSmartUi(api: HoneycombApi, sources: {
         card.append(node("p", id === "freebuff" ? "Check current allowance in Freebuff with /model." : "Quota unavailable.", "connector-note"));
       }
       if (quota?.checkedAt) card.append(node("p", `${quota.status === "stale" ? "Stale · last checked" : "Last checked"} ${new Date(quota.checkedAt).toLocaleString()}`, "connector-note"));
+      if (quota?.observations?.length) {
+        const history = node("details"); history.append(node("summary", "Observed limits and resets"));
+        for (const observation of quota.observations) history.append(node("p", `${observation.model} · limit hit ${new Date(observation.exhaustedAt).toLocaleString()} · ${observation.resetObservedAt ? `working again by ${new Date(observation.resetObservedAt).toLocaleString()}` : "next reset unknown unless configured"}`, "connector-note"));
+        card.append(history);
+      }
+      const models = usageModels.get(id) ?? [];
+      if (models.length) {
+        const details = node("details"); details.append(node("summary", `${models.length} models`));
+        const list = node("ul", undefined, "quota-windows");
+        for (const model of models) {
+          const meters = quota?.windows.filter((window) => window.models && window.unit === "percent" && quotaApplies(window, id, model)) ?? [];
+          const known = meters.filter((window) => !window.incomplete && (!window.resetsAt || window.resetsAt > now));
+          list.append(node("li", `${model}${known.length ? ` · model-specific limit: ${formatNumber.format(Math.min(...known.map((window) => window.remaining)))}% remaining` : ""}`));
+        }
+        details.append(list); card.append(details);
+      }
       const selected = activity.filter((entry) => entry.connector === id && entry.at >= threshold);
       if (!selected.length) {
         card.append(node("p", "No Honeycomb activity in this period.", "connector-note"));
@@ -222,6 +241,11 @@ export function createSmartUi(api: HoneycombApi, sources: {
     status.textContent = "Checking connector quota…";
     try {
       quotas = await api.connectorQuotas(force);
+      await Promise.allSettled(sources.connectors().filter((connector) => connector.status === "detected" && isCliProvider(connector.id)).map(async (connector) => {
+        const catalog = await api.listModels(connector.id);
+        usageModels.set(connector.id, catalog.models.filter((model) => model.available).map((model) => model.id));
+      }));
+      if (settings) usageModels.set("freebuff", settings.strengths.filter((entry) => entry.connector === "freebuff").map((entry) => entry.model));
       status.textContent = "";
     } catch (error) {
       status.textContent = errorText(error);
@@ -235,6 +259,7 @@ export function createSmartUi(api: HoneycombApi, sources: {
   function renderSettings() {
     const state = settings;
     if (!state) return;
+    renderBudgets();
     const fields = elem("smart-settings-fields");
     const ordering = node("ol", undefined, "smart-connector-order");
     for (const [index, id] of state.order.entries()) {
@@ -341,8 +366,21 @@ export function createSmartUi(api: HoneycombApi, sources: {
       control.setAttribute("aria-valuetext", modes[state.agentControl]);
     });
     control.setAttribute("aria-valuetext", modes[state.agentControl ?? 1]);
+    const auto = node("input");
+    auto.type = "checkbox";
+    auto.checked = state.agentControl === 2;
+    const autoLabel = node("label");
+    autoLabel.append(auto, document.createTextNode(" Auto select best option"));
+    auto.addEventListener("change", () => { state.agentControl = auto.checked ? 2 : 1; renderSettings(); });
+    const timeout = node("select", undefined, "connector-input");
+    for (const minutes of [5, 10, 15, 20, 30]) {
+      const option = node("option", `${minutes} minutes`); option.value = String(minutes * 60_000); timeout.append(option);
+    }
+    timeout.value = String(state.workerTimeoutMs ?? 15 * 60_000);
+    timeout.addEventListener("change", () => { state.workerTimeoutMs = Number(timeout.value); });
     fields.replaceChildren(
-      field("Agent control", control), controlLabel,
+      autoLabel, field("Agent control", control), controlLabel,
+      field("Smart worker time limit", timeout),
       node("p", "Smart proposes capable free or local agents to save paid usage. By default, each launch waits for your approval. Save to apply this setting to new Smart runs.", "connector-note"),
       node("h3", "Connector order"), ordering, field("Freebuff preference", policy), overageLabel,
       node("h3", "Model preferences"), strengthList,
@@ -364,6 +402,58 @@ export function createSmartUi(api: HoneycombApi, sources: {
         renderSettings();
       }),
     );
+  }
+
+  function renderBudgets() {
+    const state = settings;
+    if (!state) return;
+    const container = elem("usage-budget-fields");
+    const rows = (state.usageBudgets ?? []).map((budget, index) => {
+      const row = node("fieldset", undefined, "smart-usage-card");
+      row.append(node("legend", `${connectorNames[budget.connector]} · ${budget.provider || "Shared provider allowance"}${budget.model ? ` · model exception: ${budget.model}` : ""}`));
+      const select = (title: string, values: readonly string[], current: string, change: (value: string) => void) => {
+        const input = node("select", undefined, "connector-input");
+        for (const value of values) { const option = node("option", value); option.value = value; input.append(option); }
+        input.value = current;
+        input.addEventListener("change", () => change(input.value));
+        row.append(field(title, input));
+      };
+      const number = (title: string, current: number, change: (value: number) => void) => {
+        const input = node("input", undefined, "connector-input"); input.type = "number"; input.min = "0"; input.step = "any"; input.value = String(current);
+        input.addEventListener("input", () => change(Number(input.value))); row.append(field(title, input));
+      };
+      if (budget.connector === "opencode") {
+        const provider = node("input", undefined, "connector-input"); provider.value = budget.provider ?? "";
+        provider.placeholder = "opencode, opencode-go, ollama, anthropic… (blank shares across this connector)";
+        provider.addEventListener("input", () => { budget.provider = provider.value.trim() || undefined; });
+        row.append(field("Provider account", provider));
+      }
+      if (budget.model) row.append(button("Share this budget across the provider's models", () => {
+        budget.provider ??= budget.connector === "opencode" ? budget.model.split("/")[0] : budget.connector;
+        budget.model = ""; renderBudgets();
+      }));
+      select("Unit", ["requests", "tokens", "credits", "usd", "hours"], budget.unit, (value) => { budget.unit = value as UsageBudget["unit"]; if (value === "credits") budget.tokensPerCredit ??= 1; });
+      number("Tokens per credit (required for credit estimates)", budget.tokensPerCredit ?? 1, (value) => { budget.tokensPerCredit = value; });
+      number("Allowance", budget.limit, (value) => { budget.limit = value; });
+      number("Already used at tracking start", budget.used, (value) => { budget.used = value; });
+      select("Reset", ["manual", "day", "month"], budget.period, (value) => { budget.period = value as UsageBudget["period"]; });
+      select("Reset timezone", ["local", "utc"], budget.timezone, (value) => { budget.timezone = value as UsageBudget["timezone"]; });
+      const reset = node("input", undefined, "connector-input"); reset.type = "datetime-local";
+      if (budget.resetsAt) { const date = new Date(budget.resetsAt); reset.value = new Date(date.getTime() - date.getTimezoneOffset() * 60_000).toISOString().slice(0, 16); }
+      reset.addEventListener("change", () => { budget.resetsAt = reset.value ? new Date(reset.value).getTime() : undefined; });
+      row.append(field("Known next reset (manual periods only; leave blank if unknown)", reset));
+      row.append(button("Start tracking now / acknowledge reset", () => { budget.since = Date.now(); budget.used = 0; budget.resetsAt = undefined; renderBudgets(); }),
+        button("Remove budget", () => { state.usageBudgets?.splice(index, 1); renderBudgets(); }));
+      return row;
+    });
+    const connector = node("select", undefined, "connector-input");
+    for (const [id, name] of Object.entries(connectorNames)) { const option = node("option", name); option.value = id; connector.append(option); }
+    container.replaceChildren(...rows, field("Connector", connector), button("Add usage budget", () => {
+      const id = connector.value as SmartConnector;
+      (state.usageBudgets ??= []).push({ connector: id, provider: id, model: "", unit: id === "freebuff" ? "hours" : "requests", limit: 1,
+        used: 0, since: Date.now(), period: id === "github-copilot" ? "day" : "manual", timezone: "local" });
+      renderBudgets();
+    }));
   }
 
   function resizeTerminal(session: TerminalSession) {
@@ -538,10 +628,71 @@ export function createSmartUi(api: HoneycombApi, sources: {
     } else if (run.smart.proposedTask && pending.kind === "question") {
       const proposal = run.smart.proposedTask;
       section.append(node("p", pending.question, "workflow-note"));
-      section.append(node("p", `${proposal.connector ?? "Suggested connector"} · ${proposal.model || "default model"} · ${proposal.mode}${proposal.edit ? " · Edit in worktree" : " · Read-only"}`, "workflow-note"));
+      section.append(node("p", run.smart.workerOptions
+        ? `${proposal.mode === "code" ? "Project task" : "Chat task"}${proposal.edit ? " · Edit in worktree" : " · Read-only"}`
+        : `${proposal.connector ?? "Suggested connector"} · ${proposal.model || "default model"} · ${proposal.mode}${proposal.edit ? " · Edit in worktree" : " · Read-only"}`, "workflow-note"));
       const details = node("details");
       details.append(node("summary", "Agent task"), node("p", proposal.prompt, "workflow-note"));
       section.append(details);
+      if (run.smart.workerOptions) {
+        const filter = node("input", undefined, "connector-input");
+        filter.type = "search";
+        filter.placeholder = "Filter providers or models";
+        const cards: Array<{ card: HTMLElement; search: string }> = [];
+        filter.addEventListener("input", () => {
+          for (const { card, search } of cards) card.hidden = !search.includes(filter.value.toLowerCase());
+        });
+        section.append(field("Find a provider", filter));
+        for (const group of groupWorkerOptions(run.smart.workerOptions)) {
+          const card = node("article", undefined, "smart-provider-choice");
+          const name = `${connectorNames[group.connector]}${group.connector === "opencode" ? ` · ${group.provider}` : ""}`;
+          card.append(node("h3", name));
+          const quota = group.options[0]?.quota;
+          const shared = quota?.windows.filter((window) => !window.models && group.options.some((choice) => quotaApplies(window, choice.connector, choice.model))) ?? [];
+          const formatMeter = (window: typeof shared[number]) => {
+            const reset = window.resetsAt ? `; resets ${new Date(window.resetsAt).toLocaleString()}` : "; reset unknown";
+            return `${window.label} · ${window.incomplete ? "usage unknown (missing reports)" : `${formatNumber.format(window.remaining)}${window.unit === "percent" ? "%" : ` ${window.unit}`} remaining`}${window.source === "estimated" ? " (estimated)" : ""}${window.soft ? " (soft budget)" : ""}${reset}`;
+          };
+          const allowance = node("p", shared.length ? shared.map(formatMeter).join(" · ") : "Provider usage unknown", "connector-note");
+          card.append(allowance);
+          if (quota?.status === "stale") card.append(node("p", "Usage data is stale. Refresh before relying on it.", "connector-note"));
+          const models = node("select", undefined, "connector-input");
+          models.setAttribute("aria-label", `${name} model`);
+          for (const choice of group.options) {
+            const option = node("option", `${choice.model || "CLI default"}${choice.self ? " (current model)" : ""}${choice.available ? "" : " — unavailable"}`);
+            option.value = choice.model;
+            option.disabled = !choice.available;
+            models.append(option);
+          }
+          const preferred = group.options.find((choice) => choice.available && choice.connector === proposal.connector && (!proposal.model || choice.model === proposal.model))
+            ?? group.options.find((choice) => choice.available && choice.self) ?? group.options.find((choice) => choice.available) ?? group.options[0]!;
+          models.value = preferred.model;
+          models.disabled = busy || !group.options.some((choice) => choice.available);
+          const detail = node("p", "", "connector-note");
+          const launch = button("", () => {
+            const choice = group.options.find((choice) => choice.model === models.value);
+            if (!choice?.available) return;
+            execute(() => api.selectSmartWorker({ runId: run.id, connector: choice.connector, model: choice.model, revision: run.revision }), true);
+          });
+          const update = () => {
+            const choice = group.options.find((choice) => choice.model === models.value)!;
+            const specific = choice.quota?.windows.filter((window) => window.models && quotaApplies(window, choice.connector, choice.model)) ?? [];
+            detail.textContent = specific.map(formatMeter).join(" · ");
+            detail.hidden = !specific.length;
+            launch.textContent = choice.self ? "Do it myself" : `Delegate to ${connectorNames[choice.connector]}`;
+            launch.disabled = busy || !choice.available;
+            launch.title = choice.reason;
+          };
+          models.addEventListener("change", update);
+          update();
+          card.append(field("Model", models), detail, launch);
+          cards.push({ card, search: `${name} ${group.options.map((choice) => choice.model).join(" ")}`.toLowerCase() });
+          actions.append(card);
+        }
+        actions.append(button("Refresh provider choices", () => execute(() => api.answerSmart({ runId: run.id, answer: "Refresh worker options" }), true)));
+        section.append(actions, notice, error);
+        return section;
+      }
       const approve = button("Approve agent", () => execute(() => api.answerSmart({ runId: run.id, answer: "Approve agent" }), true));
       approve.classList.add("button-primary");
       approve.disabled = busy;
@@ -577,6 +728,8 @@ export function createSmartUi(api: HoneycombApi, sources: {
             : "Task copied. Paste and send it in Freebuff.";
         });
         actions.append(
+          button("Start task timer", () => execute(() => api.freebuffUsageTimer({ runId: run.id, active: true }))),
+          button("Pause task timer", () => execute(() => api.freebuffUsageTimer({ runId: run.id, active: false }))),
           button("Open Freebuff", () => execute(() => openTerminal(run.id, model, undefined, pending.stepId))),
           button("Copy /model", () => copyText("model")),
           button("Copy task", () => copyText("task")),
@@ -655,9 +808,27 @@ export function createSmartUi(api: HoneycombApi, sources: {
   renderTerminalTabs();
   elem("usage-period").addEventListener("change", renderUsage);
   elem("refresh-quotas").addEventListener("click", () => void refreshQuota(true));
+  for (const [id, active] of [["terminal-start-timer", true], ["terminal-pause-timer", false]] as const) {
+    elem(id).addEventListener("click", () => {
+      if (!terminal) return;
+      void api.freebuffUsageTimer({ runId: terminal.runId, stepId: terminal.stepId, active })
+        .then(() => { terminalStatus.textContent = active ? "Task timer running. Pause it when Freebuff stops working." : "Task timer paused."; })
+        .catch((error) => { terminalStatus.textContent = errorText(error); });
+    });
+  }
   window.setInterval(() => {
-    if (!elem("settings").hidden) renderUsage();
+    if (!elem("usage").hidden) renderUsage();
   }, 60_000);
+  elem("usage-budget-form").addEventListener("submit", (event) => {
+    event.preventDefault();
+    if (!settings || settingsBusy) return;
+    settingsBusy = true;
+    const status = elem("usage-budget-status");
+    status.textContent = "Saving budgets…";
+    void api.saveSmartSettings(settings).then(async (saved) => {
+      settings = saved; renderBudgets(); await refreshQuota(false); status.textContent = "Usage budgets saved.";
+    }).catch((error) => { status.textContent = errorText(error); }).finally(() => { settingsBusy = false; });
+  });
   elem("smart-settings-form").addEventListener("submit", (event) => {
     event.preventDefault();
     if (!settings || settingsBusy) return;

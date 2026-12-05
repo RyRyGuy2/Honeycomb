@@ -970,6 +970,14 @@ body.resizing-details { cursor: col-resize; user-select: none; }
 .workflow-status[data-status="failed"] { border-color: var(--accent-hover); color: var(--accent-hover); }
 .workflow-status[data-status="cancelled"], .workflow-status[data-status="interrupted"] { color: var(--muted); }
 .workflow-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.gate-controls .workflow-actions:has(> button:nth-child(5)) { display: grid; grid-template-columns: 1fr; }
+.gate-controls .workflow-actions > button { white-space: normal; text-align: left; }
+#usage-budget-fields { display: grid; gap: 16px; margin-bottom: 16px; }
+#usage-budget-fields fieldset { display: grid; gap: 10px; min-width: 0; }
+.smart-provider-choice { border: 1px solid var(--border); border-radius: 8px; padding: 12px; display: grid; gap: 10px; min-width: 0; }
+.smart-provider-choice h3, .smart-provider-choice p { margin: 0; }
+.smart-provider-choice .connector-input { width: 100%; min-width: 0; }
+.gate-controls .workflow-actions:has(> .smart-provider-choice) { display: grid; grid-template-columns: 1fr; width: 100%; }
 .workflow-error {
   padding: 8px 10px;
   border: 1px solid var(--accent-hover);

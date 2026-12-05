@@ -358,9 +358,9 @@ test("an unavailable approved worker asks for a new choice without proposing rep
   const id = smart.start(request, undefined, "[]", parseSmartSettings(undefined));
   await waitFor(() => smart.find(id)?.status === "waiting" && !smart.busy());
   entries.splice(0, 1);
-  smart.answer(id, "Approve agent");
+  await smart.answer(id, "Select worker 0");
   await waitFor(() => smart.find(id)?.status === "waiting" && !smart.busy());
-  assert.match(smart.find(id).smart.pending.question, /approved worker is unavailable/i);
+  assert.match(smart.find(id).smart.pending.question, /unavailable or out of usage/i);
   assert.equal(requests.length, 1);
   assert.equal(smart.find(id).steps.length, 0);
 });
@@ -373,9 +373,9 @@ test("a failed unavailable worker is not proposed again and its error remains vi
   ]);
   const id = smart.start({ ...request, access: "edit" }, { name: "Project", path: "C:/example" }, "[]", parseSmartSettings(undefined));
   await waitFor(() => smart.find(id)?.status === "waiting" && !smart.busy());
-  smart.answer(id, "Approve agent");
+  await smart.answer(id, "Select worker 0");
   await waitFor(() => smart.find(id)?.status === "waiting" && !smart.busy());
-  assert.equal(smart.find(id).smart.proposedTask.connector, "codex");
+  assert.equal(smart.find(id).smart.workerOptions.find((option) => option.available).connector, "codex");
   assert.match(smart.find(id).steps[0].detail, /executable not found/);
   assert.match(requests[2].prompt, /executable not found/);
 });
@@ -402,9 +402,9 @@ test("authentication failure excludes the disconnected worker from the next prop
   ]);
   const id = smart.start({ ...request, access: "edit" }, { name: "Project", path: "C:/example" }, "[]", parseSmartSettings(undefined));
   await waitFor(() => smart.find(id)?.status === "waiting" && !smart.busy());
-  smart.answer(id, "Approve agent");
+  await smart.answer(id, "Select worker 0");
   await waitFor(() => smart.find(id)?.status === "waiting" && !smart.busy());
-  assert.equal(smart.find(id).smart.proposedTask.connector, "codex");
+  assert.equal(smart.find(id).smart.workerOptions.find((option) => option.available).connector, "codex");
   assert.match(smart.find(id).steps[0].detail, /Authentication required/);
 });
 
@@ -452,8 +452,8 @@ test("Smart defaults to proposing agents and launches only the approved worker",
   await waitFor(() => smart.find(id)?.status === "waiting");
   assert.equal(requests.length, 1);
   assert.ok(smart.find(id).smart.proposedTask);
-  assert.match(smart.find(id).smart.pending.question, /save paid usage/);
-  smart.answer(id, "Approve agent");
+  assert.match(smart.find(id).smart.pending.question, /do the work myself, or delegate/);
+  await smart.answer(id, "Select worker 0");
   await waitFor(() => smart.find(id)?.status === "completed");
   assert.equal(requests.length, 2);
   assert.equal(smart.find(id).smart.reply, "Approved work done");
@@ -467,6 +467,128 @@ test("declining a proposal does not launch its worker", async () => {
   await waitFor(() => smart.find(id)?.status === "completed");
   assert.equal(requests.length, 2);
   assert.equal(smart.find(id).steps.length, 0);
+});
+
+test("explicit Copilot connector and model cannot be replaced by a cheaper OpenCode route", async () => {
+  const entries = [...catalog, connector("github-copilot", "copilot-model")];
+  const { smart, requests } = service([task({ mode: "code", edit: true, finishWithReply: true }), "Built with Copilot"], entries);
+  const id = smart.start({ ...request, goal: "Use github copilot copilot-model to build Snake", access: "edit" },
+    { name: "Project", path: "C:/example" }, "[]", parseSmartSettings({ agentControl: 2 }));
+  await waitFor(() => smart.find(id)?.status === "completed");
+  assert.equal(requests[1].providerId, "github-copilot");
+  assert.equal(requests[1].modelOverride, "copilot-model");
+});
+
+test("an explicit exhausted route offers alternatives instead of silently replacing it", async () => {
+  const entries = [catalog[0], { ...catalog[1], quota: quota("codex", 0) }];
+  const { smart, requests } = service([task({ connector: "codex", model: "codex-max" })], entries);
+  const id = smart.start(request, undefined, "[]", parseSmartSettings({ agentControl: 2 }));
+  await waitFor(() => smart.find(id)?.status === "waiting" && !smart.busy());
+  assert.equal(requests.length, 1);
+  assert.ok(smart.find(id).smart.workerOptions.some((option) => option.connector === "opencode" && option.available));
+  assert.equal(smart.find(id).smart.workerOptions.find((option) => option.connector === "codex").available, false);
+});
+
+test("do it myself launches the current orchestrator model with the task's project access", async () => {
+  const { smart, requests } = service([task({ mode: "code", edit: true, finishWithReply: true }), "Completed myself"]);
+  const id = smart.start({ ...request, access: "edit", orchestrator: { connector: "codex", model: "codex-max", effort: "high" } },
+    { name: "Project", path: "C:/example" }, "[]", parseSmartSettings(undefined));
+  await waitFor(() => smart.find(id)?.status === "waiting" && !smart.busy());
+  const index = smart.find(id).smart.workerOptions.findIndex((option) => option.self);
+  assert.ok(index >= 0);
+  await smart.answer(id, `Select worker ${index}`);
+  await waitFor(() => smart.find(id)?.status === "completed" && !smart.busy());
+  assert.equal(requests[1].providerId, "codex");
+  assert.equal(requests[1].modelOverride, "codex-max");
+  assert.equal(requests[1].edit, true);
+});
+
+test("Copilot's soft daily pacing excludes automatic selection but permits an explicit override", () => {
+  const entry = connector("github-copilot", "copilot-model");
+  entry.quota = { connector: "github-copilot", status: "available", windows: [{ id: "local-budget:0", unit: "percent", remaining: 0, soft: true }] };
+  assert.equal(smartCandidates(state(), [entry], task()).length, 0);
+  assert.equal(smartCandidates(state(), [entry], task({ connector: "github-copilot", model: "copilot-model" }))[0].model, "copilot-model");
+});
+
+test("mid-task exhaustion pauses even in automatic mode, preserves the worktree and resumes the selected route", async () => {
+  const worktree = { id: "partial", path: "C:/partial", state: "active" };
+  const { smart, requests } = service([task({ mode: "code", edit: true, finishWithReply: true }),
+    { run: { status: "failed", worktree, events: [{ type: "error", text: "Usage limit reached" }] } }, "Finished partial work" ]);
+  const id = smart.start({ ...request, access: "edit" }, { name: "Project", path: "C:/example" }, "[]", parseSmartSettings({ agentControl: 2 }));
+  await waitFor(() => smart.find(id)?.status === "waiting" && !smart.busy());
+  assert.equal(requests.length, 2);
+  assert.match(smart.find(id).smart.pending.question, /ran out of usage/);
+  const index = smart.find(id).smart.workerOptions.findIndex((option) => option.connector === "codex" && option.available);
+  await smart.answer(id, `Select worker ${index}`);
+  await waitFor(() => smart.find(id)?.status === "completed" && !smart.busy());
+  assert.equal(requests[2].providerId, "codex");
+  assert.equal(requests[2].worktreeId, "partial");
+  assert.match(requests[2].prompt, /Inspect existing changes/);
+});
+
+test("structured selections log route names and never leak worker numbers to the coordinator", async () => {
+  const { smart, requests } = service([task(), "Worker result", { action: "finish", reply: "Done" }]);
+  const id = smart.start(request, undefined, "[]", parseSmartSettings(undefined));
+  await waitFor(() => smart.find(id)?.status === "waiting" && !smart.busy());
+  const run = smart.find(id);
+  smart.selectWorker(id, "codex", "codex-max", run.revision);
+  await waitFor(() => smart.find(id)?.status === "completed" && !smart.busy());
+  assert.equal(requests[1].providerId, "codex");
+  assert.match(requests[2].prompt, /Selected connector: codex/);
+  assert.doesNotMatch(requests[2].prompt, /Select worker \d+/);
+});
+
+test("numbered selections from old pickers cannot become model instructions after restore", async () => {
+  const { smart, requests } = service([{ action: "ask", reply: "Which connector?" }]);
+  const id = smart.start(request, undefined, "[]", parseSmartSettings(undefined));
+  await waitFor(() => smart.find(id)?.status === "waiting" && !smart.busy());
+  await assert.rejects(() => smart.answer(id, "Select worker 18"), /expired/);
+  assert.equal(requests.length, 1);
+  assert.equal(smart.find(id).smart.pending.question, "Which connector?");
+});
+
+test("a stale structured choice cannot launch a different route", async () => {
+  const { smart, requests } = service([task()]);
+  const id = smart.start(request, undefined, "[]", parseSmartSettings(undefined));
+  await waitFor(() => smart.find(id)?.status === "waiting" && !smart.busy());
+  assert.throws(() => smart.selectWorker(id, "codex", "codex-max", smart.find(id).revision - 1), /choices changed/);
+  assert.throws(() => smart.selectWorker(id, "codex", "not-a-model", smart.find(id).revision), /unavailable/);
+  assert.equal(requests.length, 1);
+});
+
+test("runtime limits offer continuation on the saved worktree without claiming quota exhaustion", async () => {
+  const worktree = { id: "timeout-tree", path: "C:/timeout-tree", state: "active" };
+  const { smart, requests } = service([task({ mode: "code", edit: true, finishWithReply: true }),
+    { run: { status: "failed", worktree, events: [{ type: "error", text: "The run reached its five-minute limit." }] } }, "Finished" ]);
+  const id = smart.start({ ...request, access: "edit" }, { name: "Project", path: "C:/example" }, "[]", parseSmartSettings({ agentControl: 2, workerTimeoutMs: 300000 }));
+  await waitFor(() => smart.find(id)?.status === "waiting" && !smart.busy());
+  assert.match(smart.find(id).smart.pending.question, /not a provider usage limit/);
+  assert.ok(smart.find(id).smart.workerOptions.find((choice) => choice.connector === "opencode").available);
+  smart.selectWorker(id, "opencode", "opencode-go/fast-flash", smart.find(id).revision);
+  await waitFor(() => smart.find(id)?.status === "completed" && !smart.busy());
+  assert.equal(requests[2].worktreeId, "timeout-tree");
+  assert.match(requests[2].prompt, /Inspect existing changes/);
+  assert.doesNotMatch(requests[2].prompt, /Select worker \d+/);
+});
+
+test("restoring an orphaned worker-number question recovers provider choices and partial work", async () => {
+  const first = service([task({ mode: "code", edit: true })]);
+  const id = first.smart.start({ ...request, access: "edit" }, { name: "Project", path: "C:/example" }, "[]", parseSmartSettings(undefined));
+  await waitFor(() => first.smart.find(id)?.status === "waiting" && !first.smart.busy());
+  const saved = structuredClone(first.smart.find(id));
+  saved.worktree = { id: "recovered", path: "C:/recovered", state: "active" };
+  delete saved.smart.proposedTask;
+  delete saved.smart.workerOptions;
+  saved.smart.answer = "Answer: Select worker 18";
+  saved.smart.pending = { kind: "question", question: "Which connector and model does worker 18 refer to?" };
+  const restored = service([]);
+  restored.smart.restore([saved]);
+  assert.match(restored.smart.find(id).smart.proposedTask.prompt, /Inspect and preserve existing changes/);
+  assert.doesNotMatch(restored.smart.find(id).smart.answer, /Select worker 18/);
+  assert.equal(restored.smart.find(id).worktree.id, "recovered");
+  await restored.smart.answer(id, "Refresh worker options");
+  assert.ok(restored.smart.find(id).smart.workerOptions.length);
+  assert.equal(restored.requests.length, 0);
 });
 
 test("disabled agents cannot launch workers and direct answers need no approval", async () => {

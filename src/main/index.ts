@@ -24,6 +24,8 @@ import { FREEBUFF_EXPORT_PATTERN, findFreebuffCommand, findFreebuffTerminal, fin
 import { createFreebuffSessions } from "../service/freebuff-session.js";
 import { createFreebuffHelper } from "./freebuff-helper.js";
 import { createConnectorQuotas, quotaWarning } from "../service/connector-quota.js";
+import { estimatedQuota } from "../service/usage-budgets.js";
+import { createUsageLedger } from "../service/usage-ledger.js";
 import { createRunService } from "../service/runs.js";
 import { createSmartWorkflows } from "../service/smart-workflow.js";
 import { parseSmartSettings } from "../service/smart-routing.js";
@@ -59,6 +61,7 @@ const RENDERER_ASSETS = new Map<string, readonly [filename: string, contentType:
   ["/smart.js", ["smart.js", "text/javascript"]],
   ["/workflow-graph.js", ["workflow-graph.js", "text/javascript"]],
   ["/graph-layout-persistence.js", ["graph-layout-persistence.js", "text/javascript"]],
+  ["/agent-graph-view.js", ["agent-graph-view.js", "text/javascript"]],
   ["/xterm.js", ["xterm.js", "text/javascript"]],
   ["/xterm.css", ["xterm.css", "text/css"]],
   ["/shared/connectors.js", ["../shared/connectors.js", "text/javascript"]],
@@ -70,6 +73,8 @@ const RENDERER_ASSETS = new Map<string, readonly [filename: string, contentType:
   ["/shared/checkpoints.js", ["../shared/checkpoints.js", "text/javascript"]],
   ["/shared/workflows.js", ["../shared/workflows.js", "text/javascript"]],
   ["/shared/workflow-graph.js", ["../shared/workflow-graph.js", "text/javascript"]],
+  ["/shared/agent-graph.js", ["../shared/agent-graph.js", "text/javascript"]],
+  ["/shared/provider-usage.js", ["../shared/provider-usage.js", "text/javascript"]],
   ["/markdown-it.js", ["markdown-it.js", "text/javascript"]],
   ["/honeycomb-logo.svg", ["honeycomb-logo.svg", "image/svg+xml"]],
 ]);
@@ -173,7 +178,10 @@ function send(channel: string, value: unknown) {
   if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send(channel, value);
 }
 
+const usageLedger = createUsageLedger(() => join(app.getPath("userData"), "usage-ledger.json"));
 const runs = createRunService((run) => {
+  usageLedger.recordRun(run);
+  if (run.revision === 1 || run.finishedAt) void usageLedger.save().catch(() => undefined);
   send("honeycomb:run-changed", run);
   if (run.revision === 1 || run.finishedAt) void workspace.save(workspaceState());
   if (run.revision === 1 || run.finishedAt) saveCheckpoint(run);
@@ -286,7 +294,17 @@ const freebuffSessions = createFreebuffSessions({
         } catch (error) { console.error("Could not show the Freebuff task notification", error); }
       }
     }
-    if (event.state === "closed") freebuffTerminalRuns.delete(event.id);
+    if (event.state === "closed") {
+      try {
+        if (smartWorkflows.find(runId)) smartWorkflows.usageTimer(runId, false);
+        else {
+          const run = workflowRuns.find(runId);
+          const step = run?.steps.find((step) => step.status === "waiting" && run.definition.steps.some((definition) => definition.id === step.stepId && definition.kind === "agent" && definition.providerId === "freebuff"));
+          if (step) workflowRuns.usageTimer(runId, step.stepId, false);
+        }
+      } catch { /* The handoff may already have finished. */ }
+      freebuffTerminalRuns.delete(event.id);
+    }
   },
 });
 const smartNotifications = new Map<string, Notification>();
@@ -302,6 +320,8 @@ const workflowRuns = createWorkflowRunner({
   runs,
   save: (records) => { void workflowRunStore.save(records); },
   publish(run) {
+    usageLedger.recordWorkflow(run);
+    void usageLedger.save().catch(() => undefined);
     if (run.status !== "waiting" || !run.steps.some((step) => step.status === "waiting" && run.definition.steps.some((definition) => definition.id === step.stepId && definition.kind === "agent" && definition.providerId === "freebuff"))) {
       workflowNotifications.get(run.id)?.close();
       workflowNotifications.delete(run.id);
@@ -342,6 +362,8 @@ const smartWorkflows = createSmartWorkflows({
   canStart: () => !workflowRuns.hasActiveRun() && !quitting && !resetting,
   save: (records) => smartRunStore.save(records),
   publish(run) {
+    usageLedger.recordWorkflow(run);
+    void usageLedger.save().catch(() => undefined);
     if (run.smart?.pending?.kind !== "freebuff") {
       smartNotifications.get(run.id)?.close();
       smartNotifications.delete(run.id);
@@ -353,8 +375,8 @@ const smartWorkflows = createSmartWorkflows({
     try {
       if (!Notification.isSupported()) return;
       const notice = new Notification({
-        title: "Smart workflow waiting for Freebuff",
-        body: "Open Honeycomb when you’re ready to choose the model and send the task.",
+        title: run.smart?.pending?.kind === "freebuff" ? "Smart workflow waiting for Freebuff" : "Choose a model to continue",
+        body: run.smart?.pending?.kind === "question" ? run.smart.pending.question : "Open Honeycomb when you’re ready to choose the model and send the task.",
       });
       notice.on("click", () => showSmartWorkflow(run.id));
       notice.on("close", () => smartNotifications.delete(run.id));
@@ -453,7 +475,12 @@ async function smartCatalog(settings: SmartSettings, forceQuota = false): Promis
       models: models.map((id) => ({ id, name: id, available: true, online: true })),
     } });
   }
-  return Promise.all(entries.map(async (entry) => ({ ...entry, quota: await trackConnectorJob(quotas.get(entry.connector, forceQuota)) })));
+  return Promise.all(entries.map(async (entry) => ({ ...entry, quota: await connectorUsage(entry.connector, forceQuota) })));
+}
+
+async function connectorUsage(connector: import("../shared/contracts.js").SmartConnector, force = false) {
+  const reported = await trackConnectorJob(quotas.get(connector, force));
+  return estimatedQuota(connector, reported, smartSettings.usageBudgets ?? [], usageLedger.runs(), usageLedger.workflows());
 }
 
 function notifyWorkflowDefinitions() {
@@ -1296,8 +1323,17 @@ function registerHandlers() {
     return settings;
   });
   handle("connector-quotas", (force) => Promise.all(
-    CLI_PROVIDER_IDS.map((connector) => trackConnectorJob(quotas.get(connector, force === true))),
+    [...CLI_PROVIDER_IDS, "freebuff" as const].map((connector) => connectorUsage(connector, force === true)),
   ));
+  handle("freebuff-usage-timer", (value) => {
+    const { runId, stepId, active } = asRecord(value) ?? {};
+    if (typeof runId !== "string" || typeof active !== "boolean") throw new Error("Invalid usage timer.");
+    if (smartWorkflows.find(runId)) smartWorkflows.usageTimer(runId, active);
+    else {
+      if (typeof stepId !== "string") throw new Error("Choose a workflow step.");
+      workflowRuns.usageTimer(runId, stepId, active);
+    }
+  });
   handle("preview-smart", async (value) => {
     const { task, project, context } = await smartRequest(value);
     return smartWorkflows.preview(task, project, context, smartSettings);
@@ -1316,9 +1352,13 @@ function registerHandlers() {
     }
     smartWorkflows.message(runId, message);
   });
+  handle("select-smart-worker", (value) => {
+    const { runId, connector, model, revision } = asRecord(value) ?? {};
+    return smartWorkflows.selectWorker(runId, connector, model, revision);
+  });
   handle("answer-smart", (value) => {
     const { runId, answer } = asRecord(value) ?? {};
-    smartWorkflows.answer(runId, answer);
+    return smartWorkflows.answer(runId, answer);
   });
   handle("resume-smart", (id) => smartWorkflows.resume(id));
   handle("reroute-smart", (id) => {
@@ -1491,6 +1531,7 @@ app.whenReady().then(async () => {
   nativeTheme.themeSource = "dark";
   if (process.platform === "win32") app.setAppUserModelId(app.isPackaged ? "Honeycomb" : process.execPath);
   app.dock?.setIcon(APP_ICON);
+  await usageLedger.load().catch((error) => console.error("Could not read usage ledger", error));
   const saved = await workspace.load();
   if (saved) {
     projects = saved.projects;
@@ -1512,6 +1553,9 @@ app.whenReady().then(async () => {
   }
   workflowRuns.restore(savedWorkflows);
   smartWorkflows.restore(savedSmart);
+  for (const run of runs.history()) usageLedger.recordRun(run);
+  for (const run of [...workflowRuns.history(), ...smartWorkflows.history()]) usageLedger.recordWorkflow(run);
+  void usageLedger.save().catch(() => undefined);
   const savedGraphExecutions = await agentGraphs.listExecutions();
   for (const issue of savedGraphExecutions.issues) console.error("Could not read graph execution", issue.file, issue.error);
   graphExecutions.restore(savedGraphExecutions.executions.map((entry) => entry.data));
@@ -1570,7 +1614,7 @@ app.on("before-quit", (event) => {
     freebuffHelper.close();
     await Promise.allSettled([workflowRuns.shutdown(), smartWorkflows.shutdown(), graphExecutions.shutdown()]);
     await Promise.allSettled([runs.shutdown(), ...connectorJobs, ...graphJobs]);
-    await Promise.allSettled([workspace.flush(), workflowRunStore.flush(), smartRunStore.flush(), settingsWrites]);
+    await Promise.allSettled([workspace.flush(), workflowRunStore.flush(), smartRunStore.flush(), usageLedger.flush(), settingsWrites]);
     app.quit();
   })();
 });
