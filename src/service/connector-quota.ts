@@ -116,7 +116,7 @@ export function createConnectorQuotas(signal: AbortSignal) {
 export const QUOTA_WARNING_REMAINING = 15;
 
 function applicableWindows(quota: ConnectorQuota, model: string, now: number) {
-  return quota.windows.filter((window) => !window.incomplete && window.unit === "percent" &&
+  return quota.windows.filter((window) => !window.incomplete && !window.advisory && window.unit === "percent" &&
     quotaApplies(window, quota.connector, model) &&
     (quota.connector !== "opencode" || model.startsWith("opencode-go/") || Boolean(window.models) || window.id.startsWith("local-")) &&
     (!window.models || window.models.includes(model)) &&

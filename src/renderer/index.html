@@ -411,9 +411,29 @@
           </select></label>
           <button type="button" id="refresh-quotas" class="button">Refresh quota</button>
         </div>
-        <p class="connector-note">OpenCode Go quota uses OPENCODE_GO_API_KEY or OPENCODE_API_KEY from the app’s environment.</p>
+        <p class="connector-note">Reported balances come from the provider. Estimated and manual readings are advisory: they never block a connector. Unknown anchors stay unknown.</p>
         <p id="quota-status" class="chat-status" role="status"></p>
         <div id="connector-usage"></div>
+        <div class="workflow-actions">
+          <button type="button" id="export-usage-json" class="button">Export usage history</button>
+          <button type="button" id="export-usage-csv" class="button">Export CSV summary</button>
+          <button type="button" id="import-usage" class="button">Import usage history</button>
+        </div>
+        <p id="usage-export-status" class="chat-status" role="status"></p>
+      </section>
+      <section class="connector-card smart-settings-card" aria-labelledby="manual-reading-title">
+        <h2 id="manual-reading-title">Record a reading</h2>
+        <p class="connector-note">For allowances Honeycomb cannot read, record the balance or reset time the provider showed you. Manual readings are advisory and expire.</p>
+        <form id="manual-reading-form">
+          <div class="workflow-actions">
+            <label>Connector <input id="manual-connector" class="connector-input" required maxlength="100" placeholder="claude"></label>
+            <label>Allowance <input id="manual-label" class="connector-input" required maxlength="120" placeholder="Weekly window"></label>
+            <label>Remaining % <input id="manual-percent" class="connector-input" type="number" min="0" max="100" step="0.1"></label>
+            <label>Next reset <input id="manual-reset" class="connector-input" type="datetime-local"></label>
+          </div>
+          <button type="submit" class="button button-primary">Record reading</button>
+          <p id="manual-reading-status" role="status"></p>
+        </form>
       </section>
       <section class="connector-card smart-settings-card" aria-labelledby="usage-budget-title">
         <h2 id="usage-budget-title">Local usage budgets</h2>

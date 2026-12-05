@@ -20,7 +20,7 @@ test("factory reset clears app state on startup and preserves project and worktr
   await writeFile(join(workflows, "saved-workflow.json"), "workflow");
   await mkdir(join(userData, "agent-graphs", "definitions"), { recursive: true });
   await writeFile(join(userData, "agent-graphs", "definitions", "example.json"), "graph");
-  const files = ["workspace.json", "workflow-runs.json", "chat-connections.json", "chat-connections.json.tmp", "codex-model"];
+  const files = ["workspace.json", "workflow-runs.json", "chat-connections.json", "chat-connections.json.tmp", "codex-model", "usage-journal.jsonl"];
   for (const name of files) await writeFile(join(userData, name), "saved");
   let clears = 0;
   const clearBrowserData = async () => { clears++; };
@@ -31,7 +31,7 @@ test("factory reset clears app state on startup and preserves project and worktr
   assert.equal(await readFile(join(userData, "workspace.json"), "utf8"), "saved");
   await applyFactoryReset(userData, clearBrowserData);
   assert.equal(clears, 1);
-  for (const name of [...files, "agent-graphs", "connectors", "workflows"]) await assert.rejects(access(join(userData, name)), { code: "ENOENT" });
+  for (const name of [...files, "agent-graphs", "connectors", "workflows", "usage-backups"]) await assert.rejects(access(join(userData, name)), { code: "ENOENT" });
   assert.equal(await readFile(join(project, "project-file"), "utf8"), "project");
   assert.equal(await readFile(join(worktree, "worktree-file"), "utf8"), "worktree");
   await applyFactoryReset(userData, clearBrowserData);

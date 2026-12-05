@@ -23,6 +23,10 @@ const api: HoneycombApi = {
     return () => ipcRenderer.removeListener("honeycomb:connector-setup", listener);
   },
   freebuffUsageTimer: (request) => invoke("freebuff-usage-timer", request),
+  usageHistory: (query) => invoke("usage-history", query),
+  exportUsage: (format) => invoke("usage-export", format),
+  importUsage: () => invoke("usage-import"),
+  recordManualUsage: (request) => invoke("usage-record-manual", request),
   copyInstallCommand: (command) => invoke("copy-install-command", command),
   copyWorkflowCommand: (id) => invoke("copy-workflow-command", id),
   getState: () => invoke("state"),

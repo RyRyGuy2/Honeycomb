@@ -477,9 +477,35 @@ export interface QuotaWindow {
   durationMinutes?: number;
   models?: string[];
   provider?: string;
-  source?: "reported" | "estimated";
+  source?: "reported" | "estimated" | "manual";
   soft?: boolean;
   incomplete?: boolean;
+  /** Shown to the user but never used to block or rank routing (learned estimates, manual readings). */
+  advisory?: boolean;
+  /** How the number was obtained, for example the learned sample count and observed range. */
+  detail?: string;
+}
+
+export interface LearningCard {
+  poolId: string;
+  model: string;
+  state: "learning" | "provisional" | "estimated";
+  /** Eligible exhausted periods behind the estimate. */
+  samples: number;
+  meanTokens?: number;
+  minTokens?: number;
+  maxTokens?: number;
+  consumedTokens?: number;
+  percentRemaining: number | null;
+  conservativePercent: number | null;
+  exceeded: boolean;
+  incompleteUsage: boolean;
+  lowerBounds: number;
+  exclusions: Array<{ reason: string; count: number }>;
+  selectedModel?: string;
+  mixedModels: boolean;
+  periodEndsAt?: number;
+  sampleIds: string[];
 }
 
 export interface ConnectorQuota {
@@ -488,6 +514,18 @@ export interface ConnectorQuota {
   checkedAt?: number;
   windows: QuotaWindow[];
   observations?: Array<{ model: string; exhaustedAt: number; resetObservedAt?: number }>;
+  /** Reset schedule that can be stated without account data, recalculated on every read. */
+  schedule?: import("./quota-registry.js").ScheduleEntry[];
+  learning?: LearningCard[];
+}
+
+export interface ManualUsageObservation {
+  connector: string;
+  label: string;
+  remainingPercent?: number;
+  resetAt?: number;
+  model?: string;
+  note?: string;
 }
 
 export interface FreebuffTerminalEvent {
@@ -630,6 +668,10 @@ export interface IpcCalls {
   "save-agent-run-settings": (settings: import("./agent-runs.js").AgentRunSettings) => import("./agent-runs.js").AgentRunSettings;
   "connector-quotas": (refresh: boolean) => ConnectorQuota[];
   "freebuff-usage-timer": (request: { runId: string; stepId?: string; active: boolean }) => void;
+  "usage-history": (query: import("./usage-journal.js").HistoryQuery) => import("./usage-journal.js").DailyRollup[];
+  "usage-export": (format: "json" | "csv") => boolean;
+  "usage-import": () => { added: number; rejected: number } | undefined;
+  "usage-record-manual": (request: ManualUsageObservation) => void;
   "preview-smart": (request: SmartRunRequest) => { choice?: SmartChoice; reply?: string; orchestrator?: SmartOrchestrator };
   "start-smart": (request: SmartRunRequest) => string;
   "message-smart": (request: { runId: string; message: string }) => void;
@@ -738,6 +780,10 @@ export interface HoneycombApi {
   saveAgentRunSettings: Invoke<"save-agent-run-settings">;
   connectorQuotas: Invoke<"connector-quotas">;
   freebuffUsageTimer: Invoke<"freebuff-usage-timer">;
+  usageHistory: Invoke<"usage-history">;
+  exportUsage: Invoke<"usage-export">;
+  importUsage: Invoke<"usage-import">;
+  recordManualUsage: Invoke<"usage-record-manual">;
   previewSmart: Invoke<"preview-smart">;
   startSmart: Invoke<"start-smart">;
   messageSmart: Invoke<"message-smart">;

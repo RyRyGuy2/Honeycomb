@@ -1,5 +1,5 @@
 import type {
-  Connector, ConnectorQuota, FreebuffTerminalEvent, HoneycombApi, Run, RunUsage, SmartConnector, SmartSettings,
+  Connector, ConnectorQuota, FreebuffTerminalEvent, HoneycombApi, QuotaWindow, Run, RunUsage, SmartConnector, SmartSettings,
   SmartBilling, SmartStrength, UsageBudget, WorkflowRun,
 } from "../shared/contracts.js";
 import { addRunUsage } from "../shared/workflows.js";
@@ -64,6 +64,18 @@ function usageText(usage: RunUsage) {
     usage.cachedTokens === undefined ? "" : `${formatNumber.format(usage.cachedTokens)} cached`,
     usage.costUsd === undefined ? "" : `$${formatNumber.format(usage.costUsd)} reported cost`,
   ].filter(Boolean).join(" · ");
+}
+
+function sourceLabel(source: QuotaWindow["source"], advisory?: boolean, soft?: boolean) {
+  const base = source === "manual" ? " · Manual reading" : source === "estimated" ? " · Estimated from Honeycomb activity" : " · Provider reported";
+  return `${base}${advisory ? " · Advisory" : ""}${soft ? " · Soft limit" : ""}`;
+}
+
+/** Local time and UTC together, so a reset is never ambiguous. */
+function describeReset(at: number, now: number) {
+  const minutes = Math.ceil((at - now) / 60_000);
+  const countdown = minutes > 0 && minutes < 1_440 ? ` (in ${minutes >= 60 ? `${Math.floor(minutes / 60)}h ` : ""}${minutes % 60}m)` : "";
+  return `${new Date(at).toLocaleString()}${countdown} · ${new Date(at).toISOString().replace(".000Z", "Z")}`;
 }
 
 type Activity = { name: string; connector: string; model: string; at: number; usage: RunUsage };
@@ -178,13 +190,52 @@ export function createSmartUi(api: HoneycombApi, sources: {
             ? `in ${until >= 60 ? `${Math.floor(until / 60)}h ` : ""}${until % 60}m` : "";
           const reset = meter.resetsAt ? (until !== undefined && until <= 0 ? " · refresh for next reset"
             : ` · resets ${countdown || new Date(meter.resetsAt).toLocaleString()}`) : "";
-          const label = node("li", `${[meter.label, duration].filter(Boolean).join(" · ")} · ${remaining} left${reset}${meter.source === "estimated" ? " · Estimated from Honeycomb activity" : " · Provider reported"}${meter.soft ? " · Soft limit" : ""}`);
+          const source = sourceLabel(meter.source, meter.advisory, meter.soft);
+          const label = node("li", `${[meter.label, duration].filter(Boolean).join(" · ")} · ${remaining} left${reset}${source}`);
           if (meter.resetsAt) label.title = new Date(meter.resetsAt).toLocaleString();
+          if (meter.detail) label.append(node("span", ` — ${meter.detail}`, "connector-note"));
           windows.append(label);
         }
         card.append(windows);
       } else {
         card.append(node("p", id === "freebuff" ? "Check current allowance in Freebuff with /model." : "Quota unavailable.", "connector-note"));
+      }
+      if (quota?.schedule?.length) {
+        const schedule = node("details");
+        schedule.append(node("summary", "Reset schedule"));
+        const list = node("ul", undefined, "quota-windows");
+        for (const entry of quota.schedule) {
+          const when = entry.nextResetAt ?? entry.expectedResetAt;
+          const status = entry.nextResetAt !== undefined ? `${describeReset(entry.nextResetAt, now)}${entry.nextReleaseAt !== undefined ? ` · first release ${new Date(entry.nextReleaseAt).toLocaleString()}` : ""}`
+            : entry.expectedResetAt !== undefined ? "Expected reset has passed; awaiting a fresh reading"
+            : entry.status === "awaiting-start" ? "Starts with the next qualifying request"
+            : entry.status === "none" ? "No automatic refill"
+            : "Reset unknown without account data";
+          const item = node("li", `${entry.label} · ${entry.confidence === "provider" ? "Reported" : entry.confidence === "published" ? "Published" : entry.confidence === "hypothesis" ? "Hypothesis" : entry.confidence === "account-specific" ? "Account-specific" : "Unconfirmed"} · ${status}`);
+          if (when !== undefined) item.title = new Date(when).toISOString();
+          if (entry.note) item.append(node("span", ` — ${entry.note}`, "connector-note"));
+          list.append(item);
+        }
+        schedule.append(list);
+        card.append(schedule);
+      }
+      for (const entry of quota?.learning ?? []) {
+        const learning = node("details");
+        learning.append(node("summary", entry.state === "learning" ? `${entry.model} · learning capacity` : `${entry.model} · ${entry.samples} exhausted ${entry.samples === 1 ? "day" : "days"}`));
+        const facts = [
+          entry.percentRemaining === null ? "Remaining unknown until enough days are observed."
+            : entry.percentRemaining === 0 && entry.exceeded ? "Usage passed the learned average while the provider kept working; this is advisory only."
+            : `${formatNumber.format(entry.percentRemaining)}% estimated${entry.conservativePercent !== null && entry.conservativePercent !== undefined ? ` (cautious ${formatNumber.format(entry.conservativePercent)}%)` : ""} remaining`,
+          entry.meanTokens !== undefined ? `average ${formatNumber.format(entry.meanTokens)} tokens per exhausted day` : "",
+          entry.minTokens !== undefined && entry.maxTokens !== undefined ? `observed ${formatNumber.format(entry.minTokens)}-${formatNumber.format(entry.maxTokens)}` : "",
+          entry.consumedTokens !== undefined ? `${formatNumber.format(entry.consumedTokens)} used this period${entry.incompleteUsage ? " (some usage unreported: at most this much remains)" : ""}` : "",
+          entry.lowerBounds ? `${entry.lowerBounds} unfinished ${entry.lowerBounds === 1 ? "day" : "days"} only prove a lower bound` : "",
+          entry.selectedModel ? `daily model ${entry.selectedModel}` : "",
+          entry.mixedModels ? "Mixed models this period; excluded from the simple average." : "",
+          ...entry.exclusions.map((exclusion) => `${exclusion.count} excluded: ${exclusion.reason}`),
+        ].filter(Boolean);
+        for (const fact of facts) learning.append(node("p", fact, "connector-note"));
+        card.append(learning);
       }
       if (quota?.checkedAt) card.append(node("p", `${quota.status === "stale" ? "Stale · last checked" : "Last checked"} ${new Date(quota.checkedAt).toLocaleString()}`, "connector-note"));
       if (quota?.observations?.length) {
@@ -811,6 +862,40 @@ export function createSmartUi(api: HoneycombApi, sources: {
   renderTerminalTabs();
   elem("usage-period").addEventListener("change", renderUsage);
   elem("refresh-quotas").addEventListener("click", () => void refreshQuota(true));
+  const exportStatus = elem("usage-export-status");
+  elem("export-usage-json").addEventListener("click", () => {
+    void api.exportUsage("json").then((saved) => { exportStatus.textContent = saved ? "Usage history exported." : ""; }).catch((error) => { exportStatus.textContent = errorText(error); });
+  });
+  elem("export-usage-csv").addEventListener("click", () => {
+    void api.exportUsage("csv").then((saved) => { exportStatus.textContent = saved ? "CSV summary exported." : ""; }).catch((error) => { exportStatus.textContent = errorText(error); });
+  });
+  elem("import-usage").addEventListener("click", () => {
+    void api.importUsage().then((result) => {
+      if (!result) return;
+      exportStatus.textContent = `Imported ${result.added} ${result.added === 1 ? "record" : "records"}${result.rejected ? `; ${result.rejected} were not valid` : ""}.`;
+      void refreshQuota(false);
+    }).catch((error) => { exportStatus.textContent = errorText(error); });
+  });
+  elem("manual-reading-form").addEventListener("submit", (event) => {
+    event.preventDefault();
+    const status = elem("manual-reading-status");
+    const connector = elem<HTMLInputElement>("manual-connector").value.trim();
+    const label = elem<HTMLInputElement>("manual-label").value.trim();
+    const percent = elem<HTMLInputElement>("manual-percent").value;
+    const reset = elem<HTMLInputElement>("manual-reset").value;
+    if (!connector || !label) { status.textContent = "Enter the connector and which allowance this is."; return; }
+    if (!percent && !reset) { status.textContent = "Enter a remaining percentage, a reset time, or both."; return; }
+    status.textContent = "Saving reading…";
+    void api.recordManualUsage({
+      connector, label,
+      remainingPercent: percent ? Number(percent) : undefined,
+      resetAt: reset ? new Date(reset).getTime() : undefined,
+    }).then(async () => {
+      status.textContent = "Reading recorded.";
+      elem<HTMLFormElement>("manual-reading-form").reset();
+      await refreshQuota(false);
+    }).catch((error) => { status.textContent = errorText(error); });
+  });
   for (const [id, active] of [["terminal-start-timer", true], ["terminal-pause-timer", false]] as const) {
     elem(id).addEventListener("click", () => {
       if (!terminal) return;

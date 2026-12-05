@@ -9,6 +9,7 @@ import { boundedText, MAX_STEP_PROMPT, runSummary } from "../shared/workflows.js
 import { remainingPercent } from "./connector-quota.js";
 import { parseUsageBudgets } from "./usage-budgets.js";
 import { quotaApplies } from "../shared/provider-usage.js";
+import { resolveAccount } from "../shared/quota-registry.js";
 import { isEditOnlyAgent } from "../shared/free-agents.js";
 
 export const MAX_SMART_ATTEMPTS = 5;
@@ -58,6 +59,8 @@ export interface SmartCatalogEntry {
   connector: SmartConnector;
   catalog: ModelCatalog;
   quota?: ConnectorQuota;
+  /** Pool id to the model chosen for the pool's current day; new automatic tasks in that pool keep using it. */
+  dailyModels?: Record<string, string>;
 }
 
 export type { SmartDelegation } from "../shared/contracts.js";
@@ -116,7 +119,7 @@ export function smartCandidates(
   if ((task.mode === "code" && state.access === "chat") || (task.edit && state.access !== "edit")) return [];
   const settings = state.settings;
   const observedLimits = quotaLimited ? [...quotaLimited] : [];
-  const candidates = catalog.flatMap(({ connector, catalog: models, quota }) => {
+  const candidates = catalog.flatMap(({ connector, catalog: models, quota, dailyModels }) => {
     if (isEditOnlyAgent(connector) && !task.edit) return [];
     if (task.connector && task.connector !== connector) return [];
     if (settings.disabled.includes(connector) || excluded.includes(connector) || quotaLimited?.has(connector)) return [];
@@ -128,6 +131,12 @@ export function smartCandidates(
     const entries = available.length ? available : [{ id: "", name: "CLI default" }];
     return entries.flatMap((model) => {
       if (task.model && task.model !== model.id) return [];
+      // An unpublished daily pool learns from one free model per day; an explicit model choice is an override.
+      const pinned = task.model ? undefined : dailyModels?.[resolveAccount(connector, model.id).poolId];
+      const pinnedEntry = pinned ? entries.find((entry) => entry.id === pinned) : undefined;
+      const isFree = (entry: object) => "price" in entry && Boolean(entry.price) &&
+        (entry.price as { input: number; output: number }).input + (entry.price as { input: number; output: number }).output === 0;
+      if (pinned && pinnedEntry && pinned !== model.id && isFree(model) && isFree(pinnedEntry)) return [];
       const key = `${connector}:${model.id}`;
       if (excluded.includes(key) || quotaLimited?.has(key)) return [];
       const configured = settings.strengths.find((entry) => entry.connector === connector && entry.model === model.id);

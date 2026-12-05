@@ -29,6 +29,11 @@ import { createFreebuffHelper } from "./freebuff-helper.js";
 import { createConnectorQuotas, quotaWarning } from "../service/connector-quota.js";
 import { estimatedQuota } from "../service/usage-budgets.js";
 import { createUsageLedger } from "../service/usage-ledger.js";
+import { createUsageStore } from "../service/usage-store.js";
+import { createUsageCollector } from "../service/usage-collector.js";
+import { dailyModels, decorateQuota } from "../service/usage-insights.js";
+import { rollupCsv } from "../shared/usage-journal.js";
+import type { HistoryQuery } from "../shared/usage-journal.js";
 import { createRunService } from "../service/runs.js";
 import { createSmartWorkflows } from "../service/smart-workflow.js";
 import { parseSmartSettings } from "../service/smart-routing.js";
@@ -109,7 +114,7 @@ const readOnlyCalls = new Set<keyof IpcCalls>([
   "review-freebuff", "list-workflows", "workflow-templates", "list-workflow-runs", "list-checkpoints",
   "list-agent-graphs", "read-agent-graph", "read-agent-graph-layout",
   "read-workflow-graph-layout", "list-graph-executions", "read-graph-execution",
-  "smart-settings", "commit-settings", "agent-run-settings", "connector-quotas", "connector-setup-info",
+  "smart-settings", "commit-settings", "agent-run-settings", "connector-quotas", "connector-setup-info", "usage-history",
 ]);
 let kiloFreeOnly = true;
 const selectedModels = Object.fromEntries(CLI_PROVIDER_IDS.map((id) => [id, ""])) as Record<CliProviderId, string>;
@@ -191,8 +196,12 @@ function send(channel: string, value: unknown) {
 }
 
 const usageLedger = createUsageLedger(() => join(app.getPath("userData"), "usage-ledger.json"));
+const usageStore = createUsageStore(() => join(app.getPath("userData"), "usage-journal.jsonl"), () => join(app.getPath("userData"), "usage-backups"));
+const usageCollector = createUsageCollector(usageStore);
 const runs = createRunService((run) => {
   usageLedger.recordRun(run);
+  // Usage is journaled while a run streams, not only at its start and end.
+  try { usageCollector.recordRun(run); } catch (error) { console.error("Could not journal usage", error); }
   if (run.revision === 1 || run.finishedAt) void usageLedger.save().catch(() => undefined);
   send("honeycomb:run-changed", run);
   if (run.revision === 1 || run.finishedAt) void workspace.save(workspaceState());
@@ -487,12 +496,17 @@ async function smartCatalog(settings: SmartSettings, forceQuota = false): Promis
       models: models.map((id) => ({ id, name: id, available: true, online: true })),
     } });
   }
-  return Promise.all(entries.map(async (entry) => ({ ...entry, quota: await connectorUsage(entry.connector, forceQuota) })));
+  return Promise.all(entries.map(async (entry) => ({
+    ...entry, quota: await connectorUsage(entry.connector, forceQuota),
+    dailyModels: dailyModels(usageStore.index(), Date.now()),
+  })));
 }
 
 async function connectorUsage(connector: import("../shared/contracts.js").SmartConnector, force = false) {
   const reported = await trackConnectorJob(quotas.get(connector, force));
-  return estimatedQuota(connector, reported, smartSettings.usageBudgets ?? [], usageLedger.runs(), usageLedger.workflows());
+  usageCollector.recordObservations(reported);
+  const quota = estimatedQuota(connector, reported, smartSettings.usageBudgets ?? [], usageLedger.runs(), usageLedger.workflows());
+  return decorateQuota(quota, usageStore.index(), Date.now());
 }
 
 function notifyWorkflowDefinitions() {
@@ -1368,6 +1382,47 @@ function registerHandlers() {
   handle("connector-quotas", (force) => Promise.all(
     [...CLI_PROVIDER_IDS, "freebuff" as const].map((connector) => connectorUsage(connector, force === true)),
   ));
+  handle("usage-history", (value) => {
+    const raw = asRecord(value) ?? {};
+    const number = (key: string) => typeof raw[key] === "number" && Number.isFinite(raw[key]) ? raw[key] as number : undefined;
+    const text = (key: string) => typeof raw[key] === "string" && (raw[key] as string).length <= 200 ? raw[key] as string : undefined;
+    const query: HistoryQuery = { from: number("from"), to: number("to"), poolId: text("poolId"), connector: text("connector"), model: text("model"), limit: number("limit") };
+    return usageCollector.history(query);
+  });
+  handle("usage-export", async (format, window) => {
+    if (format !== "json" && format !== "csv") throw new Error("Choose JSON or CSV.");
+    await usageStore.flush();
+    const text = format === "json" ? usageStore.exportJson() : rollupCsv(usageCollector.history({}));
+    const selection = await dialog.showSaveDialog(window, {
+      title: "Export usage history",
+      defaultPath: join(app.getPath("documents"), `honeycomb-usage.${format === "json" ? "json" : "csv"}`),
+      filters: [{ name: format === "json" ? "Honeycomb usage export" : "CSV summary", extensions: [format] }],
+    });
+    if (selection.canceled || !selection.filePath || window.isDestroyed()) return false;
+    await writeFile(selection.filePath, text, { mode: 0o600 });
+    return true;
+  });
+  handle("usage-import", async (_request, window) => {
+    const selection = await dialog.showOpenDialog(window, {
+      title: "Import usage history", properties: ["openFile"], filters: [{ name: "Honeycomb usage export", extensions: ["json"] }],
+    });
+    const file = selection.filePaths[0];
+    if (selection.canceled || !file || window.isDestroyed()) return undefined;
+    const result = usageStore.importJson(await readFile(file, "utf8"));
+    usageCollector.refresh();
+    return result;
+  });
+  handle("usage-record-manual", (value) => {
+    const raw = asRecord(value);
+    if (!raw || typeof raw.connector !== "string" || typeof raw.label !== "string") throw new Error("Invalid usage reading.");
+    usageCollector.recordManual({
+      connector: raw.connector.slice(0, 100), label: raw.label,
+      remainingPercent: typeof raw.remainingPercent === "number" ? raw.remainingPercent : undefined,
+      resetAt: typeof raw.resetAt === "number" ? raw.resetAt : undefined,
+      model: typeof raw.model === "string" ? raw.model.slice(0, 200) : undefined,
+      note: typeof raw.note === "string" ? raw.note : undefined,
+    });
+  });
   handle("freebuff-usage-timer", (value) => {
     const { runId, stepId, active } = asRecord(value) ?? {};
     if (typeof runId !== "string" || typeof active !== "boolean") throw new Error("Invalid usage timer.");
@@ -1586,6 +1641,8 @@ app.whenReady().then(async () => {
   if (process.platform === "win32") app.setAppUserModelId("com.ryryguy2.honeycomb");
   app.dock?.setIcon(APP_ICON);
   await usageLedger.load().catch((error) => console.error("Could not read usage ledger", error));
+  await usageStore.load().catch((error) => console.error("Could not read usage journal", error));
+  usageCollector.refresh();
   const saved = await workspace.load();
   if (saved) {
     projects = saved.projects;
@@ -1610,6 +1667,12 @@ app.whenReady().then(async () => {
   for (const run of runs.history()) usageLedger.recordRun(run);
   for (const run of [...workflowRuns.history(), ...smartWorkflows.history()]) usageLedger.recordWorkflow(run);
   void usageLedger.save().catch(() => undefined);
+  // The old ledger is kept untouched; its runs are copied once as legacy history, then live history is journaled.
+  try {
+    usageCollector.importLegacy(usageLedger.runs());
+    for (const run of runs.history()) usageCollector.recordRun(run);
+    void usageStore.backup().catch((error) => console.error("Could not back up usage journal", error));
+  } catch (error) { console.error("Could not migrate usage history", error); }
   const savedGraphExecutions = await agentGraphs.listExecutions();
   for (const issue of savedGraphExecutions.issues) console.error("Could not read graph execution", issue.file, issue.error);
   graphExecutions.restore(savedGraphExecutions.executions.map((entry) => entry.data));
@@ -1670,7 +1733,7 @@ app.on("before-quit", (event) => {
     freebuffHelper.close();
     await Promise.allSettled([workflowRuns.shutdown(), smartWorkflows.shutdown(), graphExecutions.shutdown()]);
     await Promise.allSettled([runs.shutdown(), ...connectorJobs, ...graphJobs]);
-    await Promise.allSettled([workspace.flush(), workflowRunStore.flush(), smartRunStore.flush(), usageLedger.flush(), settingsWrites]);
+    await Promise.allSettled([workspace.flush(), workflowRunStore.flush(), smartRunStore.flush(), usageLedger.flush(), usageStore.flush(), settingsWrites]);
     app.quit();
   })();
 });

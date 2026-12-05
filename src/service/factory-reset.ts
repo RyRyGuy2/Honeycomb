@@ -8,7 +8,7 @@ const STATE_FILES = [
   "smart-runs.json", "smart-runs.json.tmp", "smart-settings.json", "smart-settings.json.tmp",
   "commit-settings.json", "commit-settings.json.tmp",
   "agent-runs.json", "agent-runs.json.tmp",
-  "usage-ledger.json", "usage-ledger.json.tmp",
+  "usage-ledger.json", "usage-ledger.json.tmp", "usage-journal.jsonl", "usage-journal.jsonl.tmp",
   "chat-connections.json", "chat-connections.json.tmp", ...CLI_PROVIDER_IDS.map((id) => id + "-model"),
 ];
 
@@ -29,7 +29,7 @@ export async function applyFactoryReset(userData: string, clearBrowserData: () =
 
   await clearBrowserData();
   for (const name of STATE_FILES) await rm(join(root, name), { force: true });
-  for (const name of ["agent-graphs", "connectors", "workflows"]) {
+  for (const name of ["agent-graphs", "connectors", "workflows", "usage-backups"]) {
     const path = join(root, name);
     const entry = await lstat(path).catch((error: NodeJS.ErrnoException) => {
       if (error.code !== "ENOENT") throw error;
