@@ -38,6 +38,7 @@ const api: HoneycombApi = {
   installOpenCode: () => invoke("install-opencode"),
   listModels: (providerId) => invoke("list-models", providerId),
   listOpenCodeEfforts: (model) => invoke("list-opencode-efforts", model),
+  setKiloFreeOnly: (value) => invoke("set-kilo-free-only", value),
   setModel: (selection) => invoke("set-model", selection),
   listOpenCodeModels: () => invoke("list-models", "opencode"),
   setOpenCodeModel: (model) => invoke("set-model", { providerId: "opencode", model }),

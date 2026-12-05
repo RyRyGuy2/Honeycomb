@@ -94,9 +94,9 @@ const acpScript = (methods = ["cached_token"], stopReason = "end_turn", rejectAu
 
 test("Cursor successor uses saved-login ACP with prompts on stdin and no API fallback", async () => {
   const command = cursor.command("PRIVATE TASK", "exact-model", undefined, "edit", "high");
-  assert.ok(command.args.includes("--no-auto-update"));
+  assert.equal(command.env.GROK_DISABLE_AUTOUPDATER, "1");
   assert.equal(command.args[command.args.indexOf("--model") + 1], "exact-model");
-  assert.equal(command.args[command.args.indexOf("--effort") + 1], "high");
+  assert.equal(command.args[command.args.indexOf("--reasoning-effort") + 1], "high");
   assert.ok(!cursor.authEnvironment.includes("XAI_API_KEY"));
   const events = [];
   await streamHeadlessCli(cursor, { ...transport(acpScript()), cwd: process.cwd() }, "PRIVATE TASK\n" + "context ".repeat(10000), "exact-model", "edit", (event) => events.push(event), "high");
@@ -211,6 +211,18 @@ test("Junie scopes tools through a temporary agent profile and removes the file 
   await assert.rejects(stat(result.directory), { code: "ENOENT" });
   assert.match(junie.command("Chat", undefined, undefined, "chat").files["honeycomb-worker.md"], /tools: \[\]/);
   assert.match(junie.command("Edit", undefined, undefined, "edit").files["honeycomb-worker.md"], /"Write","Bash"/);
+});
+
+test("Junie removes terminal formatting and the result wrapper without changing plain replies", async () => {
+  const events = [];
+  const reply = "Hello how are you\n\n- First\n- Second";
+  const output = `Authenticated successfully\r\n\x1b[38;5;78m✔\x1b[0m \x1b[1mTASK RESULT\x1b[0m\r\n\x1b[38;5;247m${reply}\x1b[0m`;
+  await streamHeadlessCli(junie, transport(`require('node:fs').readFileSync(0);process.stdout.write(${JSON.stringify(output)});`), "Say hello", undefined, "chat", event => events.push(event));
+  assert.equal(events.at(-1).text, reply);
+  const plain = "The task result is ready.\n\nTASK RESULT\nKeep this heading.";
+  const plainEvents = [];
+  await streamHeadlessCli(junie, transport(`require('node:fs').readFileSync(0);process.stdout.write(${JSON.stringify(plain)});`), "Task", undefined, "chat", event => plainEvents.push(event));
+  assert.equal(plainEvents.at(-1).text, plain);
 });
 
 test("new connectors never forward unrelated model-provider API keys", () => {

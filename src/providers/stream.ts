@@ -1,4 +1,5 @@
 import { asRecord } from "../shared/records.js";
+import { cleanJunieOutput } from "../shared/junie-output.js";
 import { randomUUID } from "node:crypto";
 import type { ProviderId } from "../shared/contracts.js";
 import { readJsonLines, runProcess } from "../service/process.js";
@@ -76,7 +77,7 @@ export async function streamHeadlessCli(
     if (!json) {
       const issue = provider.diagnoseOutput?.(result.output);
       if (issue) throw new Error(issue);
-      reply = result.output;
+      reply = provider.id === "junie" ? cleanJunieOutput(result.output) : result.output;
     }
     else reply ??= parts.join("\n\n");
     if (!reply?.trim()) throw new Error(provider.name + " returned no reply.");

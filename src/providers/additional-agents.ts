@@ -57,6 +57,8 @@ export const omi: ProviderAdapter = {
 export const alysis: ProviderAdapter = {
   id: "alysis", name: "Alysis Code", executableName: "alysis", override: "HONEYCOMB_ALYSIS_PATH",
   installDirectories: [localBin], npmLaunchers: [], authEnvironment: [], headless: true, editOnly: true, parseVersion,
+  // Rich truncates long options at narrow widths, hiding the managed-host flag from detection.
+  probeEnvironment: { COLUMNS: "240", PYTHONUTF8: "1" },
   helpArgs: ["run", "--help"], requiredHelpFlags: ["--instruction-stdin", "--mode", "--model", "--no-stream"],
   helpIssue: "Update Alysis Code to a version that supports run --instruction-stdin for managed hosts.",
   command(prompt, model, _version, mode = "review", effort) {
@@ -103,4 +105,18 @@ export const hermes: ProviderAdapter = {
   diagnoseStderr: diagnose("Hermes Agent", "hermes setup"),
 };
 
-export const additionalAgents: readonly ProviderAdapter[] = [vibe, omi, alysis, clixad, hermes];
+// A Nous route uses the same installed Hermes CLI and OAuth account, with user
+// config disabled for the run so a configured fallback cannot silently change providers.
+export const nous: ProviderAdapter = {
+  ...hermes, id: "nous", name: "Nous Portal via Hermes",
+  requiredHelpFlags: [...hermes.requiredHelpFlags!, "--provider", "--ignore-user-config"],
+  command(prompt, model, _version, mode = "review", effort) {
+    editingOnly("Nous Portal via Hermes", mode);
+    savedEffortOnly("Nous Portal via Hermes", effort);
+    return { args: ["chat", "--query-file", "-", "--oneshot", "--ignore-user-config", "--provider", "nous", "--toolsets", "file,terminal",
+      "--model", model || "nvidia/nemotron-3-ultra:free"], input: scopedPrompt(prompt, mode) };
+  },
+  diagnoseStderr: diagnose("Nous Portal", "hermes setup --portal"),
+};
+
+export const additionalAgents: readonly ProviderAdapter[] = [vibe, omi, alysis, clixad, hermes, nous];

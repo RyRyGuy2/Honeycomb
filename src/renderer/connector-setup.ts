@@ -73,7 +73,7 @@ export function createConnectorSetupUi(api: HoneycombApi, refresh: () => Promise
     start.textContent = info?.installSupported ? (info.loginSupported ? "Install and sign in" : "Install CLI") : "Open download guide";
   }
   function error(error: unknown) {
-    status.textContent = error instanceof Error ? error.message : String(error);
+    status.textContent = (error instanceof Error ? error.message : String(error)).replace(/^Error invoking remote method '[^']+': (?:Error: )?/, "");
     followWithLogin = false;
     controls();
   }
@@ -100,7 +100,7 @@ export function createConnectorSetupUi(api: HoneycombApi, refresh: () => Promise
     opening = true;
     early = [];
     current = undefined;
-    status.textContent = action === "install" ? "Downloading and installing the connector…" : "Starting provider sign-in. Follow the terminal or browser instructions.";
+    status.textContent = action === "install" ? (target === "vibe" || target === "alysis" ? "Installing the connector and uv if needed…" : "Downloading and installing the connector…") : "Starting provider sign-in. Follow the terminal or browser instructions.";
     controls();
     try {
       const session = await api.openConnectorSetup({ connector: target, action });
@@ -132,7 +132,7 @@ export function createConnectorSetupUi(api: HoneycombApi, refresh: () => Promise
       if (!dialog.open || current?.id !== session.id) return;
       const connector = available.find((entry) => entry.id === session.connector);
       detected = connector?.status === "detected";
-      if (session.action === "install" && followWithLogin && info?.loginSupported && dialog.open && current?.id === session.id) {
+      if (session.action === "install" && followWithLogin && detected && info?.loginSupported && dialog.open && current?.id === session.id) {
         followWithLogin = false;
         await run("login");
         return;
@@ -145,8 +145,18 @@ export function createConnectorSetupUi(api: HoneycombApi, refresh: () => Promise
           ? `${connector!.name} is installed and the sign-in command finished. Choose a model to continue.${session.connector === "kilo" ? " For Kilo's free tier, look for kilo-auto/free." : " Check the provider's free-model and account terms before running a task."}`
           : `${connector!.name} is installed. Choose a model to continue; sign in if you haven't already.`;
         terminalDetails.open = false;
-      } else status.textContent = connector?.detail || "The command finished, but the CLI was not detected. Check the setup terminal and installation guide.";
-    } else status.textContent = session.state === "cancelled" ? "Setup stopped." : `Setup failed${session.exitCode === undefined ? "" : ` (exit ${session.exitCode})`}. See the terminal and installation guide.`;
+      } else {
+        followWithLogin = false;
+        status.textContent = session.connector === "kiro" && session.action === "install"
+          ? `Kiro's installer finished, but Honeycomb could not detect a usable CLI${connector?.detail ? `: ${connector.detail}` : "."} The installer runs quietly and may require administrator permission. Review the setup terminal or open the installation guide.`
+          : connector?.detail || "The command finished, but the CLI was not detected. Review the setup terminal and installation guide.";
+        terminalDetails.open = true;
+      }
+    } else {
+      followWithLogin = false;
+      terminalDetails.open = true;
+      status.textContent = session.state === "cancelled" ? "Setup stopped." : `Setup failed${session.exitCode === undefined ? "" : ` (exit ${session.exitCode})`}. Review the setup terminal and installation guide.${session.connector === "kiro" ? " Kiro's Windows installer may require administrator permission." : ""}`;
+    }
     controls();
   }
   function receive(event: ConnectorSetupEvent) {
@@ -224,6 +234,12 @@ export function createConnectorSetupUi(api: HoneycombApi, refresh: () => Promise
       try {
         info = await api.connectorSetupInfo(id);
         heading.textContent = `Set up ${info.name}`;
+        intro.textContent = id === "nous" ? "Install Hermes, then sign in to Nous Portal and choose the Free plan. Select a model marked :free. This shares the same Portal account as Hermes."
+          : id === "hermes"
+          ? "After installation, choose ‘Free, start now’ in the interactive setup if it is offered. The welcome offer is limited and may only be available once per user."
+          : ["kiro", "junie", "cursor", "devin"].includes(id)
+            ? "Honeycomb runs the provider's official installer on Windows. It may install outside Honeycomb or request system permissions. Complete sign-in when prompted."
+            : "Install the CLI, connect your account, then check detection. Complete browser consent or device-code prompts yourself.";
         for (const text of ["Install the CLI", "Sign in", "Choose a model in Honeycomb"]) steps.append(node("li", text));
         const details = node("details", "", "connector-setup-guidance");
         details.append(node("summary", "Provider instructions and commands"));

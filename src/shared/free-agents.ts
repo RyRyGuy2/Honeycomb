@@ -1,5 +1,11 @@
 /** Verified public offers, not account balances. Refresh these notes when the linked terms change. */
 export const freeAgentCatalog = {
+  nous: {
+    name: "Nous Portal via Hermes", installCommand: "", installUrl: "https://hermes-agent.nousresearch.com/docs/getting-started/installation",
+    signIn: "Install Hermes, then connect Nous Portal in Quick setup. Choose the Free plan and a model marked :free. Honeycomb uses Hermes as an editing worker.",
+    allowance: "Uses your Nous Portal account, shared with Hermes and other clients. Honeycomb currently tracks connector budgets separately; check the Portal for total usage. Free models may change.",
+    source: "https://hermes-agent.nousresearch.com/docs/guides/run-nemotron-3-ultra-free", checkedAt: "2026-12-04",
+  },
   hermes: {
     name: "Hermes Agent", installCommand: "", installUrl: "https://hermes-agent.nousresearch.com/docs/getting-started/installation",
     signIn: "Install Hermes, then run hermes setup and choose your provider and model. Honeycomb supports editing workers only. Windows native installations are detected in the Hermes bin directory.",
@@ -84,9 +90,9 @@ export type FreeAgentId = keyof typeof freeAgentCatalog;
 export const freeAgentNames = { kilo: freeAgentCatalog.kilo.name, kiro: freeAgentCatalog.kiro.name,
   codebuddy: freeAgentCatalog.codebuddy.name, junie: freeAgentCatalog.junie.name, cline: freeAgentCatalog.cline.name,
   darce: freeAgentCatalog.darce.name, cursor: freeAgentCatalog.cursor.name, devin: freeAgentCatalog.devin.name,
-  vibe: freeAgentCatalog.vibe.name, omi: freeAgentCatalog.omi.name, alysis: freeAgentCatalog.alysis.name, clixad: freeAgentCatalog.clixad.name, hermes: freeAgentCatalog.hermes.name };
+  vibe: freeAgentCatalog.vibe.name, omi: freeAgentCatalog.omi.name, alysis: freeAgentCatalog.alysis.name, clixad: freeAgentCatalog.clixad.name, hermes: freeAgentCatalog.hermes.name, nous: freeAgentCatalog.nous.name };
 export function isEditOnlyAgent(id: unknown) {
-  return id === "cline" || id === "darce" || id === "cursor" || id === "devin" || id === "vibe" || id === "omi" || id === "alysis" || id === "hermes";
+  return id === "cline" || id === "darce" || id === "cursor" || id === "devin" || id === "vibe" || id === "omi" || id === "alysis" || id === "hermes" || id === "nous";
 }
 export function isFreeAgentId(id: unknown): id is FreeAgentId {
   return typeof id === "string" && Object.hasOwn(freeAgentCatalog, id);

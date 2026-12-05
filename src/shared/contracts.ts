@@ -1,4 +1,4 @@
-export const CLI_PROVIDER_IDS = ["codex", "opencode", "claude", "antigravity", "github-copilot", "freecode", "kilo", "kiro", "codebuddy", "junie", "cline", "darce", "cursor", "devin", "vibe", "omi", "alysis", "clixad", "hermes"] as const;
+export const CLI_PROVIDER_IDS = ["codex", "opencode", "claude", "antigravity", "github-copilot", "freecode", "kilo", "kiro", "codebuddy", "junie", "cline", "darce", "cursor", "devin", "vibe", "omi", "alysis", "clixad", "hermes", "nous"] as const;
 export type CliProviderId = typeof CLI_PROVIDER_IDS[number];
 export type ChatProfileId = `chat:${string}`;
 export type ProviderId = CliProviderId | ChatProfileId | "windows-copilot" | "copilot-web";
@@ -71,6 +71,7 @@ export interface SaveChatProfile {
 }
 
 export interface ModelCatalog {
+  freeOnly?: boolean;
   models: Array<{ id: string; name: string; available: boolean; online: boolean; efforts?: string[]; defaultEffort?: string;
     price?: { input: number; output: number } }>;
   selected: string;
@@ -564,6 +565,7 @@ export interface IpcCalls {
   "install-opencode": () => void;
   "list-models": (providerId: ProviderId) => ModelCatalog;
   "list-opencode-efforts": (model: string) => string[];
+  "set-kilo-free-only": (freeOnly: boolean) => void;
   "set-model": (selection: ModelSelection) => void;
   "test-opencode": () => void;
   "choose-folder": () => ProjectFolder | undefined;
@@ -669,6 +671,7 @@ export interface HoneycombApi {
   installOpenCode: Invoke<"install-opencode">;
   listModels: Invoke<"list-models">;
   listOpenCodeEfforts: Invoke<"list-opencode-efforts">;
+  setKiloFreeOnly: Invoke<"set-kilo-free-only">;
   setModel: Invoke<"set-model">;
   listOpenCodeModels(): Promise<ModelCatalog>;
   setOpenCodeModel(model: string): Promise<void>;

@@ -81,6 +81,7 @@ const RENDERER_ASSETS = new Map<string, readonly [filename: string, contentType:
   ["/shared/agent-graph.js", ["../shared/agent-graph.js", "text/javascript"]],
   ["/shared/provider-usage.js", ["../shared/provider-usage.js", "text/javascript"]],
   ["/shared/free-agents.js", ["../shared/free-agents.js", "text/javascript"]],
+  ["/shared/junie-output.js", ["../shared/junie-output.js", "text/javascript"]],
   ["/markdown-it.js", ["markdown-it.js", "text/javascript"]],
   ["/honeycomb-logo.svg", ["honeycomb-logo.svg", "image/svg+xml"]],
 ]);
@@ -109,13 +110,14 @@ const readOnlyCalls = new Set<keyof IpcCalls>([
   "read-workflow-graph-layout", "list-graph-executions", "read-graph-execution",
   "smart-settings", "commit-settings", "agent-run-settings", "connector-quotas", "connector-setup-info",
 ]);
+let kiloFreeOnly = true;
 const selectedModels = Object.fromEntries(CLI_PROVIDER_IDS.map((id) => [id, ""])) as Record<CliProviderId, string>;
 const modelParsers = {
   codex: parseCodexModel, opencode: parseOpenCodeModel, claude: parseClaudeModel,
   antigravity: parseChatModel, "github-copilot": parseChatModel, freecode: parseChatModel,
   kilo: parseChatModel, kiro: parseChatModel, codebuddy: parseChatModel, junie: parseChatModel,
   cline: parseChatModel, darce: parseChatModel, cursor: parseChatModel, devin: parseChatModel,
-  vibe: parseChatModel, omi: parseChatModel, alysis: parseChatModel, clixad: parseChatModel, hermes: parseChatModel,
+  vibe: parseChatModel, omi: parseChatModel, alysis: parseChatModel, clixad: parseChatModel, hermes: parseChatModel, nous: parseChatModel,
 };
 let downloading: Promise<void> | undefined;
 const connectorAbort = new AbortController();
@@ -597,7 +599,7 @@ async function listClaudeModels(signal: AbortSignal) {
 
 function listCliModels(providerId: CliProviderId, signal: AbortSignal) {
   if (providerId === "claude") return listClaudeModels(signal);
-  if (isFreeAgentId(providerId)) return listFreeAgentModels(providerId, selectedModels[providerId], signal);
+  if (isFreeAgentId(providerId)) return listFreeAgentModels(providerId, selectedModels[providerId], signal, kiloFreeOnly);
   if (providerId === "antigravity" || providerId === "github-copilot" || providerId === "freecode") {
     return Promise.resolve({ models: [], selected: selectedModels[providerId], localError: "Uses the model configured in the CLI." });
   }
@@ -838,6 +840,15 @@ function registerHandlers() {
   });
   handle("list-opencode-efforts", (value) =>
     trackConnectorJob(listOpenCodeEfforts(getOpenCodePath(), parseOpenCodeModel(value), connectorAbort.signal)));
+  handle("set-kilo-free-only", (value) => {
+    if (typeof value !== "boolean") throw new Error("Choose a valid Kilo model filter.");
+    return trackConnectorJob((async () => {
+      await mkdir(app.getPath("userData"), { recursive: true });
+      await writeFile(join(app.getPath("userData"), "kilo-free-only.json"), JSON.stringify(value), "utf8");
+      kiloFreeOnly = value;
+      catalogCache = undefined;
+    })());
+  });
   handle("set-model", (value) => {
     const payload = asRecord(value);
     if (chatProfiles.find(payload?.providerId)) return trackConnectorJob(chatProfiles.setModel(payload?.providerId, payload?.model));
@@ -1562,7 +1573,8 @@ app.whenReady().then(async () => {
   configureManagedConnectorPaths(app.getPath("userData"));
   configureManagedFreebuff(app.getPath("userData"));
   nativeTheme.themeSource = "dark";
-  if (process.platform === "win32") app.setAppUserModelId(app.isPackaged ? "Honeycomb" : process.execPath);
+  // Match electron-builder's appId so Windows groups the window with Honeycomb's shortcut.
+  if (process.platform === "win32") app.setAppUserModelId("com.ryryguy2.honeycomb");
   app.dock?.setIcon(APP_ICON);
   await usageLedger.load().catch((error) => console.error("Could not read usage ledger", error));
   const saved = await workspace.load();
@@ -1612,6 +1624,7 @@ app.whenReady().then(async () => {
   await workflowStore.importLegacy(projects.map((project) => project.path)).catch((error) => {
     console.error("Could not finish importing project workflows", error);
   });
+  try { kiloFreeOnly = JSON.parse(await readFile(join(app.getPath("userData"), "kilo-free-only.json"), "utf8")) !== false; } catch { /* Default to free models. */ }
   await Promise.all([chatProfiles.load().catch((error) => console.error("Could not read chat connections", error)), ...CLI_PROVIDER_IDS.map(async (providerId) => {
     try {
       selectedModels[providerId] = modelParsers[providerId](await readFile(modelFile(providerId), "utf8"));

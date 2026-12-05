@@ -3,7 +3,7 @@ import { test } from "node:test";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { alysis, clixad, hermes, omi, vibe } from "../dist/providers/additional-agents.js";
+import { alysis, clixad, hermes, nous, omi, vibe } from "../dist/providers/additional-agents.js";
 import { streamHeadlessCli } from "../dist/providers/stream.js";
 
 const fixture = (script) => ({ file: process.execPath, args: ["-e", script, "--"], env: process.env, timeoutMs: 5000 });
@@ -42,6 +42,7 @@ test("Omi uses scoped edit approval and parses its final result without inventin
 });
 
 test("Alysis uses managed stdin, explicit auto mode and retains sensitive-command confirmations", async () => {
+  assert.equal(alysis.probeEnvironment.COLUMNS, "240");
   const command = alysis.command(prompt, "exact-model", undefined, "edit");
   assert.deepEqual(command.args, ["run", "--instruction-stdin", "--mode", "auto", "--no-stream", "--model", "exact-model"]);
   assert.ok(!command.args.includes("--yes") && !command.args.includes("--benchmark"));
@@ -86,4 +87,17 @@ test("Hermes uses stdin and limited coding toolsets in editing worktrees", async
   const events = [];
   await streamHeadlessCli(hermes, fixture(`const fs=require('node:fs');const text=fs.readFileSync(0,'utf8');if(!text.endsWith(${JSON.stringify(prompt)}))process.exit(2);console.log('Hermes completed.');`), prompt, "example/model", "edit", event => events.push(event));
   assert.match(events.at(-1).text, /Hermes completed/);
+});
+
+test("Nous uses Hermes with a free default model and disables configured fallback routes", async () => {
+  const command = nous.command(prompt, undefined, undefined, "edit");
+  assert.equal(nous.executableName, "hermes");
+  assert.deepEqual(command.args.slice(-4), ["--toolsets", "file,terminal", "--model", "nvidia/nemotron-3-ultra:free"]);
+  assert.equal(command.args[command.args.indexOf("--provider") + 1], "nous");
+  assert.ok(command.args.includes("--ignore-user-config"));
+  assert.ok(command.input.endsWith(prompt));
+  assert.throws(() => nous.command(prompt, undefined, undefined, "chat"), /editing workers only/);
+  const events = [];
+  await streamHeadlessCli(nous, fixture(`require('node:fs').readFileSync(0);console.log('Nous completed.');`), prompt, undefined, "edit", event => events.push(event));
+  assert.match(events.at(-1).text, /Nous completed/);
 });

@@ -11,7 +11,7 @@ export type SetupConnectorId = CliProviderId | "freebuff" | "huawei";
 export type SetupAction = "install" | "login";
 export type SetupState = "running" | "completed" | "failed" | "cancelled";
 export interface SetupSessionSnapshot {
-  id: string; connector: SetupConnectorId; action: SetupAction; state: SetupState; output: string; sequence: number;
+  id: string; connector: SetupConnectorId; action: SetupAction; state: SetupState; output: string; sequence: number; exitCode?: number;
 }
 export interface SetupEvent {
   id: string; sequence: number; data?: string; state?: SetupState; exitCode?: number; message?: string;
@@ -22,7 +22,7 @@ export interface SetupInfo {
 }
 interface Executable { file: string; args: readonly string[] }
 interface Spec {
-  name: string; npm?: string; python?: string; login?: readonly string[]; installUrl: string; accountUrl?: string; instructions?: string[];
+  name: string; npm?: string; python?: string; windowsInstaller?: string; windowsInstallerArgs?: string; login?: readonly string[]; installUrl: string; accountUrl?: string; instructions?: string[];
 }
 
 // Fixed package names and CLI arguments. No command text from the renderer is executed.
@@ -35,14 +35,15 @@ const specs: Record<string, Spec> = {
   freecode: { name: "Freecode", npm: "freecode-sh", login: ["login"], installUrl: "https://freecode.sh/docs/terminal-install", instructions: ["Freecode is interactive-only; successful installation does not make automated Honeycomb runs available."] },
   freebuff: { name: "Freebuff", npm: "freebuff", installUrl: "https://freebuff.com/cli", instructions: ["Use Freebuff's manual handoff terminal to sign in and work. Freebuff does not expose a supported headless task interface."] },
   kilo: { name: "Kilo Code", npm: "@kilocode/cli", login: ["auth", "login"], installUrl: "https://kilo.ai/docs/code-with-ai/platforms/cli", instructions: ["After sign-in, select Auto Free or a free model and a free background model in Kilo's model settings."] },
-  kiro: { name: "Kiro CLI", login: ["login"], installUrl: "https://kiro.dev/docs/getting-started/installation/", instructions: ["Install Kiro CLI 3.3 or newer using its native installer. Free accounts use the stored login; API-key access is separate."] },
+  kiro: { name: "Kiro CLI", windowsInstaller: "https://cli.kiro.dev/install.ps1", login: ["login"], installUrl: "https://kiro.dev/docs/getting-started/installation/", instructions: ["Kiro's Windows installer installs the CLI system-wide and may require administrator privileges. Honeycomb requires Kiro CLI 3.3 or newer. Free accounts use the stored login; API-key access is separate."] },
   codebuddy: { name: "CodeBuddy Code", npm: "@tencent-ai/codebuddy-code", login: [], installUrl: "https://www.codebuddy.ai/docs/cli/installation", instructions: ["Complete sign-in in CodeBuddy's interactive CLI. Exit the CLI after sign-in, then refresh Honeycomb."] },
-  junie: { name: "Junie CLI", login: [], installUrl: "https://junie.jetbrains.com/docs/junie-cli.html", instructions: ["Install Junie's native CLI, sign in with your JetBrains account, and select Junie Lite in /model. Exit the CLI after setup. The currently published Lite offer ends December 31, 2026."] },
+  junie: { name: "Junie CLI", windowsInstaller: "https://junie.jetbrains.com/install.ps1", login: [], installUrl: "https://junie.jetbrains.com/docs/junie-cli.html", instructions: ["Sign in with your JetBrains account and select Junie Lite in /model. Exit the CLI after setup. The currently published Lite offer ends December 31, 2026."] },
   cline: { name: "Cline CLI", npm: "cline", login: ["auth"], installUrl: "https://docs.cline.bot/usage/cli-overview", instructions: ["After authentication, select Cline and a model tagged FREE in /settings. Cline is an editing worker only in Honeycomb."] },
   darce: { name: "Darce", npm: "darce-cli", login: ["login"], installUrl: "https://darce.dev/docs/getting-started" },
-  cursor: { name: "Cursor / Grok Build", login: ["login"], installUrl: "https://docs.grok.com/build/whats-new", instructions: ["Install the current unified Grok Build CLI. Existing Cursor installs may be migrated explicitly with cursor-agent update --channel grok. Honeycomb does not migrate them automatically."] },
-  devin: { name: "Devin CLI", login: ["auth", "login"], installUrl: "https://cli.devin.ai/", instructions: ["Confirm your account's CLI entitlement and model pricing. A recurring free CLI inference allowance is unconfirmed."] },
-  hermes: { name: "Hermes Agent", login: ["setup"], installUrl: "https://hermes-agent.nousresearch.com/docs/getting-started/installation", accountUrl: "https://portal.nousresearch.com/", instructions: ["Use the official Windows, macOS or Linux installer, then run the setup wizard and choose a provider and model. The welcome model is a limited onboarding offer; other providers may charge and may share quota with your other connectors."] },
+  cursor: { name: "Cursor / Grok Build", windowsInstaller: "https://x.ai/cli/unified/install.ps1", login: ["login"], installUrl: "https://docs.grok.com/build/whats-new", instructions: ["Installs the unified Grok Build CLI. Existing Cursor installs may be migrated explicitly with cursor-agent update --channel grok; Honeycomb does not migrate them automatically. Check account eligibility and pricing."] },
+  devin: { name: "Devin CLI", windowsInstaller: "https://static.devin.ai/cli/setup.ps1", login: ["auth", "login"], installUrl: "https://cli.devin.ai/", instructions: ["Confirm your account's CLI entitlement and model pricing. A recurring free CLI inference allowance is unconfirmed."] },
+  nous: { name: "Nous Portal via Hermes", windowsInstaller: "https://hermes-agent.nousresearch.com/install.ps1", windowsInstallerArgs: "-NonInteractive -SkipBrowser -SkipComputerUse", login: ["setup", "--portal"], installUrl: "https://hermes-agent.nousresearch.com/docs/getting-started/installation", accountUrl: "https://portal.nousresearch.com/", instructions: ["Install Hermes, sign in to Nous Portal, choose its Free plan and a model marked :free. The Portal account and its usage are shared with Hermes."] },
+  hermes: { name: "Hermes Agent", windowsInstaller: "https://hermes-agent.nousresearch.com/install.ps1", windowsInstallerArgs: "-NonInteractive -SkipBrowser -SkipComputerUse", login: ["setup"], installUrl: "https://hermes-agent.nousresearch.com/docs/getting-started/installation", accountUrl: "https://portal.nousresearch.com/", instructions: ["After installation, choose ‘Free, start now’ in the interactive Hermes setup when offered. The nous/welcome offer is limited and may only be available once per Windows user. Other providers may charge or share quotas with your other connectors."] },
   vibe: { name: "Mistral Vibe", python: "mistral-vibe", login: ["--setup"], installUrl: "https://docs.mistral.ai/getting-started/quickstarts/vibe-code/install-cli", accountUrl: "https://chat.mistral.ai", instructions: ["Use the setup wizard's browser login, or a key from Code → Vibe CLI. Generic Studio API keys do not include free API usage. Enter secrets only in the provider's terminal prompt."] },
   omi: { name: "Omi CLI", npm: "@builditomi/cli", login: ["login"], installUrl: "https://cli.builditomi.com/docs", accountUrl: "https://cli.builditomi.com/account" },
   alysis: { name: "Alysis Code", python: "alysis-code", login: ["login"], installUrl: "https://github.com/AlysisAi/AlysisCode/blob/main/docs/quickstart.md", accountUrl: "https://alysiscode.com", instructions: ["Sign in to the hosted Alysis account to use its free credits, or explicitly configure another provider. Confirm the selected model and permission mode."] },
@@ -51,7 +52,7 @@ const specs: Record<string, Spec> = {
 };
 
 const OUTPUT_LIMIT = 128_000;
-const ENV_NAMES = ["PATH", "PATHEXT", "SystemRoot", "WINDIR", "COMSPEC", "ProgramFiles", "APPDATA", "LOCALAPPDATA", "USERPROFILE", "HOMEDRIVE", "HOMEPATH", "HOME", "USER", "USERNAME", "TEMP", "TMP", "TMPDIR", "LANG", "LC_ALL", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME", "SSL_CERT_FILE", "SSL_CERT_DIR", "NODE_EXTRA_CA_CERTS", "HTTPS_PROXY", "HTTP_PROXY", "NO_PROXY"];
+const ENV_NAMES = ["PATH", "PATHEXT", "SystemRoot", "WINDIR", "COMSPEC", "ProgramFiles", "ProgramData", "PROCESSOR_ARCHITECTURE", "PROCESSOR_ARCHITEW6432", "APPDATA", "LOCALAPPDATA", "USERPROFILE", "HOMEDRIVE", "HOMEPATH", "HOME", "USER", "USERNAME", "TEMP", "TMP", "TMPDIR", "LANG", "LC_ALL", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME", "SSL_CERT_FILE", "SSL_CERT_DIR", "NODE_EXTRA_CA_CERTS", "HTTPS_PROXY", "HTTP_PROXY", "NO_PROXY"];
 function baseEnvironment(): NodeJS.ProcessEnv {
   return Object.fromEntries(ENV_NAMES.flatMap((name) => process.env[name] === undefined ? [] : [[name, process.env[name]]]));
 }
@@ -94,9 +95,22 @@ export async function resolveManagedConnectorExecutable(root: string, provider: 
   return await fileExists(file) ? { file, args: [] } : null;
 }
 
+/** A fixed bootstrap command; filesystem paths are passed via environment, never interpolated into PowerShell. */
+export function uvWindowsBootstrap(packageName: string) {
+  if (packageName !== "mistral-vibe" && packageName !== "alysis-code") throw new Error("Unsupported uv package.");
+  return `$ErrorActionPreference = 'Stop'; Write-Host 'Installing uv for Honeycomb...'; & $env:HONEYCOMB_POWERSHELL -NoLogo -NoProfile -ExecutionPolicy Bypass -Command "irm https://astral.sh/uv/install.ps1 | iex"; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }; if (-not (Test-Path -LiteralPath $env:HONEYCOMB_UV_EXE -PathType Leaf)) { throw 'uv installation did not produce uv.exe.' }; Write-Host 'Installing connector...'; & $env:HONEYCOMB_UV_EXE tool install --upgrade --python 3.12 ${packageName}; exit $LASTEXITCODE`;
+}
+
 async function installTarget(root: string, spec: Spec): Promise<Executable & { env: NodeJS.ProcessEnv }> {
   const paths = layout(root);
   const env = baseEnvironment();
+  if (spec.windowsInstaller && process.platform === "win32") {
+    const powershell = join(process.env.SystemRoot ?? "C:\\Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
+    if (!await fileExists(powershell)) throw new Error("Windows PowerShell was not found. Use the provider's installation guide.");
+    // The URL and arguments are fixed in the provider spec, never supplied by the renderer.
+    const script = `$ErrorActionPreference = 'Stop'; & ([scriptblock]::Create((Invoke-RestMethod -Uri '${spec.windowsInstaller}'))) ${spec.windowsInstallerArgs ?? ""}; if ($LASTEXITCODE -is [int]) { exit $LASTEXITCODE }`;
+    return { file: powershell, args: ["-NoLogo", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", script], env };
+  }
   if (spec.npm) {
     const node = await nativeTool("node");
     if (!node) throw new Error("Install Node.js 22 or newer, restart Honeycomb, and try again. Download: https://nodejs.org/en/download");
@@ -110,12 +124,20 @@ async function installTarget(root: string, spec: Spec): Promise<Executable & { e
     return { file: node, args: [npm, "install", "--prefix", paths.npm, "--no-audit", "--no-fund", "--engine-strict", spec.npm], env: { ...env, npm_config_cache: join(paths.npm, "cache") } };
   }
   if (spec.python) {
-    const uv = await nativeTool("uv");
-    if (!uv) throw new Error("Install uv, restart Honeycomb, and try again. Download: https://docs.astral.sh/uv/getting-started/installation/");
+    const bootstrapDir = join(paths.python, "uv");
+    const managedUv = join(bootstrapDir, process.platform === "win32" ? "uv.exe" : "uv");
+    const uv = await fileExists(managedUv) ? managedUv : await nativeTool("uv");
     await mkdir(paths.python, { recursive: true });
-    return { file: uv, args: ["tool", "install", "--upgrade", "--python", "3.12", spec.python], env: {
+    const uvEnv = {
       ...env, UV_TOOL_DIR: paths.uvTools, UV_TOOL_BIN_DIR: paths.uvBin, UV_CACHE_DIR: join(paths.python, "cache"), UV_PYTHON_INSTALL_DIR: join(paths.python, "runtimes"),
-    } };
+    };
+    if (uv) return { file: uv, args: ["tool", "install", "--upgrade", "--python", "3.12", spec.python], env: uvEnv };
+    if (process.platform !== "win32") throw new Error("Install uv using https://docs.astral.sh/uv/getting-started/installation/, then try again.");
+    const powershell = join(process.env.SystemRoot ?? "C:\\Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
+    if (!await fileExists(powershell)) throw new Error("Windows PowerShell was not found. Use the provider's installation guide.");
+    await mkdir(bootstrapDir, { recursive: true });
+    return { file: powershell, args: ["-NoLogo", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", uvWindowsBootstrap(spec.python)],
+      env: { ...uvEnv, UV_UNMANAGED_INSTALL: bootstrapDir, HONEYCOMB_UV_EXE: managedUv, HONEYCOMB_POWERSHELL: powershell } };
   }
   throw new Error("This connector uses its native installer. Open the installation guide, then return here to sign in and refresh detection.");
 }
@@ -158,9 +180,9 @@ export function createConnectorSetup(options: {
   return {
     info(value: unknown): SetupInfo {
       const [connector, spec] = specFor(value);
-      return { connector, name: spec.name, installSupported: Boolean(spec.npm || spec.python), loginSupported: spec.login !== undefined,
-        installCommand: spec.npm ? `npm install ${spec.npm} (managed by Honeycomb)` : spec.python ? `uv tool install ${spec.python} (managed by Honeycomb)` : "Use the official native installation guide",
-        loginCommand: spec.login === undefined ? "Use the provider's sign-in instructions" : [connector === "cursor" ? "grok" : connector === "github-copilot" ? "copilot" : connector === "kiro" ? "kiro-cli" : connector, ...spec.login].join(" "),
+      return { connector, name: spec.name, installSupported: Boolean(spec.npm || spec.python || (process.platform === "win32" && spec.windowsInstaller)), loginSupported: spec.login !== undefined,
+        installCommand: spec.npm ? `npm install ${spec.npm} (managed by Honeycomb)` : spec.python ? `uv tool install ${spec.python} (managed by Honeycomb)` : spec.windowsInstaller && process.platform === "win32" ? `Run official Windows installer: ${spec.windowsInstaller}` : "Use the official native installation guide",
+        loginCommand: spec.login === undefined ? "Use the provider's sign-in instructions" : [connector === "cursor" ? "grok" : connector === "github-copilot" ? "copilot" : connector === "kiro" ? "kiro-cli" : connector === "nous" ? "hermes" : connector, ...spec.login].join(" "),
         instructions: ["Install the CLI, complete provider sign-in, then refresh detection. Browser approval or a device code may require your input.", ...(spec.instructions ?? []), "A successful CLI exit is not proof of account entitlement. Check the selected model and your provider's remaining usage before starting work."],
         installUrl: spec.installUrl, ...(spec.accountUrl ? { accountUrl: spec.accountUrl } : {}),
       };
@@ -199,7 +221,7 @@ export function createConnectorSetup(options: {
           snapshot.state = "failed";
           emit(session, { state: "failed", message: "Setup reached its time limit. Stop it and retry when ready." });
           terminate(pty);
-        }, dependencies?.timeoutMs ?? 10 * 60_000) };
+        }, dependencies?.timeoutMs ?? (connector === "hermes" || connector === "nous" ? 30 : 10) * 60_000) };
         session.timer.unref();
         sessions.set(snapshot.id, session);
         pty.onData((chunk) => {
@@ -213,6 +235,7 @@ export function createConnectorSetup(options: {
           clearTimeout(session.timer);
           if (!sessions.has(snapshot.id) || snapshot.state !== "running") return;
           snapshot.state = exitCode === 0 ? "completed" : "failed";
+          snapshot.exitCode = exitCode;
           emit(session, { state: snapshot.state, exitCode, message: exitCode === 0 ? "Setup command finished. Refresh detection and check your account." : "Setup command exited before completing. Review the terminal output and setup instructions." });
         });
         return { ...snapshot };

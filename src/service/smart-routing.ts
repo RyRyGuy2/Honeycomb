@@ -12,7 +12,7 @@ import { quotaApplies } from "../shared/provider-usage.js";
 import { isEditOnlyAgent } from "../shared/free-agents.js";
 
 export const MAX_SMART_ATTEMPTS = 5;
-export const SMART_CONNECTORS: readonly SmartConnector[] = ["opencode", "kilo", "kiro", "codebuddy", "junie", "cline", "darce", "cursor", "devin", "vibe", "omi", "alysis", "clixad", "hermes", "codex", "claude", "antigravity", "github-copilot", "freebuff"];
+export const SMART_CONNECTORS: readonly SmartConnector[] = ["opencode", "kilo", "kiro", "codebuddy", "junie", "cline", "darce", "cursor", "devin", "vibe", "omi", "alysis", "clixad", "hermes", "nous", "codex", "claude", "antigravity", "github-copilot", "freebuff"];
 const STRENGTHS: readonly SmartStrength[] = ["fast", "coding", "deep"];
 
 export function parseSmartSettings(value: unknown): SmartSettings {
