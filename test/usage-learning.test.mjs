@@ -138,9 +138,13 @@ const exhausted = (id, startMs, model = "opencode/deepseek-flash") => run(id, st
 
 async function fixture(t, now = () => day0) {
   const directory = await mkdtemp(join(tmpdir(), "honeycomb-journal-"));
-  t.after(() => rm(directory, { recursive: true, force: true }));
   const file = join(directory, "journal.jsonl");
   const store = createUsageStore(() => file, () => join(directory, "backups"));
+  // The store writes in the background; finish those writes, then let Windows retry a not-yet-empty directory.
+  t.after(async () => {
+    await store.flush().catch(() => undefined);
+    await rm(directory, { recursive: true, force: true, maxRetries: 10, retryDelay: 25 });
+  });
   return { directory, file, store, collector: createUsageCollector(store, now) };
 }
 
