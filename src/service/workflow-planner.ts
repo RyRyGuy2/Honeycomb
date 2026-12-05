@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type { ModelCatalog, Run, WorkflowDefinition, WorkflowPlanReply, WorkflowProviderId } from "../shared/contracts.js";
 import { asRecord } from "../shared/records.js";
+import { isEditOnlyAgent } from "../shared/free-agents.js";
 import { MAX_GATE_REVISIONS, boundedText, runSummary, validateWorkflow } from "../shared/workflows.js";
 
 export const MAX_PLAN_GOAL = 2_000;
@@ -14,6 +15,7 @@ export function workflowPlanPrompt(goal: string, models: PlannerCatalog, previou
   const available = Object.fromEntries([...models].map(([provider, catalog]) => [provider, {
     models: catalog.models.map(({ id, efforts }) => efforts?.length ? { id, efforts } : id),
     defaultEfforts: catalog.defaultEfforts,
+    editOnly: isEditOnlyAgent(provider),
   }]));
   return [
     "Design a Honeycomb workflow that accomplishes the user's goal with the fewest useful subagents. You are drafting a plan only.",
@@ -26,6 +28,7 @@ export function workflowPlanPrompt(goal: string, models: PlannerCatalog, previou
     `For automatic judge-and-revise requests, use one worker, a non-editing judge that takes the worker as input, then a gate with judgeStepId set to the immediately preceding judge and feedbackStepId set to the worker. Honeycomb requests a structured verdict, continues on approval, or repeats the worker and judge with feedback before continuing. maxRevisions is a cap from 0 to ${MAX_GATE_REVISIONS}. Use the cap the user requests, or ${MAX_GATE_REVISIONS} when asked to repeat until approved without a stated cap. Explain the cap. Keep any final delivery step after the gate and give it the accepted worker result.`,
     "Match project access to the work. For implementing, fixing, or otherwise changing a project source tree, set the worker and any revision worker to mode code and edit true so they can edit in Honeycomb’s shared Git worktree. Set a judge that must inspect or verify those changes to mode code and edit false. A Chat step cannot see project files or the worktree. Use Chat for project-free planning or writing. Apply the same access rules when drafting a reusable coding workflow whose specific task will be supplied at runtime. When revising a draft for project work, correct any Chat steps that need project access. Respect explicit user restrictions on access.",
     "Give each subagent its own role, concrete output and acceptance criteria. Add a human review gate when it would improve the result. Use regular JSON and omit any other fields.",
+    "Connectors marked editOnly can only be editing Code workers (edit true); do not use them as planners or read-only judges.",
     `Available connectors, model IDs and reported thinking efforts: ${JSON.stringify(available)}`,
     ...(history ? [`Earlier discussion:\n${boundedText(history, 700)}`] : []),
     ...(previous ? [`Earlier draft for revision:\n${JSON.stringify(previous)}`] : []),

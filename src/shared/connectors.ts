@@ -12,5 +12,5 @@ export function composerConnectors(
   { mode, smart }: { mode: WorkspaceMode; smart: boolean },
 ): Connector[] {
   return configuredConnectors(connectors).filter((connector) =>
-    connector.chatOnly ? mode === "chat" && !smart : isCliProvider(connector.id));
+    connector.editOnly ? mode === "code" && !smart : connector.chatOnly ? mode === "chat" && !smart : isCliProvider(connector.id));
 }

@@ -5,6 +5,7 @@ import type {
 import { addRunUsage } from "../shared/workflows.js";
 import { isCliProvider } from "../shared/editing.js";
 import { groupWorkerOptions, quotaApplies } from "../shared/provider-usage.js";
+import { freeAgentNames, freeAgentCatalog, isFreeAgentId } from "../shared/free-agents.js";
 
 interface TerminalInstance {
   options: { fontSize?: number };
@@ -20,6 +21,7 @@ interface TerminalInstance {
 const connectorNames: Record<SmartConnector, string> = {
   opencode: "OpenCode", codex: "Codex", claude: "Claude Code", antigravity: "Google Antigravity CLI",
   "github-copilot": "GitHub Copilot CLI", freebuff: "Freebuff", freecode: "Freecode",
+  ...freeAgentNames,
 };
 const tagLabels: Record<SmartStrength, string> = { fast: "Fast lookup", coding: "Coding", deep: "Deep reasoning" };
 const billingLabels: Record<SmartBilling, string> = { free: "Free or local", included: "Included quota", metered: "Metered" };
@@ -163,6 +165,7 @@ export function createSmartUi(api: HoneycombApi, sources: {
       const card = node("article", undefined, "smart-usage-card");
       const quota = quotas.find((item) => item.connector === id);
       card.append(node("h3", name));
+      if (isFreeAgentId(id)) card.append(node("p", `Plan offer, not current balance: ${freeAgentCatalog[id].allowance}`, "connector-note"));
       if (quota?.windows.length) {
         const windows = node("ul", undefined, "quota-windows");
         for (const meter of quota.windows) {

@@ -9,9 +9,10 @@ import { boundedText, MAX_STEP_PROMPT, runSummary } from "../shared/workflows.js
 import { remainingPercent } from "./connector-quota.js";
 import { parseUsageBudgets } from "./usage-budgets.js";
 import { quotaApplies } from "../shared/provider-usage.js";
+import { isEditOnlyAgent } from "../shared/free-agents.js";
 
 export const MAX_SMART_ATTEMPTS = 5;
-export const SMART_CONNECTORS: readonly SmartConnector[] = ["opencode", "codex", "claude", "antigravity", "github-copilot", "freebuff"];
+export const SMART_CONNECTORS: readonly SmartConnector[] = ["opencode", "kilo", "kiro", "codebuddy", "junie", "cline", "darce", "cursor", "devin", "codex", "claude", "antigravity", "github-copilot", "freebuff"];
 const STRENGTHS: readonly SmartStrength[] = ["fast", "coding", "deep"];
 
 export function parseSmartSettings(value: unknown): SmartSettings {
@@ -116,6 +117,7 @@ export function smartCandidates(
   const settings = state.settings;
   const observedLimits = quotaLimited ? [...quotaLimited] : [];
   const candidates = catalog.flatMap(({ connector, catalog: models, quota }) => {
+    if (isEditOnlyAgent(connector) && !task.edit) return [];
     if (task.connector && task.connector !== connector) return [];
     if (settings.disabled.includes(connector) || excluded.includes(connector) || quotaLimited?.has(connector)) return [];
     const manual = connector === "freebuff";
@@ -167,7 +169,7 @@ export function smartCandidates(
 export function smartCoordinatorPrompt(run: WorkflowRun, catalog: readonly SmartCatalogEntry[], results: unknown[], repair = "") {
   const smart = run.smart!;
   const connectors = catalog.map(({ connector, catalog: models }) => ({
-    connector, canEdit: connector === "freebuff" || supportsWorktreeEditing(connector),
+    connector, canEdit: connector === "freebuff" || supportsWorktreeEditing(connector), editOnly: isEditOnlyAgent(connector),
     models: models.models.filter((model) => model.available).slice(0, 30).map(({ id, efforts }) => ({ id, efforts })),
   }));
   return [
@@ -176,6 +178,7 @@ export function smartCoordinatorPrompt(run: WorkflowRun, catalog: readonly Smart
     "For a straightforward task one worker can own end to end, set finishWithReply to true and have the worker complete, verify, and report the whole task. Its successful reply goes directly to the user. Use the lowest strength that can do the work. For complex work, set finishWithReply to false, launch only useful steps, and escalate when the evidence calls for it. Preserve user constraints and ask before any access escalation.",
     "When the user names a connector or model to use, put its exact ID in connector/model. These fields are binding constraints, not suggestions. Never substitute another connector or model for an explicit request. If the requested model is not in the catalog, ask the user. For automatic routing leave connector and model empty. Titles must describe the task, not promise a connector that has not been selected.",
     "Propose capable free or local agents to save paid usage. Explain the expected savings without promising zero cost. Agent launches require user approval unless automatic agents are enabled.",
+    "Routes marked editOnly can only be editing Code workers with edit true, never read-only reviewers or Chat workers.",
     `Project: ${JSON.stringify(run.folder?.name ?? null)}. Access: ${smart.access}. Only Edit permits code edits. Freebuff directive: ${smart.freebuffDirective}. Freebuff is manual and can access the project only in an editing step.`,
     `Worker attempts left: ${MAX_SMART_ATTEMPTS - smart.attempts}. When zero, finish with the evidence already available or ask the user.`,
     `User request: ${JSON.stringify(run.goal)}`,
@@ -188,5 +191,5 @@ export function smartCoordinatorPrompt(run: WorkflowRun, catalog: readonly Smart
 }
 
 export function isAutomaticSmartConnector(value: SmartConnector): value is typeof CLI_PROVIDER_IDS[number] {
-  return value !== "freebuff";
+  return value !== "freebuff" && !isEditOnlyAgent(value);
 }

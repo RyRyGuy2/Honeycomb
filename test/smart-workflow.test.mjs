@@ -479,6 +479,28 @@ test("explicit Copilot connector and model cannot be replaced by a cheaper OpenC
   assert.equal(requests[1].modelOverride, "copilot-model");
 });
 
+test("new connector names and aliases bind editing workers without overriding the coordinator", async () => {
+  for (const [alias, expected] of [["darce", "darce"], ["cursor", "cursor"], ["grok build", "cursor"], ["devin", "devin"], ["windsurf", "devin"]]) {
+    const entries = [...catalog, connector(expected, "exact-worker-model")];
+    const { smart, requests } = service([task({ mode: "code", edit: true, finishWithReply: true }), "Done"], entries);
+    const id = smart.start({ ...request, goal: `Use ${alias} exact-worker-model to build Snake`, access: "edit" },
+      { name: "Project", path: "C:/example" }, "[]", parseSmartSettings({ agentControl: 2 }));
+    await waitFor(() => smart.find(id)?.status === "completed");
+    assert.equal(requests[0].providerId, "opencode");
+    assert.equal(requests[1].providerId, expected);
+    assert.equal(requests[1].modelOverride, "exact-worker-model");
+  }
+});
+
+test("incidental alias mentions do not select a provider", async () => {
+  const entries = [...catalog, connector("cursor", "cursor-model"), connector("devin", "devin-model")];
+  const { smart, requests } = service([task({ mode: "code", edit: true, finishWithReply: true }), "Done"], entries);
+  const id = smart.start({ ...request, goal: "Build Snake with controls inspired by Grok and Windsurf", access: "edit" },
+    { name: "Project", path: "C:/example" }, "[]", parseSmartSettings({ agentControl: 2 }));
+  await waitFor(() => smart.find(id)?.status === "completed");
+  assert.equal(requests[1].providerId, "opencode");
+});
+
 test("an explicit exhausted route offers alternatives instead of silently replacing it", async () => {
   const entries = [catalog[0], { ...catalog[1], quota: quota("codex", 0) }];
   const { smart, requests } = service([task({ connector: "codex", model: "codex-max" })], entries);

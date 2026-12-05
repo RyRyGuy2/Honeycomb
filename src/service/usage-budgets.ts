@@ -1,5 +1,6 @@
 import type { ConnectorQuota, QuotaWindow, Run, SmartConnector, UsageBudget, WorkflowRun } from "../shared/contracts.js";
 import { usageProvider } from "../shared/provider-usage.js";
+import { CLI_PROVIDER_IDS } from "../shared/contracts.js";
 
 export type UsageRun = Pick<Run, "id" | "providerId" | "model" | "modelOverride" | "status" | "startedAt" | "finishedAt" | "usage" | "events">;
 export type UsageWorkflow = {
@@ -15,7 +16,7 @@ export function parseUsageBudgets(value: unknown): UsageBudget[] {
     if (!raw || typeof raw !== "object") throw new Error("Invalid usage budget.");
     const row = raw as UsageBudget;
     const model = row.model ?? "";
-    if (!["codex", "opencode", "claude", "antigravity", "github-copilot", "freebuff"].includes(row.connector) ||
+    if (![...CLI_PROVIDER_IDS, "freebuff"].includes(row.connector) ||
         typeof model !== "string" || model.length > 200 || /[\u0000-\u001f]/.test(model) ||
         (row.provider !== undefined && (typeof row.provider !== "string" || !/^[a-z0-9_-]{1,100}$/i.test(row.provider))) ||
         !["requests", "tokens", "credits", "usd", "hours"].includes(row.unit) || !["day", "month", "manual"].includes(row.period) ||

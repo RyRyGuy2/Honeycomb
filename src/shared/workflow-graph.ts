@@ -31,6 +31,9 @@ export interface WorkflowGraph {
 const providerLabels: Record<string, string> = {
   codex: "Codex", opencode: "OpenCode", claude: "Claude Code", freebuff: "Freebuff",
   antigravity: "Google Antigravity", "github-copilot": "GitHub Copilot",
+  kilo: "Kilo Code", kiro: "Kiro CLI", codebuddy: "CodeBuddy Code", junie: "Junie CLI",
+  cline: "Cline CLI",
+  darce: "Darce", cursor: "Cursor / Grok Build", devin: "Devin CLI",
 };
 
 function latestActivity(run: Run | undefined, state: WorkflowStepRun | undefined) {

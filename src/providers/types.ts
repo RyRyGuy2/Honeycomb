@@ -4,6 +4,8 @@ interface ProviderCommand {
   args: readonly string[];
   input: string;
   env?: NodeJS.ProcessEnv;
+  /** Private, per-run config files. Arguments can reference their directory with {honeycombFiles}. */
+  files?: Record<string, string>;
 }
 
 export type ProviderUsageEvent = { type: "usage" } & Partial<Record<keyof RunUsage, unknown>>;
@@ -32,6 +34,12 @@ export interface ProviderAdapter {
   probeEnvironment?: NodeJS.ProcessEnv;
   /** Flags that `--help` must list before the connector is usable. */
   requiredHelpFlags?: readonly string[];
+  helpArgs?: readonly string[];
+  headless?: boolean;
+  editOnly?: boolean;
+  jsonOutput?: boolean;
+  /** ACP over JSON-RPC stdio, with saved-login authentication. */
+  acp?: boolean;
   helpIssue?: string;
   parseVersion(output: string): string | undefined;
   versionIssue?(version: string): string | undefined;

@@ -1,4 +1,4 @@
-export const CLI_PROVIDER_IDS = ["codex", "opencode", "claude", "antigravity", "github-copilot", "freecode"] as const;
+export const CLI_PROVIDER_IDS = ["codex", "opencode", "claude", "antigravity", "github-copilot", "freecode", "kilo", "kiro", "codebuddy", "junie", "cline", "darce", "cursor", "devin"] as const;
 export type CliProviderId = typeof CLI_PROVIDER_IDS[number];
 export type ChatProfileId = `chat:${string}`;
 export type ProviderId = CliProviderId | ChatProfileId | "windows-copilot" | "copilot-web";
@@ -14,6 +14,7 @@ export interface Connector {
   managed?: boolean;
   downloadAvailable?: boolean;
   chatOnly?: boolean;
+  editOnly?: boolean;
 }
 
 export type ChatPresetId = "ollama" | "freellmapi" | "lm-studio" | "openrouter" | "gemini" | "llama-cpp" | "vllm" | "custom";

@@ -143,11 +143,14 @@ export function createSmartWorkflows(options: {
     const aliases = [
       ["github-copilot", "(?:github\\s+)?copilot"], ["opencode", "open\\s?code"],
       ["codex", "codex"], ["antigravity", "antigravity"], ["claude", "claude(?:\\s+code)?"], ["freebuff", "freebuff"],
+      ["kilo", "kilo(?:\\s+code)?"], ["kiro", "kiro(?:\\s+cli)?"], ["codebuddy", "code\\s?buddy"], ["junie", "junie"],
+      ["cline", "cline"],
+      ["darce", "darce"], ["cursor", "cursor|grok(?:\\s+build)?"], ["devin", "devin|windsurf"],
     ] as const;
     let latest = -1;
     let requested = task;
     for (const [connector, alias] of aliases) {
-      const expression = new RegExp(`\\b(?:use|using|spawn|launch|delegate\\s+to|run|with)\\s+(?:(?:a|an|the)\\s+)?${alias}\\b`, "gi");
+      const expression = new RegExp(`\\b(?:use|using|spawn|launch|delegate\\s+to|run|with)\\s+(?:(?:a|an|the)\\s+)?(?:${alias})\\b`, "gi");
       for (const match of text.matchAll(expression)) if (match.index! > latest) {
         latest = match.index!;
         const model = catalog.find((entry) => entry.connector === connector)?.catalog.models

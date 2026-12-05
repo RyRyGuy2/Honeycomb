@@ -41,6 +41,8 @@ import { parseAgentRunSettings } from "../shared/agent-runs.js";
 import { parseCommitSettings } from "../shared/commit-attribution.js";
 import type { CliProviderId, FreebuffContext, GraphChange, IpcCalls, ProjectFolder, Run, SmartRunRequest, SmartSettings, WorkflowChange, WorkflowDefinition, WorkspaceMode } from "../shared/contracts.js";
 import { CLI_PROVIDER_IDS } from "../shared/contracts.js";
+import { isFreeAgentId, isEditOnlyAgent } from "../shared/free-agents.js";
+import { listFreeAgentModels } from "../providers/free-agent-models.js";
 import { conversationContext, runMode } from "../shared/conversations.js";
 import { checkpointContinuationSource, checkpointFromRun } from "../shared/checkpoints.js";
 import type { Checkpoint, CheckpointQuotaRisk } from "../shared/checkpoints.js";
@@ -75,6 +77,7 @@ const RENDERER_ASSETS = new Map<string, readonly [filename: string, contentType:
   ["/shared/workflow-graph.js", ["../shared/workflow-graph.js", "text/javascript"]],
   ["/shared/agent-graph.js", ["../shared/agent-graph.js", "text/javascript"]],
   ["/shared/provider-usage.js", ["../shared/provider-usage.js", "text/javascript"]],
+  ["/shared/free-agents.js", ["../shared/free-agents.js", "text/javascript"]],
   ["/markdown-it.js", ["markdown-it.js", "text/javascript"]],
   ["/honeycomb-logo.svg", ["honeycomb-logo.svg", "image/svg+xml"]],
 ]);
@@ -103,10 +106,12 @@ const readOnlyCalls = new Set<keyof IpcCalls>([
   "read-workflow-graph-layout", "list-graph-executions", "read-graph-execution",
   "smart-settings", "commit-settings", "agent-run-settings", "connector-quotas",
 ]);
-const selectedModels: Record<CliProviderId, string> = { codex: "", opencode: "", claude: "", antigravity: "", "github-copilot": "", freecode: "" };
+const selectedModels = Object.fromEntries(CLI_PROVIDER_IDS.map((id) => [id, ""])) as Record<CliProviderId, string>;
 const modelParsers = {
   codex: parseCodexModel, opencode: parseOpenCodeModel, claude: parseClaudeModel,
   antigravity: parseChatModel, "github-copilot": parseChatModel, freecode: parseChatModel,
+  kilo: parseChatModel, kiro: parseChatModel, codebuddy: parseChatModel, junie: parseChatModel,
+  cline: parseChatModel, darce: parseChatModel, cursor: parseChatModel, devin: parseChatModel,
 };
 let downloading: Promise<void> | undefined;
 const connectorAbort = new AbortController();
@@ -588,6 +593,7 @@ async function listClaudeModels(signal: AbortSignal) {
 
 function listCliModels(providerId: CliProviderId, signal: AbortSignal) {
   if (providerId === "claude") return listClaudeModels(signal);
+  if (isFreeAgentId(providerId)) return listFreeAgentModels(providerId, selectedModels[providerId], signal);
   if (providerId === "antigravity" || providerId === "github-copilot" || providerId === "freecode") {
     return Promise.resolve({ models: [], selected: selectedModels[providerId], localError: "Uses the model configured in the CLI." });
   }
@@ -1154,6 +1160,7 @@ function registerHandlers() {
     const profile = chatProfiles.find(payload?.providerId);
     const providerId = profile?.id ?? requireProviderId(payload?.providerId);
     const cli = isCliProvider(providerId) ? providerId : undefined;
+    if (isEditOnlyAgent(cli)) throw new Error("Choose a coordinator-capable connector to plan this workflow. The selected connector supports editing workers only.");
     let model = cli ? modelParsers[cli](payload?.model ?? "") : parseChatModel(payload?.model ?? "");
     const goal = typeof payload?.prompt === "string" ? payload.prompt.trim() : "";
     if (!goal || goal.length > MAX_PLAN_GOAL || /[\x00-\x08\x0b\x0c\x0e-\x1f]/.test(goal)) {

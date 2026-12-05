@@ -1,6 +1,7 @@
 import type { ProjectFolder, ProviderId, Run, RunUsage, WorkflowDefinition, WorkflowProviderId, WorkspaceMode } from "./contracts.js";
 import { CLI_PROVIDER_IDS } from "./contracts.js";
 import { supportsWorktreeEditing } from "./editing.js";
+import { isEditOnlyAgent } from "./free-agents.js";
 import { addRunUsage, boundedText, runSummary, validateWorkflow } from "./workflows.js";
 
 export const GRAPH_VERSION = 1;
@@ -241,6 +242,7 @@ export function validateGraph(value: unknown): GraphDefinition {
       throw new Error("This connector only supports Chat.");
     }
     if (typeof raw.edit !== "boolean" || (raw.edit && raw.mode !== "code")) throw new Error("Invalid agent editing access.");
+    if (isEditOnlyAgent(providerId) && !raw.edit) throw new Error("This connector supports editing Code workers only.");
     if (raw.edit && providerId && providerId !== "freebuff" && !supportsWorktreeEditing(providerId)) throw new Error("This connector cannot edit in a worktree.");
     const model = text(raw.model, "Agent model", 200);
     const effort = text(raw.effort, "Agent effort", 40);

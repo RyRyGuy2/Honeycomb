@@ -2,7 +2,7 @@ import type { QuotaWindow, SmartConnector, SmartWorkerOption } from "./contracts
 
 /** OpenCode can connect to separate provider accounts; other connectors share their own account. */
 export function usageProvider(connector: string, model: string) {
-  return connector === "opencode" ? model.split("/")[0] || "opencode" : connector;
+  return connector === "opencode" || connector === "kilo" ? model.split("/")[0] || connector : connector;
 }
 
 export function quotaApplies(window: QuotaWindow, connector: string, model: string) {
