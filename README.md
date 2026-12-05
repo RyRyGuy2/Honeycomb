@@ -23,6 +23,10 @@ On Windows, `npm.cmd ci` and `npm.cmd start` also work from PowerShell.
 
 ### Additional agent connectors
 
+Use **Quick setup** in the connector catalog or connector details to install supported CLIs into Honeycomb-managed storage and start their sign-in flow. Follow browser or device-code prompts yourself; detection confirms the CLI is installed, not that the account has an eligible free balance. Native-only installers link to their official guides. npm installs require Node.js and npm; Vibe and Alysis installs require uv. Freebuff remains a manual handoff. Huawei CodeArts has setup guidance only.
+
+Mistral Vibe, Omi, Alysis, and Hermes Agent are available as editing workers. Hermes uses its own setup and configured provider; its free welcome model is a limited onboarding offer and other backends may share existing quotas or incur charges. Clixad supports read-only review and Chat, with its model selected in the Clixad CLI. Their free offers and signed-in behavior depend on the provider and have not been verified with live accounts.
+
 **Connectors → Add connector** also includes Kilo Code, Kiro CLI, CodeBuddy Code, Junie CLI, Cline CLI, Darce, Cursor / Grok Build, and Devin CLI. Install the native CLI using its catalog instructions, sign in in a terminal, choose an eligible model or tier, then refresh Honeycomb. No account balance is inferred from a plan's advertised allowance. Devin's recurring free CLI entitlement is unconfirmed.
 
 | Agent | Free offer and setup |

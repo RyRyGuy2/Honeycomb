@@ -28,9 +28,13 @@ The current personal Experience plan costs ¥0/month, has zero base monthly cred
 
 Checked December 4, 2026: [CLI commands](https://support.huaweicloud.com/usermanual-cli/codeartsagent_cli_0034.html) · [CLI authentication](https://support.huaweicloud.com/intl/zh-cn/usermanual-cli/codeartsagent_cli_0026.html) · [Current pricing](https://codearts.huaweicloud.com/pricing) · [Daily-credit offer](https://support.huaweicloud.com/offers-codeartsagent/codeartsagent_offers_0004.html).
 
-**Additional free headless candidates — research only**
+**Hermes Agent**
 
-Checked December 4, 2026. These four additional products are not implemented in Honeycomb and have not been tested with signed-in accounts. Published allowances are not measured balances or guarantees of continuous capacity. Each must respect its own account limits; separate CLI software does not imply a separate inference allowance.
+Hermes supports headless editing via `hermes chat --query-file - --oneshot`, and Honeycomb limits its worker to the file and terminal toolsets. Install it from the [official guide](https://hermes-agent.nousresearch.com/docs/getting-started/installation), then run `hermes setup` from Quick setup. Its free welcome model is a limited onboarding offer; other configured providers have their own terms and may share quotas with other connectors.
+
+**Additional free headless connectors**
+
+Checked December 4, 2026. Honeycomb includes adapters for these four products; they have not been tested with signed-in accounts. Mistral Vibe, Omi and Alysis are editing workers; Clixad supports read-only review and chat. Published allowances are not measured balances or guarantees of continuous capacity. Each must respect its own account limits; separate CLI software does not imply a separate inference allowance.
 
 | Candidate | Published free hosted allowance | Supported noninteractive interface and limitations |
 | --- | --- | --- |
