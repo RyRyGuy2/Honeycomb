@@ -13,6 +13,7 @@ import type { AgentRunSettings } from "../shared/agent-runs.js";
 import type { CommitSettings } from "../shared/commit-attribution.js";
 import { isCliProvider, supportsWorktreeEditing } from "../shared/editing.js";
 import { chatPresets, isChatPreset } from "../shared/chat-presets.js";
+import { freeAgentCatalog, freeAgentNames, isFreeAgentId } from "../shared/free-agents.js";
 import { copilotClipboardMarkdown, copilotCodeBlock } from "./copilot-clipboard.js";
 import { createSmartUi } from "./smart.js";
 import { createWorkflowGraphView } from "./workflow-graph.js";
@@ -45,6 +46,14 @@ const installCommands = {
   "github-copilot": "npm install -g @github/copilot",
   freecode: "npm install -g freecode-sh",
   freebuff: "npm install -g freebuff",
+  kilo: freeAgentCatalog.kilo.installCommand,
+  kiro: freeAgentCatalog.kiro.installCommand,
+  codebuddy: freeAgentCatalog.codebuddy.installCommand,
+  junie: freeAgentCatalog.junie.installCommand,
+  cline: freeAgentCatalog.cline.installCommand,
+  darce: freeAgentCatalog.darce.installCommand,
+  cursor: freeAgentCatalog.cursor.installCommand,
+  devin: freeAgentCatalog.devin.installCommand,
 } satisfies Record<Exclude<CliProviderId, "antigravity"> | "freebuff", string>;
 let freebuffWorktrees: WorktreeRecord[] = [];
 const freebuffReviews = new Map<string, FreebuffReview>();
@@ -99,6 +108,14 @@ const connectorDescriptions = {
   antigravity: "Uses the agy CLI for Chat and project review in plan mode. Run agy in a terminal to sign in.",
   "github-copilot": "Uses the copilot CLI for Chat, read-only project review, and editing in a Git worktree. Run copilot login in a terminal to sign in.",
   freecode: "Interactive terminal only, so runs cannot be automated. Install freecode-sh, then choose Use Freecode to open it in an editing worktree on Windows and paste your prompt yourself.",
+  kilo: freeAgentCatalog.kilo.signIn + " " + freeAgentCatalog.kilo.allowance,
+  kiro: freeAgentCatalog.kiro.signIn + " " + freeAgentCatalog.kiro.allowance,
+  codebuddy: freeAgentCatalog.codebuddy.signIn + " " + freeAgentCatalog.codebuddy.allowance,
+  junie: freeAgentCatalog.junie.signIn + " " + freeAgentCatalog.junie.allowance,
+  cline: freeAgentCatalog.cline.signIn + " " + freeAgentCatalog.cline.allowance,
+  darce: freeAgentCatalog.darce.signIn + " " + freeAgentCatalog.darce.allowance,
+  cursor: freeAgentCatalog.cursor.signIn + " " + freeAgentCatalog.cursor.allowance,
+  devin: freeAgentCatalog.devin.signIn + " " + freeAgentCatalog.devin.allowance,
 } satisfies Record<CliProviderId, string>;
 const providerNames = {
   codex: "Codex",
@@ -108,6 +125,7 @@ const providerNames = {
   "github-copilot": "GitHub Copilot CLI",
   freecode: "Freecode",
   freebuff: "Freebuff",
+  ...freeAgentNames,
 } satisfies Record<WorkflowProviderId, string>;
 const usageLabels = [
   ["inputTokens", "Input tokens"],
@@ -164,6 +182,7 @@ let connectors: Connector[] = [
   { id: "antigravity", name: providerNames.antigravity, status: "checking" },
   { id: "github-copilot", name: providerNames["github-copilot"], status: "checking" },
   { id: "freecode", name: providerNames.freecode, status: "checking" },
+  ...Object.entries(freeAgentNames).map(([id, name]) => ({ id: id as CliProviderId, name, status: "checking" as const })),
 ];
 const runs = new Map<string, Run>();
 const openActivity = new Set<string>();
@@ -249,6 +268,7 @@ function showView(name: string) {
     renderComposerProvider();
   }
   if (name === "workflows") renderWorkflows();
+  if (name === "usage") smartUi.openSettings();
   if (name === "settings") {
     smartUi.openSettings();
     loadCommitSettings();
@@ -1759,11 +1779,11 @@ function renderConnectors() {
 
 function installCommand(id: CliProviderId | "freebuff", name: string) {
   const row = element("div", "connector-install-command");
-  if (id === "antigravity") {
+  if (id === "antigravity" || isFreeAgentId(id) && !freeAgentCatalog[id].installCommand) {
     const guide = element("button", "button button-small", "Open installation guide");
     guide.type = "button";
     guide.addEventListener("click", () => {
-      void api.openReplyLink("https://antigravity.google/docs/cli/getting-started/").catch(showError);
+      void api.openReplyLink(isFreeAgentId(id) ? freeAgentCatalog[id].installUrl : "https://antigravity.google/docs/cli/getting-started/").catch(showError);
     });
     row.append(guide);
     return row;
@@ -1824,6 +1844,13 @@ function renderCatalog() {
         (newProjectPath ? promptField : projectPicker).focus();
       });
       actions.append(use);
+    }
+    if (isFreeAgentId(connector.id)) {
+      const offer = freeAgentCatalog[connector.id];
+      const info = element("button", "button button-small", "Free-tier details");
+      info.type = "button";
+      info.addEventListener("click", () => { void api.openReplyLink(offer.source).catch(showError); });
+      actions.append(info);
     }
     if (connector.downloadAvailable && !(connector.managed && connector.status === "detected")) {
       const download = element("button", "button button-small button-primary", "Download OpenCode");
@@ -2223,6 +2250,7 @@ async function refreshConnectors() {
 const workflowProviderOptions: ReadonlyArray<readonly [WorkflowProviderId, string]> = [
   ["codex", "Codex"], ["opencode", "OpenCode"], ["claude", "Claude Code"],
   ["antigravity", providerNames.antigravity], ["github-copilot", providerNames["github-copilot"]], ["freebuff", "Freebuff"],
+  ...Object.entries(freeAgentNames).map(([id, name]): [WorkflowProviderId, string] => [id as WorkflowProviderId, name]),
 ];
 
 function workflowAgentLabel(step: WorkflowAgentStep) {
@@ -2257,7 +2285,7 @@ function isPlannerProvider(value: string): value is WorkflowPlanRequest["provide
 function renderPlannerModels() {
   const selectedProvider = plannerProvider.value;
   const selectedModel = plannerModel.value;
-  const available = connectors.filter((connector) => connector.status === "detected" && isPlannerProvider(connector.id));
+  const available = connectors.filter((connector) => connector.status === "detected" && !connector.editOnly && isPlannerProvider(connector.id));
   plannerProvider.replaceChildren(...available.map((connector) => {
     const option = element("option", "", connector.name);
     option.value = connector.id;

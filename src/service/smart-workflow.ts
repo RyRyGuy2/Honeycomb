@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import type {
   ProjectFolder, Run, RunDiff, RunWorktree, SmartChoice, SmartOrchestrator, SmartRunRequest, SmartSettings, WorkflowAgentStep, WorkflowRun,
 } from "../shared/contracts.js";
-import { addRunUsage, boundedText, MAX_FREEBUFF_REPLY, runSummary, workflowStepPrompt } from "../shared/workflows.js";
+import { addRunUsage, boundedText, MAX_FREEBUFF_REPLY, MAX_STEP_PROMPT, runSummary, workflowStepPrompt } from "../shared/workflows.js";
 import { asRecord } from "../shared/records.js";
 import type { WorkflowStepResult } from "../shared/workflows.js";
 import {
@@ -11,6 +11,7 @@ import {
 import type { SmartCatalogEntry, SmartDelegation } from "./smart-routing.js";
 import type { WorkflowRunService } from "./workflow-runner.js";
 import { remainingPercent } from "./connector-quota.js";
+import { restoreUsageClock, setUsageClock } from "../shared/usage-clock.js";
 
 const COORDINATE: SmartDelegation = {
   action: "delegate", title: "Coordinate", prompt: "", strength: "coding", mode: "chat", edit: false,
@@ -21,6 +22,7 @@ const QUOTA_ERROR = /rate.?limit|usage limit|too many requests|quota|insufficien
 // OpenCode reports exhausted anonymous/free-model allowance with this message and explicitly
 // suggests switching models. It is a limit on one model, not on the whole connector.
 const MODEL_LIMIT_ERROR = /free usage limit reached/i;
+const RUNTIME_LIMIT_ERROR = /(?:run|worker) reached (?:its|the) .*?(?:minute|time).*?limit|timed out/i;
 const UNAVAILABLE_ERROR = /\bunavailable\b|not (?:installed|found|available|connected|authenticated)|cannot (?:find|launch|start)|could not (?:find|launch|start)|enoent|\b(?:sign[ -]?in|log[ -]?in|authentication) required\b|\b(?:please |must )?(?:sign|log) in\b|\binvalid api key\b/i;
 
 function runError(run: Run) {
@@ -44,6 +46,8 @@ export function createSmartWorkflows(options: {
   type Activity = NonNullable<typeof active>;
 
   function touch(run: WorkflowRun) {
+    for (const step of run.steps) if (step.activeIntervals &&
+      (!["running", "waiting"].includes(run.status) || !["running", "waiting"].includes(step.status))) setUsageClock(step, false);
     run.revision++;
     const saved = options.save(records);
     options.publish(run);
@@ -101,14 +105,60 @@ export function createSmartWorkflows(options: {
   function excludedWorkers(run: WorkflowRun) {
     const smart = run.smart!;
     const latestMessage = Math.max(0, ...(smart.messages ?? []).map((message) => Date.parse(message.sentAt) || 0));
-    return run.steps.flatMap((step) => {
+    return [...(smart.blockedRoutes ?? []), ...run.steps.flatMap((step) => {
       const choice = smart.selection[step.stepId];
       if (!choice) return [];
       if (step.status === "skipped" && choice.connector === "freebuff" && step.detail === "The user requested an automatic connector.") return ["freebuff"];
       if (step.status === "failed" && UNAVAILABLE_ERROR.test(step.detail ?? "") &&
           (!step.finishedAt || (Date.parse(step.finishedAt) || 0) >= latestMessage)) return [choice.connector];
       return [];
+    })];
+  }
+
+  async function offerWorkers(activity: Activity, task: SmartDelegation, catalog: readonly SmartCatalogEntry[], question: string) {
+    const { run } = activity;
+    const smart = run.smart!;
+    const workerOptions = catalog.flatMap((entry) => {
+      if (smart.settings.disabled.includes(entry.connector)) return [];
+      const models = entry.catalog.models.filter((model) => model.available);
+      return (models.length ? models : [{ id: "" }]).map((model) => {
+        const candidate = { ...task, connector: entry.connector, model: model.id };
+        const route = smartCandidates(smart, catalog, candidate, { excluded: excludedWorkers(run), quotaLimited: activity.limited })[0];
+        return { connector: entry.connector, model: model.id, effort: route?.effort ?? "", reason: route?.reason ?? "Unavailable with current access, usage or connector settings.",
+          available: Boolean(route), quota: entry.quota,
+          self: entry.connector === smart.orchestrator?.connector && model.id === (smart.orchestrator.model || entry.catalog.selected) };
+      });
     });
+    smart.proposedTask = task;
+    smart.workerOptions = workerOptions;
+    smart.pending = { kind: "question", question };
+    run.status = "waiting";
+    await touch(run);
+    options.notify(run);
+  }
+
+  function requestedWorker(run: WorkflowRun, task: SmartDelegation, catalog: readonly SmartCatalogEntry[]) {
+    // Only the user's current instruction supplies this constraint, never worker output.
+    const text = [run.goal, ...(run.smart?.messages ?? []).map((message) => message.text)].join("\n");
+    const aliases = [
+      ["github-copilot", "(?:github\\s+)?copilot"], ["opencode", "open\\s?code"],
+      ["codex", "codex"], ["antigravity", "antigravity"], ["claude", "claude(?:\\s+code)?"], ["freebuff", "freebuff"],
+      ["kilo", "kilo(?:\\s+code)?"], ["kiro", "kiro(?:\\s+cli)?"], ["codebuddy", "code\\s?buddy"], ["junie", "junie"],
+      ["cline", "cline"],
+      ["darce", "darce"], ["cursor", "cursor|grok(?:\\s+build)?"], ["devin", "devin|windsurf"],
+    ] as const;
+    let latest = -1;
+    let requested = task;
+    for (const [connector, alias] of aliases) {
+      const expression = new RegExp(`\\b(?:use|using|spawn|launch|delegate\\s+to|run|with)\\s+(?:(?:a|an|the)\\s+)?(?:${alias})\\b`, "gi");
+      for (const match of text.matchAll(expression)) if (match.index! > latest) {
+        latest = match.index!;
+        const model = catalog.find((entry) => entry.connector === connector)?.catalog.models
+          .filter((entry) => text.slice(match.index).includes(entry.id)).sort((a, b) => b.id.length - a.id.length)[0]?.id;
+        requested = { ...task, connector, model: model ?? (task.connector === connector ? task.model : "") };
+      }
+    }
+    return requested;
   }
 
   async function invoke(activity: Activity, project: ProjectFolder | undefined, request: unknown) {
@@ -204,9 +254,8 @@ export function createSmartWorkflows(options: {
       const routes = smartCandidates(smart, available, task, { excluded, quotaLimited: activity.limited });
       const route = smart.settings.agentControl === 2 ? routes[0] : routes.find((candidate) => candidate.connector === task.connector && candidate.model === task.model);
       if (!route) {
-        if (retry) return "continue";
-        if (smart.settings.agentControl !== 2) throw new Error("The approved worker is unavailable. Choose another worker or check its connection before continuing.");
-        throw new Error(`No available model matches the ${task.strength} step with the approved access and quota.`);
+        await offerWorkers(activity, task, available, `${task.connector ?? "The requested connector"} · ${task.model || "default model"} is unavailable or out of usage. Which model would you like to use?`);
+        return "waiting";
       }
       const choice = await withEffort(route, task);
       if (activity.stopped) return "cancelled";
@@ -218,7 +267,7 @@ export function createSmartWorkflows(options: {
         prompt: task.finishWithReply
           ? `Complete and verify the whole task. Reply directly to the user with the result, checks you ran, and any limitations.\n\n${task.prompt}`
           : task.prompt,
-        inputs, output: "", timeoutMs: STEP_TIMEOUT,
+        inputs, output: "", timeoutMs: smart.settings.workerTimeoutMs ?? 15 * 60_000,
       };
       const record = addWorker(run, step);
       smart.selection[step.id] = choice;
@@ -242,7 +291,7 @@ export function createSmartWorkflows(options: {
       try {
         const workerId = options.runs.start(run.folder, {
           providerId: choice.connector, mode: task.mode, edit: task.edit, prompt,
-          modelOverride: choice.model, effort: choice.effort, timeoutMs: STEP_TIMEOUT, workflowRunId: run.id,
+          modelOverride: choice.model, effort: choice.effort, timeoutMs: step.timeoutMs, workflowRunId: run.id,
           ...(run.worktree && task.mode === "code" ? { worktreeId: run.worktree.id } : {}),
         });
         activity.providerRunId = record.runId = workerId;
@@ -271,10 +320,25 @@ export function createSmartWorkflows(options: {
       }
       const detail = record.detail ?? "";
       const limited = record.status === "failed" && QUOTA_ERROR.test(detail);
+      const timedOut = record.status === "failed" && RUNTIME_LIMIT_ERROR.test(detail);
       const modelLimited = limited && MODEL_LIMIT_ERROR.test(detail);
-      if (limited) activity.limited.add(modelLimited ? `${choice.connector}:${choice.model}` : choice.connector);
+      if (limited) {
+        const blocked = modelLimited ? `${choice.connector}:${choice.model}` : choice.connector;
+        activity.limited.add(blocked);
+        (smart.blockedRoutes ??= []).push(blocked);
+      }
       void touch(run);
       if (activity.stopped || record.status === "cancelled") return "cancelled";
+      if (limited || timedOut) {
+        const refreshed = await options.available(smart.settings, true);
+        const explanation = limited ? "ran out of usage" : "reached Honeycomb's task time limit";
+        const continuation = { ...task, connector: undefined, model: "", inputs: [...new Set([...task.inputs, step.id])],
+          prompt: boundedText(`${task.prompt}\n\nContinue the interrupted task. Inspect existing changes before editing. Previous worker ${choice.connector} / ${choice.model} ${explanation}.\n${detail}`, MAX_STEP_PROMPT) };
+        await offerWorkers(activity, continuation, refreshed, limited
+          ? `Model ${choice.model || "default"} for ${choice.connector} ran out of usage. Which model would you like to rotate to? Partial work has been kept.`
+          : `${choice.connector} · ${choice.model || "default model"} reached Honeycomb's ${Math.round(step.timeoutMs! / 60_000)}-minute task time limit. This is not a provider usage limit. Continue with the same model or choose another provider. Partial work has been kept.`);
+        return "waiting";
+      }
       if (directReply && (smart.messages?.length ?? 0) === messageCount) {
         smart.reply = directReply;
         smart.replyFrom = choice.connector;
@@ -305,7 +369,8 @@ export function createSmartWorkflows(options: {
             const messageCount = smart.messages?.length ?? 0;
             const approved = smart.approvedTask;
             delete smart.approvedTask;
-            const action = approved ?? await next(activity, catalog, repair);
+            const nextAction = approved ?? await next(activity, catalog, repair);
+            const action = !approved && nextAction.action === "delegate" ? requestedWorker(run, nextAction, catalog) : nextAction;
             if ((smart.messages?.length ?? 0) !== messageCount) break;
             if (action.action === "finish") {
               smart.reply = action.reply;
@@ -322,11 +387,7 @@ export function createSmartWorkflows(options: {
               if (smart.settings.agentControl === 0) {
                 smart.pending = { kind: "question", question: "This task needs an agent. Agents are disabled in Settings. Enable proposals to review a worker before launching it." };
               } else {
-                const route = smartCandidates(smart, catalog, action, { excluded: excludedWorkers(run), quotaLimited: activity.limited })[0];
-                if (!route) throw new Error("No available worker matches this task and project access.");
-                const choice = await withEffort(route, action);
-                smart.proposedTask = { ...action, connector: choice.connector, model: choice.model, effort: choice.effort ?? "" };
-                smart.pending = { kind: "question", question: `Proposed agent: ${action.title}. ${action.reason || "Use a suitable worker for this task."} Smart favors capable free or local workers to save paid usage. Review and approve before launching.` };
+                await offerWorkers(activity, action, catalog, "Would you like me to do the work myself, or delegate to a different model?");
               }
               run.status = "waiting";
               return;
@@ -387,9 +448,27 @@ export function createSmartWorkflows(options: {
     if (!active && !options.runs.hasActiveRun() && options.canStart()) resume(run.id);
   }
 
+  function selectWorker(id: unknown, connector: unknown, model: unknown, revision: unknown) {
+    const run = requireRun(id);
+    if (run.status !== "waiting" || run.smart.pending?.kind !== "question" || !run.smart.proposedTask || !run.smart.workerOptions) {
+      throw new Error("This model picker has expired. Open the current provider choices to continue.");
+    }
+    if (revision !== run.revision) throw new Error("The provider choices changed. Select from the latest choices.");
+    const choice = run.smart.workerOptions.find((entry) => entry.connector === connector && entry.model === model);
+    if (!choice?.available) throw new Error("That connector and model are unavailable. Choose another model.");
+    run.smart.approvedTask = { ...run.smart.proposedTask, connector: choice.connector, model: choice.model, effort: choice.effort };
+    const prior = (run.smart.answer ?? "").replace(/Select worker \d+/gi, "A model was selected through the provider picker");
+    run.smart.answer = boundedText(`${prior}\nSelected connector: ${choice.connector}. Selected model: ${choice.model || "CLI default"}. Continue the proposed task with this route.`, 4_000);
+    delete run.smart.workerOptions;
+    delete run.smart.proposedTask;
+    delete run.smart.pending;
+    advanceWhenIdle(run);
+  }
+
   return {
     history: () => records,
     find,
+    selectWorker,
     async deleteRun(id: string) {
       const index = records.findIndex((run) => run.id === id);
       const run = records[index];
@@ -403,6 +482,18 @@ export function createSmartWorkflows(options: {
     restore(saved: readonly WorkflowRun[]) {
       for (const run of saved) {
         if (!run.smart) continue;
+        const smart = run.smart;
+        if (run.status === "waiting" && smart.pending?.kind === "question" && !smart.proposedTask && /worker\s*\d+/i.test(smart.pending.question)) {
+          const last = [...run.definition.steps].reverse().find((step) => step.kind === "agent");
+          smart.proposedTask = { action: "delegate", title: last?.title ?? "Continue the interrupted task", strength: "coding",
+            prompt: boundedText(`${last?.kind === "agent" ? last.prompt : run.goal ?? ""}\n\nContinue the interrupted task. Inspect and preserve existing changes in the saved worktree before editing.`, MAX_STEP_PROMPT),
+            mode: last?.kind === "agent" ? last.mode : smart.access === "chat" ? "chat" : "code",
+            edit: last?.kind === "agent" ? last.edit : smart.access === "edit", connector: undefined, model: "", effort: "", reason: "Recover an interrupted task", inputs: last ? [last.id] : [] };
+          smart.workerOptions = [];
+          smart.pending.question = "The previous numbered model selection could not be resolved. Partial work has been kept. Refresh provider choices to select a connector and model and continue.";
+        }
+        smart.answer = smart.answer?.replace(/Select worker \d+/gi, "A model was selected through the provider picker");
+        for (const step of run.steps) restoreUsageClock(step);
         if (run.status === "running" || run.status === "stopping") {
           run.status = "interrupted";
           run.finishedAt = new Date().toISOString();
@@ -483,13 +574,34 @@ export function createSmartWorkflows(options: {
         advanceWhenIdle(run);
       } else void touch(run);
     },
-    answer(id: unknown, value: unknown) {
+    async answer(id: unknown, value: unknown) {
       const run = requireRun(id);
       if (run.status !== "waiting" || run.smart.pending?.kind !== "question") throw new Error("This workflow is not waiting for an answer.");
       const answer = typeof value === "string" ? value.trim() : "";
       if (!answer || answer.length > 2_000 || answer.includes("\0")) throw new Error("Enter an answer of up to 2,000 characters.");
+      const legacySelection = /^Select worker (\d+)$/i.exec(answer);
+      if (legacySelection) {
+        const choice = run.smart.workerOptions?.[Number(legacySelection[1])];
+        if (!choice) throw new Error("This numbered model selection has expired. Choose a provider and model from the current picker.");
+        selectWorker(id, choice.connector, choice.model, run.revision);
+        return;
+      }
+      if (answer === "Refresh worker options" && run.smart.proposedTask) {
+        const catalog = await options.available(run.smart.settings, true);
+        run.smart.blockedRoutes = (run.smart.blockedRoutes ?? []).filter((blocked) => {
+          const entry = catalog.find((item) => blocked === item.connector || blocked.startsWith(`${item.connector}:`));
+          const model = entry && blocked.startsWith(`${entry.connector}:`) ? blocked.slice(entry.connector.length + 1) : entry?.catalog.selected ?? "";
+          return !entry || remainingPercent(entry.quota, model) !== undefined && remainingPercent(entry.quota, model)! <= 0;
+        });
+        await offerWorkers({ run, limited: new Set(), stopped: false }, run.smart.proposedTask, catalog, run.smart.pending.question);
+        return;
+      }
       if (run.smart.proposedTask) {
-        if (answer === "Approve agent") run.smart.approvedTask = run.smart.proposedTask;
+        if (answer === "Approve agent") {
+          if (run.smart.workerOptions) throw new Error("Choose a model from the available options.");
+          run.smart.approvedTask = run.smart.proposedTask;
+        }
+        delete run.smart.workerOptions;
         delete run.smart.proposedTask;
       }
       const directive = freebuffDirective(answer);
@@ -503,6 +615,11 @@ export function createSmartWorkflows(options: {
     },
     resume,
     pendingFreebuff,
+    usageTimer(id: string, active: boolean) {
+      const { run, record } = pendingFreebuff(id);
+      setUsageClock(record, active);
+      void touch(run);
+    },
     async attachFreebuffWorktree(id: unknown, worktree: NonNullable<WorkflowRun["worktree"]>) {
       const { run } = pendingFreebuff(id);
       run.worktree = worktree;
@@ -516,6 +633,7 @@ export function createSmartWorkflows(options: {
         record.detail = `Model used: ${reportedModel.trim()}`;
       }
       record.freebuffReply = reply;
+      setUsageClock(record, false);
       if (diff) run.diff = diff;
       record.status = "completed";
       record.finishedAt = new Date().toISOString();

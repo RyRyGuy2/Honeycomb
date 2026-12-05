@@ -6,6 +6,9 @@ import { runJsonRpc } from "../service/json-rpc.js";
 import type { JsonRpc } from "../service/json-rpc.js";
 import { isOpenCodeV2, OPENCODE_EDIT_AGENT, opencode } from "./opencode.js";
 import type { ProviderAdapter, ProviderUsageEvent } from "./types.js";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { basename, join } from "node:path";
 
 export type StreamEvent =
   | { type: "delta" | "message"; id: string; text: string }
@@ -21,15 +24,20 @@ export async function streamHeadlessCli(
   mode: "chat" | "review" | "edit", publish: Publish, effort?: string,
 ) {
   const command = provider.command(prompt, model, undefined, mode, effort);
-  const json = provider.id === "antigravity";
+  if (provider.acp) return streamAccountAcp(provider, transport, command, publish);
+  const json = provider.jsonOutput === true || provider.id === "antigravity";
   let failure: string | undefined;
   let reply: string | undefined;
+  const parts: string[] = [];
   const stdout = json ? readJsonLines((line) => {
     const update = provider.decode(line);
     failure ??= update?.failed;
     for (const event of update?.events ?? (update?.event ? [update.event] : [])) {
       if (event.type === "message") {
-        if (update?.completed && typeof event.text === "string") reply = event.text;
+        if (typeof event.text === "string" && event.text.trim()) {
+          if (update?.completed) reply = event.text;
+          else parts.push(event.text);
+        }
       } else if (event.type === "usage") {
         publish(event);
       } else if (typeof event.text === "string") {
@@ -37,20 +45,75 @@ export async function streamHeadlessCli(
       }
     }
   }) : undefined;
-  const result = await runProcess({
-    ...transport, args: [...transport.args, ...command.args], input: command.input, stdout,
-    env: { ...transport.env, ...provider.probeEnvironment, ...command.env },
-    outputLimit: 512_000,
-  });
-  if (result.stopped === "cancelled") return;
-  if (result.stopped === "timeout") throw new Error(provider.name + " reached the run time limit.");
-  if (failure || result.code !== 0 || result.error) {
-    const detail = failure || result.stderr.trim() || result.error;
-    throw new Error(provider.diagnoseStderr?.(detail ?? "") || detail || provider.name + " could not complete the turn.");
+  let filesDirectory: string | undefined;
+  try {
+    if (command.files) {
+      filesDirectory = await mkdtemp(join(tmpdir(), "honeycomb-agent-config-"));
+      for (const [name, value] of Object.entries(command.files)) {
+        if (basename(name) !== name || name === "." || name === "..") throw new Error("Invalid connector configuration filename.");
+        await writeFile(join(filesDirectory, name), value, { mode: 0o600 });
+      }
+    }
+    const result = await runProcess({
+      ...transport, args: [...transport.args, ...command.args.map((arg) => arg.replaceAll("{honeycombFiles}", filesDirectory ?? ""))], input: command.input, stdout,
+      env: { ...transport.env, ...provider.probeEnvironment, ...command.env,
+        ...(provider.id === "junie" && transport.cwd ? { EJ_RUNNER_PWD: transport.cwd } : {}) },
+      outputLimit: 512_000,
+    });
+    if (result.stopped === "cancelled") return;
+    if (result.stopped === "timeout") throw new Error(provider.name + " reached the run time limit.");
+    if (failure || result.code !== 0 || result.error) {
+      const detail = failure || result.stderr.trim() || result.error;
+      throw new Error(provider.diagnoseStderr?.(detail ?? "") || detail || provider.name + " could not complete the turn.");
+    }
+    if (!json) reply = result.output;
+    else reply ??= parts.join("\n\n");
+    if (!reply?.trim()) throw new Error(provider.name + " returned no reply.");
+    publish({ type: "message", id: provider.id, text: reply });
+  } finally {
+    if (filesDirectory) await rm(filesDirectory, { recursive: true, force: true });
   }
-  if (!json) reply = result.output;
-  if (!reply?.trim()) throw new Error(provider.name + " returned no reply.");
-  publish({ type: "message", id: provider.id, text: reply });
+}
+
+/** Current Cursor / Grok Build ACP; prompts stay on stdin, including long workflow context. */
+async function streamAccountAcp(provider: ProviderAdapter, transport: Transport,
+  command: ReturnType<ProviderAdapter["command"]>, publish: Publish) {
+  if (!transport.cwd) throw new Error(`${provider.name} requires a dedicated worktree.`);
+  let sessionId: string | undefined;
+  let text = "";
+  await runJsonRpc({ ...transport, args: [...transport.args, ...command.args], env: { ...transport.env, ...command.env } }, {
+    jsonrpc: true,
+    onRequest(method) {
+      if (method === "session/request_permission") return { outcome: { outcome: "cancelled" } };
+    },
+    onNotification(method, params) {
+      if (method !== "session/update" || params.sessionId !== sessionId) return;
+      const update = asRecord(params.update);
+      const content = asRecord(update?.content);
+      if (update?.sessionUpdate === "agent_message_chunk" && content?.type === "text" && typeof content.text === "string") {
+        text += content.text;
+        publish({ type: "delta", id: provider.id, text: content.text });
+      }
+      if (update?.sessionUpdate === "tool_call" || update?.sessionUpdate === "tool_call_update") {
+        publish({ type: update.sessionUpdate === "tool_call" ? "tool_call" : "tool_result",
+          text: `${provider.name} ${typeof update.title === "string" ? update.title : "tool"}${typeof update.status === "string" ? ` (${update.status})` : ""}` });
+      }
+    },
+  }, async (rpc) => {
+    const init = await rpc.request("initialize", { protocolVersion: 1, clientCapabilities: {} });
+    const methods = Array.isArray(init.authMethods) ? init.authMethods : [];
+    if (!methods.some((method) => asRecord(method)?.id === "cached_token")) throw new Error(`Run grok login in a terminal first. ${provider.name} requires saved account authentication.`);
+    await rpc.request("authenticate", { methodId: "cached_token", _meta: { headless: true } });
+    const session = await rpc.request("session/new", { cwd: transport.cwd, mcpServers: [] });
+    if (typeof session.sessionId !== "string") throw new Error(`${provider.name} did not start a session.`);
+    sessionId = session.sessionId;
+    const result = await rpc.request("session/prompt", { sessionId, prompt: [{ type: "text", text: command.input }] });
+    if (result.stopReason !== "end_turn") throw new Error(`${provider.name} stopped with status ${String(result.stopReason)}.`);
+    // The official ACP example allows final notification chunks to settle after the reply.
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    if (!text.trim()) throw new Error(`${provider.name} returned no reply.`);
+    publish({ type: "message", id: provider.id, text });
+  });
 }
 
 function codexStream(transport: Transport, prompt: string, model: string | undefined, publish: Publish, effort?: string,

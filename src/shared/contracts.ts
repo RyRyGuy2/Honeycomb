@@ -1,4 +1,4 @@
-export const CLI_PROVIDER_IDS = ["codex", "opencode", "claude", "antigravity", "github-copilot", "freecode"] as const;
+export const CLI_PROVIDER_IDS = ["codex", "opencode", "claude", "antigravity", "github-copilot", "freecode", "kilo", "kiro", "codebuddy", "junie", "cline", "darce", "cursor", "devin"] as const;
 export type CliProviderId = typeof CLI_PROVIDER_IDS[number];
 export type ChatProfileId = `chat:${string}`;
 export type ProviderId = CliProviderId | ChatProfileId | "windows-copilot" | "copilot-web";
@@ -14,6 +14,7 @@ export interface Connector {
   managed?: boolean;
   downloadAvailable?: boolean;
   chatOnly?: boolean;
+  editOnly?: boolean;
 }
 
 export type ChatPresetId = "ollama" | "freellmapi" | "lm-studio" | "openrouter" | "gemini" | "llama-cpp" | "vllm" | "custom";
@@ -312,6 +313,7 @@ export interface WorkflowStepRun {
   detail?: string;
   feedback?: string;
   freebuffReply?: string;
+  activeIntervals?: Array<{ start: number; end?: number }>;
   usage?: RunUsage;
 }
 
@@ -367,6 +369,28 @@ export interface SmartSettings {
   freebuff: SmartFreebuffPolicy;
   strengths: Array<{ connector: SmartConnector; model: string; strengths: SmartStrength[]; billing?: SmartBilling }>;
   allowOverage: boolean;
+  usageBudgets?: UsageBudget[];
+  workerTimeoutMs?: number;
+}
+
+export interface UsageBudget {
+  connector: SmartConnector;
+  provider?: string;
+  model: string;
+  limit: number;
+  unit: "requests" | "tokens" | "credits" | "usd" | "hours";
+  tokensPerCredit?: number;
+  period: "day" | "month" | "manual";
+  timezone: "local" | "utc";
+  used: number;
+  since: number;
+  resetsAt?: number;
+}
+
+export interface SmartWorkerOption extends SmartChoice {
+  self?: boolean;
+  available: boolean;
+  quota?: ConnectorQuota;
 }
 
 export interface SmartRunRequest {
@@ -404,6 +428,8 @@ export interface SmartRunState {
   replyFrom?: SmartConnector;
   proposedTask?: SmartDelegation;
   approvedTask?: SmartDelegation;
+  workerOptions?: SmartWorkerOption[];
+  blockedRoutes?: string[];
   answer?: string;
   messages?: Array<{ text: string; sentAt: string }>;
   pending?: { kind: "question"; question: string } | { kind: "freebuff"; stepId: string; prompt: string; finishWithReply?: boolean };
@@ -413,10 +439,14 @@ export interface QuotaWindow {
   id: string;
   label: string;
   remaining: number;
-  unit: "percent" | "hours" | "credits" | "requests" | "usd";
+  unit: "percent" | "hours" | "credits" | "tokens" | "requests" | "usd";
   resetsAt?: number;
   durationMinutes?: number;
   models?: string[];
+  provider?: string;
+  source?: "reported" | "estimated";
+  soft?: boolean;
+  incomplete?: boolean;
 }
 
 export interface ConnectorQuota {
@@ -424,6 +454,7 @@ export interface ConnectorQuota {
   status: "available" | "unavailable" | "stale";
   checkedAt?: number;
   windows: QuotaWindow[];
+  observations?: Array<{ model: string; exhaustedAt: number; resetObservedAt?: number }>;
 }
 
 export interface FreebuffTerminalEvent {
@@ -559,10 +590,12 @@ export interface IpcCalls {
   "agent-run-settings": () => import("./agent-runs.js").AgentRunSettings;
   "save-agent-run-settings": (settings: import("./agent-runs.js").AgentRunSettings) => import("./agent-runs.js").AgentRunSettings;
   "connector-quotas": (refresh: boolean) => ConnectorQuota[];
+  "freebuff-usage-timer": (request: { runId: string; stepId?: string; active: boolean }) => void;
   "preview-smart": (request: SmartRunRequest) => { choice?: SmartChoice; reply?: string; orchestrator?: SmartOrchestrator };
   "start-smart": (request: SmartRunRequest) => string;
   "message-smart": (request: { runId: string; message: string }) => void;
   "answer-smart": (request: { runId: string; answer: string }) => void;
+  "select-smart-worker": (request: { runId: string; connector: SmartConnector; model: string; revision: number }) => void;
   "resume-smart": (runId: string) => void;
   "reroute-smart": (runId: string) => void;
   "open-smart-freebuff": (runId: string) => string;
@@ -658,10 +691,12 @@ export interface HoneycombApi {
   agentRunSettings: Invoke<"agent-run-settings">;
   saveAgentRunSettings: Invoke<"save-agent-run-settings">;
   connectorQuotas: Invoke<"connector-quotas">;
+  freebuffUsageTimer: Invoke<"freebuff-usage-timer">;
   previewSmart: Invoke<"preview-smart">;
   startSmart: Invoke<"start-smart">;
   messageSmart: Invoke<"message-smart">;
   answerSmart: Invoke<"answer-smart">;
+  selectSmartWorker: Invoke<"select-smart-worker">;
   resumeSmart: Invoke<"resume-smart">;
   rerouteSmart: Invoke<"reroute-smart">;
   openSmartFreebuff: Invoke<"open-smart-freebuff">;

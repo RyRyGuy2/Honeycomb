@@ -3,6 +3,7 @@ import type {
 } from "./contracts.js";
 import { CLI_PROVIDER_IDS } from "./contracts.js";
 import { supportsWorktreeEditing } from "./editing.js";
+import { isEditOnlyAgent } from "./free-agents.js";
 
 export const WORKFLOW_PROVIDERS: readonly WorkflowProviderId[] = [...CLI_PROVIDER_IDS, "freebuff"];
 export const MAX_WORKFLOW_STEPS = 20;
@@ -106,6 +107,7 @@ export function validateWorkflow(value: unknown): WorkflowDefinition {
       const mode = step.mode ?? (provider === "freebuff" ? "chat" : "code");
       if (mode !== "code" && mode !== "chat") fail(`${label} must use Code or Chat.`);
       const edit = step.edit === true;
+      if (isEditOnlyAgent(provider) && !edit) fail(`${label} uses an editing-only connector. Choose an editing Code step.`);
       const model = text(step.model, `${label} model`, MAX_MODEL);
       const effort = text(step.effort, `${label} effort`, MAX_EFFORT);
       if (step.edit !== undefined && typeof step.edit !== "boolean") fail(`${label} edit must be true or false.`);

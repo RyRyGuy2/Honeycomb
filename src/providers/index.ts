@@ -1,5 +1,6 @@
 import { constants } from "node:fs";
-import { access, stat } from "node:fs/promises";
+import { access, readFile, stat } from "node:fs/promises";
+import { homedir } from "node:os";
 import { delimiter, isAbsolute, join } from "node:path";
 import { runProcess } from "../service/process.js";
 import type { Connector } from "../shared/contracts.js";
@@ -9,6 +10,7 @@ import { codex } from "./codex.js";
 import { freecode } from "./freecode.js";
 import { githubCopilot } from "./github-copilot.js";
 import { opencode } from "./opencode.js";
+import { freeTierAgents } from "./free-tier-agents.js";
 import type { ProviderAdapter } from "./types.js";
 
 export const providers = new Map<string, ProviderAdapter>([
@@ -18,6 +20,7 @@ export const providers = new Map<string, ProviderAdapter>([
   [antigravity.id, antigravity],
   [githubCopilot.id, githubCopilot],
   [freecode.id, freecode],
+  ...freeTierAgents.map((provider): [string, ProviderAdapter] => [provider.id, provider]),
 ]);
 
 interface Executable {
@@ -65,6 +68,18 @@ function pathDirectories() {
     .filter(isAbsolute);
 }
 
+/** Junie's Windows installer uses a batch shim; resolve its current native build without a shell. */
+export async function resolveJunieWindowsBuild(directory: string): Promise<Executable | null> {
+  if (!isAbsolute(directory)) return null;
+  try {
+    const version = (await readFile(join(directory, "current"), "utf8")).trim();
+    if (!/^[a-z0-9][a-z0-9._+-]{0,150}$/i.test(version) || version.includes("..")) return null;
+    const file = join(directory, "versions", version, "junie", "junie.exe");
+    if (await isFile(file, true)) return { file, args: [] };
+  } catch { /* Not installed, or the installer has not committed its current build yet. */ }
+  return null;
+}
+
 export async function resolveExecutable(provider: ProviderAdapter, managedOpenCode?: string): Promise<Executable | null> {
   const override = process.env[provider.override];
   if (override) {
@@ -77,6 +92,10 @@ export async function resolveExecutable(provider: ProviderAdapter, managedOpenCo
 
   if (provider.id === "opencode" && managedOpenCode && await isFile(managedOpenCode, true)) {
     return { file: managedOpenCode, args: [] };
+  }
+  if (WINDOWS && provider.id === "junie") {
+    const build = await resolveJunieWindowsBuild(process.env.JUNIE_DATA_DIR || join(homedir(), ".local", "share", "junie"));
+    if (build) return build;
   }
 
   const directories = [...new Set([...pathDirectories(), ...(provider.installDirectories ?? []).filter(isAbsolute)])];
@@ -103,7 +122,7 @@ export async function resolveExecutable(provider: ProviderAdapter, managedOpenCo
 }
 
 export async function checkProvider(provider: ProviderAdapter, signal?: AbortSignal, managedOpenCode?: string): Promise<ProviderCheck> {
-  const connector: Connector = { id: provider.id, name: provider.name, status: "missing" };
+  const connector: Connector = { id: provider.id, name: provider.name, status: "missing", ...(provider.editOnly ? { editOnly: true } : {}) };
   try {
     const executable = await resolveExecutable(provider, managedOpenCode);
     if (!executable) return { connector };
@@ -128,7 +147,7 @@ export async function checkProvider(provider: ProviderAdapter, signal?: AbortSig
     if (provider.requiredHelpFlags?.length) {
       const help = await runProcess({
         file: executable.file,
-        args: [...executable.args, "--help"],
+        args: [...executable.args, ...(provider.helpArgs ?? ["--help"])],
         env: { ...providerEnvironment(), ...provider.probeEnvironment },
         timeoutMs: 8_000,
         outputLimit: 256 * 1024,

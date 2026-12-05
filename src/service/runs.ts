@@ -321,6 +321,9 @@ export function createRunService(
         await streamClaude(transport, prompt, {
           model, effort, chat: run.mode === "chat", edit: run.edit === true,
         }, receive);
+      } else if (provider.headless) {
+        if (run.edit && !worktreePath) throw new Error(`${provider.name} editing requires a Git worktree.`);
+        await streamHeadlessCli(provider, transport, prompt, model, run.edit ? "edit" : run.mode === "chat" ? "chat" : "review", receive, effort);
       } else if (provider.id === "github-copilot" && run.edit) {
         if (!worktreePath) throw new Error("GitHub Copilot editing requires a Git worktree.");
         await streamHeadlessCli(provider, transport, prompt, model, "edit", receive, effort);
@@ -427,6 +430,7 @@ export function createRunService(
       }
 
       const edit = payload?.edit === true;
+      if (provider?.editOnly && !edit) throw new Error(`${provider.name} is available for editing tasks only. Enable Edit access or choose another connector.`);
       const thread = payload?.conversationId;
       if (thread !== undefined && typeof thread !== "string") throw new Error("Invalid chat.");
       if (thread !== undefined && [...active.values()].some(({ run }) => conversationId(run) === thread)) {
@@ -439,7 +443,7 @@ export function createRunService(
       }
       if (edit && mode !== "code") throw new Error("Switch to Code to edit in a Git worktree.");
       if (edit && !supportsWorktreeEditing(connector.id)) {
-        throw new Error("Choose Codex, OpenCode, Claude Code or GitHub Copilot CLI to edit in a Git worktree.");
+        throw new Error("Choose a connector that supports editing in a Git worktree.");
       }
       const sharedWorktreeId = payload?.worktreeId;
       if (sharedWorktreeId !== undefined && typeof sharedWorktreeId !== "string") throw new Error("Invalid worktree.");

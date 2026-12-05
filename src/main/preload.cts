@@ -12,6 +12,7 @@ function invoke<Channel extends keyof IpcCalls>(
 }
 
 const api: HoneycombApi = {
+  freebuffUsageTimer: (request) => invoke("freebuff-usage-timer", request),
   copyInstallCommand: (command) => invoke("copy-install-command", command),
   copyWorkflowCommand: (id) => invoke("copy-workflow-command", id),
   getState: () => invoke("state"),
@@ -97,6 +98,7 @@ const api: HoneycombApi = {
   startSmart: (request) => invoke("start-smart", request),
   messageSmart: (request) => invoke("message-smart", request),
   answerSmart: (request) => invoke("answer-smart", request),
+  selectSmartWorker: (request) => invoke("select-smart-worker", request),
   resumeSmart: (id) => invoke("resume-smart", id),
   rerouteSmart: (id) => invoke("reroute-smart", id),
   openSmartFreebuff: (id) => invoke("open-smart-freebuff", id),
