@@ -24,6 +24,13 @@ export async function streamHeadlessCli(
   mode: "chat" | "review" | "edit", publish: Publish, effort?: string,
 ) {
   const command = provider.command(prompt, model, undefined, mode, effort);
+  if (command.promptInArgvFromStdin) {
+    if (!/^node(?:\.exe)?$/i.test(basename(transport.file)) || !/\.(?:c|m)?js$/i.test(transport.args[0] ?? "")) {
+      throw new Error(`${provider.name} requires its npm JavaScript launcher for private stdin prompt delivery.`);
+    }
+    const preload = "data:text/javascript," + encodeURIComponent("import { readFileSync } from 'node:fs'; process.argv.push(readFileSync(0, 'utf8'));");
+    transport = { ...transport, args: ["--import", preload, ...transport.args] };
+  }
   if (provider.acp) return streamAccountAcp(provider, transport, command, publish);
   const json = provider.jsonOutput === true || provider.id === "antigravity";
   let failure: string | undefined;
@@ -66,7 +73,11 @@ export async function streamHeadlessCli(
       const detail = failure || result.stderr.trim() || result.error;
       throw new Error(provider.diagnoseStderr?.(detail ?? "") || detail || provider.name + " could not complete the turn.");
     }
-    if (!json) reply = result.output;
+    if (!json) {
+      const issue = provider.diagnoseOutput?.(result.output);
+      if (issue) throw new Error(issue);
+      reply = result.output;
+    }
     else reply ??= parts.join("\n\n");
     if (!reply?.trim()) throw new Error(provider.name + " returned no reply.");
     publish({ type: "message", id: provider.id, text: reply });

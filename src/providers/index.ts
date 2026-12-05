@@ -3,6 +3,7 @@ import { access, readFile, stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { delimiter, isAbsolute, join } from "node:path";
 import { runProcess } from "../service/process.js";
+import { managedConnectorDirectories, resolveManagedConnectorExecutable } from "../service/connector-setup.js";
 import type { Connector } from "../shared/contracts.js";
 import { antigravity } from "./antigravity.js";
 import { claude } from "./claude.js";
@@ -11,6 +12,7 @@ import { freecode } from "./freecode.js";
 import { githubCopilot } from "./github-copilot.js";
 import { opencode } from "./opencode.js";
 import { freeTierAgents } from "./free-tier-agents.js";
+import { additionalAgents } from "./additional-agents.js";
 import type { ProviderAdapter } from "./types.js";
 
 export const providers = new Map<string, ProviderAdapter>([
@@ -21,6 +23,7 @@ export const providers = new Map<string, ProviderAdapter>([
   [githubCopilot.id, githubCopilot],
   [freecode.id, freecode],
   ...freeTierAgents.map((provider): [string, ProviderAdapter] => [provider.id, provider]),
+  ...additionalAgents.map((provider): [string, ProviderAdapter] => [provider.id, provider]),
 ]);
 
 interface Executable {
@@ -34,6 +37,14 @@ interface ProviderCheck {
 }
 
 const WINDOWS = process.platform === "win32";
+let managedConnectorRoot: string | undefined;
+
+/** Point discovery at Honeycomb-owned installs without changing the process-wide PATH. */
+export function configureManagedConnectorPaths(root: string) {
+  if (!isAbsolute(root)) throw new Error("The managed connector root must be an absolute path.");
+  managedConnectorRoot = root;
+}
+
 const COMMON_ENVIRONMENT = [
   "PATH", "PATHEXT", "SystemRoot", "WINDIR", "COMSPEC", "ProgramFiles",
   "ProgramData", "APPDATA", "LOCALAPPDATA", "USERPROFILE", "HOMEDRIVE",
@@ -49,6 +60,7 @@ export function providerEnvironment(provider?: ProviderAdapter): NodeJS.ProcessE
     const value = process.env[key];
     if (value !== undefined) env[key] = value;
   }
+  if (managedConnectorRoot) env.PATH = [...managedConnectorDirectories(managedConnectorRoot), env.PATH ?? ""].join(delimiter);
   return env;
 }
 
@@ -92,6 +104,10 @@ export async function resolveExecutable(provider: ProviderAdapter, managedOpenCo
 
   if (provider.id === "opencode" && managedOpenCode && await isFile(managedOpenCode, true)) {
     return { file: managedOpenCode, args: [] };
+  }
+  if (managedConnectorRoot) {
+    const managed = await resolveManagedConnectorExecutable(managedConnectorRoot, provider);
+    if (managed) return { file: managed.file, args: [...managed.args] };
   }
   if (WINDOWS && provider.id === "junie") {
     const build = await resolveJunieWindowsBuild(process.env.JUNIE_DATA_DIR || join(homedir(), ".local", "share", "junie"));

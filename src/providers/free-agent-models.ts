@@ -6,6 +6,8 @@ import { runProcess } from "../service/process.js";
 export async function listFreeAgentModels(id: FreeAgentId, selected: string, signal: AbortSignal): Promise<ModelCatalog> {
   if (id !== "kilo") return { models: selected ? [{ id: selected, name: selected, available: true, online: false }] : [], selected,
     localError: id === "devin" ? "Select an explicit Devin model to override its CLI default. Confirm CLI entitlement and pricing in your account; a recurring free CLI allowance is unconfirmed."
+      : id === "clixad" ? "Uses your signed-in Clixad model. Select a free budget model in Clixad first. Headless runs support Chat and read-only review only."
+      : id === "vibe" ? "Uses your configured Vibe model. Free automation requires the special Vibe CLI key, not a generic Studio API key."
       : "Uses your signed-in CLI's saved model. Select the free tier in the CLI before using Honeycomb." };
   try {
     const provider = providers.get(id)!;

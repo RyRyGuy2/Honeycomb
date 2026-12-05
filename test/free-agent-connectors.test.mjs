@@ -125,10 +125,10 @@ test("each new agent has a runnable adapter, install guidance, Smart routing and
   for (const id of Object.keys(freeAgentCatalog)) {
     assert.ok(CLI_PROVIDER_IDS.includes(id));
     assert.equal(providers.get(id).headless, true);
-    assert.equal(supportsWorktreeEditing(id), true);
+    assert.equal(supportsWorktreeEditing(id), id !== "clixad");
     const settings = parseSmartSettings({ order: [id] });
     assert.equal(settings.order[0], id);
-    const task = { action: "delegate", title: "Edit", prompt: "Implement", connector: id, model: "", strength: "coding", mode: "code", edit: true, inputs: [], effort: "", reason: "" };
+    const task = { action: "delegate", title: "Edit", prompt: "Implement", connector: id, model: "", strength: "coding", mode: "code", edit: id !== "clixad", inputs: [], effort: "", reason: "" };
     const choices = smartCandidates({ settings, access: "edit", freebuffDirective: "default" }, [{ connector: id, catalog: { models: [], selected: "" } }], task);
     assert.equal(choices[0].connector, id);
     assert.equal(parseUsageBudgets([{ connector: id, provider: id, limit: 10, unit: "requests", period: "day", timezone: "local", used: 0, since: 0 }])[0].connector, id);

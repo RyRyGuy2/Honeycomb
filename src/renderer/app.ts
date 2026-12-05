@@ -15,6 +15,7 @@ import { isCliProvider, supportsWorktreeEditing } from "../shared/editing.js";
 import { chatPresets, isChatPreset } from "../shared/chat-presets.js";
 import { freeAgentCatalog, freeAgentNames, isFreeAgentId } from "../shared/free-agents.js";
 import { copilotClipboardMarkdown, copilotCodeBlock } from "./copilot-clipboard.js";
+import { createConnectorSetupUi } from "./connector-setup.js";
 import { createSmartUi } from "./smart.js";
 import { createWorkflowGraphView } from "./workflow-graph.js";
 import { createGraphLayoutPersistence } from "./graph-layout-persistence.js";
@@ -54,6 +55,8 @@ const installCommands = {
   darce: freeAgentCatalog.darce.installCommand,
   cursor: freeAgentCatalog.cursor.installCommand,
   devin: freeAgentCatalog.devin.installCommand,
+  vibe: freeAgentCatalog.vibe.installCommand, omi: freeAgentCatalog.omi.installCommand,
+  alysis: freeAgentCatalog.alysis.installCommand, clixad: freeAgentCatalog.clixad.installCommand, hermes: freeAgentCatalog.hermes.installCommand,
 } satisfies Record<Exclude<CliProviderId, "antigravity"> | "freebuff", string>;
 let freebuffWorktrees: WorktreeRecord[] = [];
 const freebuffReviews = new Map<string, FreebuffReview>();
@@ -116,6 +119,11 @@ const connectorDescriptions = {
   darce: freeAgentCatalog.darce.signIn + " " + freeAgentCatalog.darce.allowance,
   cursor: freeAgentCatalog.cursor.signIn + " " + freeAgentCatalog.cursor.allowance,
   devin: freeAgentCatalog.devin.signIn + " " + freeAgentCatalog.devin.allowance,
+  vibe: freeAgentCatalog.vibe.signIn + " " + freeAgentCatalog.vibe.allowance,
+  omi: freeAgentCatalog.omi.signIn + " " + freeAgentCatalog.omi.allowance,
+  alysis: freeAgentCatalog.alysis.signIn + " " + freeAgentCatalog.alysis.allowance,
+  clixad: freeAgentCatalog.clixad.signIn + " " + freeAgentCatalog.clixad.allowance,
+  hermes: freeAgentCatalog.hermes.signIn + " " + freeAgentCatalog.hermes.allowance,
 } satisfies Record<CliProviderId, string>;
 const providerNames = {
   codex: "Codex",
@@ -1700,6 +1708,19 @@ function connectorSidebarRow(connector: Connector, label: string) {
   return button;
 }
 
+const connectorSetupUi = createConnectorSetupUi(api, async () => { await refreshConnectors(); return connectors; }, (id) => {
+  if (!isCliProvider(id)) return;
+  delete modelCatalogs[id];
+  selectConnector(id);
+  get("connector-model", HTMLSelectElement).focus();
+});
+function quickSetupButton(id: CliProviderId | "freebuff" | "huawei") {
+  const button = element("button", "button button-small", "Quick setup");
+  button.type = "button";
+  button.addEventListener("click", () => { void connectorSetupUi.open(id); });
+  return button;
+}
+
 function renderConnectors() {
   const refresh = get("refresh-connectors", HTMLButtonElement);
   refresh.disabled = checking;
@@ -1726,7 +1747,7 @@ function renderConnectors() {
   mark.classList.toggle("claude", connector.id === "claude");
   get("connector-title").textContent = connector.name;
   get("connector-description").textContent = connectorDescriptions[connector.id];
-  get("connector-install").replaceChildren(installCommand(connector.id, connector.name));
+  get("connector-install").replaceChildren(installCommand(connector.id, connector.name), quickSetupButton(connector.id));
   get("connector-status").replaceChildren(statusDot(connector.status), connectorLabels[connector.status]);
   get("connector-version").textContent = connector.version ?? "";
   get("connector-version-row").hidden = !connector.version;
@@ -1804,7 +1825,7 @@ function renderCatalog() {
       selectConnector(connector.id);
       get("connector-title").focus();
     });
-    actions.append(details);
+    actions.append(details, quickSetupButton(connector.id));
     if (isFreeAgentId(connector.id)) {
       const offer = freeAgentCatalog[connector.id];
       const info = element("button", "button button-small", "Free-tier details");
@@ -1840,7 +1861,16 @@ function renderCatalog() {
       showView("chats");
       (newProjectPath ? promptField : projectPicker).focus();
     });
-    card.append(info, use);
+    const actions = element("div", "connector-actions");
+    actions.append(use, quickSetupButton("freebuff"));
+    card.append(info, actions);
+    cards.push(card);
+  }
+  if ("huawei codearts".includes(query)) {
+    const card = element("article", "connector-result");
+    const info = element("div");
+    info.append(element("h2", "", "Huawei CodeArts"), element("p", "connector-note", "Setup guide; automated connector and free CLI eligibility are not yet verified."));
+    card.append(info, quickSetupButton("huawei"));
     cards.push(card);
   }
   function addChatCard(name: string, description: string, label: string, choose: () => void) {
@@ -1958,6 +1988,7 @@ function renderModelPicker(select: HTMLSelectElement, providerId: ProviderId) {
   for (const model of catalog?.models ?? []) {
     const option = element("option", "", select === chatModelField ? shortModelName(model)
       : model.name === model.id ? model.id : `${model.name} (${model.id})`);
+    if (providerId === "kilo" && model.id === "kilo-auto/free") option.textContent = "Auto Free · kilo-auto/free";
     option.value = model.id;
     option.disabled = !model.available;
     (model.available ? local : online).append(option);
@@ -2035,6 +2066,7 @@ function renderModels() {
   get("model-status").textContent = loading ? "Looking for models…" : [
     catalog?.localError,
     catalog?.onlineError,
+    selectedConnectorId === "kilo" && catalog ? "For free routing, select Auto Free (kilo-auto/free) if available. Check Kilo for current free-model terms." : "",
     catalog?.models.some((model) => !model.available) ? "Online-only models must be available in your OpenCode setup before selection." : "",
   ].filter(Boolean).join(" ");
 }

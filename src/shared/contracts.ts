@@ -1,9 +1,41 @@
-export const CLI_PROVIDER_IDS = ["codex", "opencode", "claude", "antigravity", "github-copilot", "freecode", "kilo", "kiro", "codebuddy", "junie", "cline", "darce", "cursor", "devin"] as const;
+export const CLI_PROVIDER_IDS = ["codex", "opencode", "claude", "antigravity", "github-copilot", "freecode", "kilo", "kiro", "codebuddy", "junie", "cline", "darce", "cursor", "devin", "vibe", "omi", "alysis", "clixad", "hermes"] as const;
 export type CliProviderId = typeof CLI_PROVIDER_IDS[number];
 export type ChatProfileId = `chat:${string}`;
 export type ProviderId = CliProviderId | ChatProfileId | "windows-copilot" | "copilot-web";
 export type WorkspaceMode = "code" | "chat";
 export type ConnectorStatus = "checking" | "detected" | "missing" | "unavailable";
+
+export type SetupConnectorId = CliProviderId | "freebuff" | "huawei";
+export type SetupAction = "install" | "login";
+export type SetupState = "running" | "completed" | "failed" | "cancelled";
+export interface ConnectorSetupInfo {
+  connector: SetupConnectorId;
+  name: string;
+  installSupported: boolean;
+  loginSupported: boolean;
+  installCommand?: string;
+  loginCommand?: string;
+  installUrl: string;
+  accountUrl?: string;
+  instructions: string[];
+}
+export interface ConnectorSetupSnapshot {
+  id: string;
+  connector: SetupConnectorId;
+  action: SetupAction;
+  state: SetupState;
+  sequence: number;
+  output: string;
+  exitCode?: number;
+}
+export interface ConnectorSetupEvent {
+  id: string;
+  sequence: number;
+  data?: string;
+  state?: SetupState;
+  exitCode?: number;
+  message?: string;
+}
 
 export interface Connector {
   id: ProviderId;
@@ -508,6 +540,11 @@ export interface SidebarMenuRequest {
 }
 
 export interface IpcCalls {
+  "connector-setup-info": (id: SetupConnectorId) => ConnectorSetupInfo;
+  "open-connector-setup": (request: { connector: SetupConnectorId; action: SetupAction }) => ConnectorSetupSnapshot;
+  "connector-setup-input": (request: { id: string; data: string }) => void;
+  "resize-connector-setup": (request: { id: string; cols: number; rows: number }) => void;
+  "close-connector-setup": (id: string) => void;
   "copy-install-command": (command: string) => void;
   "copy-workflow-command": (id: string) => void;
   "open-freebuff": (request: { prompt: string; id?: string; replace?: boolean }) => WorktreeRecord;
@@ -607,6 +644,12 @@ type Invoke<Channel extends keyof IpcCalls> =
   (...args: Parameters<IpcCalls[Channel]>) => Promise<ReturnType<IpcCalls[Channel]>>;
 
 export interface HoneycombApi {
+  connectorSetupInfo: Invoke<"connector-setup-info">;
+  openConnectorSetup: Invoke<"open-connector-setup">;
+  connectorSetupInput: Invoke<"connector-setup-input">;
+  resizeConnectorSetup: Invoke<"resize-connector-setup">;
+  closeConnectorSetup: Invoke<"close-connector-setup">;
+  onConnectorSetup(callback: (event: ConnectorSetupEvent) => void): () => void;
   copyInstallCommand: Invoke<"copy-install-command">;
   copyWorkflowCommand: Invoke<"copy-workflow-command">;
   openFreebuff: Invoke<"open-freebuff">;

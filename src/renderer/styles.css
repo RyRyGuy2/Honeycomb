@@ -1227,3 +1227,9 @@ body.resizing-terminal { cursor: col-resize; user-select: none; }
 .handoff-steps [aria-current="step"] { color: var(--text); font-weight: 600; }
 .freebuff-terminal-dialog .handoff-steps { max-width: 720px; }
 .freebuff-terminal-dialog .workflow-actions { flex-wrap: wrap; }
+
+.connector-setup-dialog { overflow: auto; }
+.connector-setup-terminal { min-height: 300px; padding: 8px; background: #111; overflow: auto; }
+.connector-setup-command { display: block; overflow-wrap: anywhere; }
+.connector-setup-guidance summary, .connector-setup-output summary { cursor: pointer; color: var(--text); }
+.connector-setup-output .connector-setup-terminal { margin-top: 10px; }
