@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
+import { realpathSync } from "node:fs";
 import { copyFile, mkdir, mkdtemp, readdir, readFile, realpath, rm, rmdir, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, join, resolve, sep } from "node:path";
@@ -150,11 +151,30 @@ async function pathExists(path: string) {
 
 /** Compares project paths the same way for every worktree record check. */
 export function samePath(a: string, b: string) {
-  return normalizePath(a) === normalizePath(b);
+  if (normalizePath(a) === normalizePath(b)) return true;
+  // Git can report the same directory through a junction, an 8.3 short name or a different case.
+  // Fall back to the filesystem's own answer, and only when both paths resolve.
+  const left = resolvedPath(a);
+  const right = resolvedPath(b);
+  return left !== undefined && right !== undefined && left === right;
+}
+
+function resolvedPath(path: string) {
+  try {
+    return normalizePath(realpathSync.native(path));
+  } catch {
+    return undefined;
+  }
 }
 
 function normalizePath(path: string) {
-  return process.platform === "win32" ? resolve(path).toLowerCase() : resolve(path);
+  let value = path;
+  if (process.platform === "win32") {
+    // Some Git builds print an msys path such as /d/project for D:\project.
+    if (/^\/[a-zA-Z]\//.test(value)) value = `${value.slice(1, 2)}:${value.slice(2)}`;
+    return resolve(value).toLowerCase();
+  }
+  return resolve(value);
 }
 
 /** True when `child` is the `parent` directory or sits below it. */

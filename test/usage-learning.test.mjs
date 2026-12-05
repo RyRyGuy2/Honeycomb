@@ -256,7 +256,7 @@ test("one-model days: exhausted days become samples while a rate-limited or mixe
   assert.equal(card.samples, 3, "only the three single-model exhausted days count");
   assert.equal(store.index().incidents.filter((incident) => incident.failure === "request_rate_limited").length, 1);
   assert.equal(card.periodEndsAt, day0 + 8 * DAY);
-  assert.ok(card.meanTokens >= 1_200 && card.meanTokens <= 1_201);
+  assert.ok(card.meanTokens >= 2_199.9 && card.meanTokens <= 2_200.1, `each day used 1200 tokens of work plus 1000 in the run that hit the limit`);
   assert.equal(card.exceeded, false);
 });
 
