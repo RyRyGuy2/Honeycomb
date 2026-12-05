@@ -7,6 +7,15 @@ import { allStrategies, connectorsWithoutStrategy, resolveAccount, scheduleFor, 
 import { CLI_PROVIDER_IDS } from "../dist/shared/contracts.js";
 
 const LA = "America/Los_Angeles";
+test("rolling recovery ignores future, zero and negative debits", () => {
+  const now = Date.parse("2030-03-01T12:00:00Z");
+  const result = computeReset({ kind: "rolling", durationMs: HOUR_MS }, { now, debits: [
+    { at: now - 1000, amount: 1 }, { at: now + 1000, amount: 1 },
+    { at: now - 500, amount: 0 }, { at: now - 400, amount: -1 },
+  ] });
+  assert.equal(result.nextReleaseAt, now - 1000 + HOUR_MS);
+  assert.equal(result.fullRefillAt, result.nextReleaseAt);
+});
 // Reference instant from the plan: December 4, 2026 at 9:27:05 PM PST.
 const ref = Date.parse("2026-12-05T05:27:05Z");
 const at = (iso) => Date.parse(iso);

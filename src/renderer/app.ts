@@ -4348,7 +4348,7 @@ api.onWorkflowChanged((change) => {
   }
   if (!rememberWorkflowRun(change.run)) return;
   scheduleGraphUpdate(change.run.id);
-  if (!get("settings").hidden) smartUi.renderUsage();
+  if (!get("usage").hidden) void smartUi.renderUsage();
   renderSidebar();
   if (workflowView.kind === "run" && workflowView.runId === change.run.id) renderWorkflowPanel();
   if (change.run.goal || selectedChatWorkflowId === change.run.id) {
@@ -4728,7 +4728,7 @@ api.onRunChanged((run) => {
   if (run.workflowRunId) scheduleGraphUpdate(run.workflowRunId);
   const inspected = currentWorkflowRun();
   if (previous?.status !== run.status && inspected?.status === "waiting" && inspected.smart && !inspected.smart.pending) renderWorkflowPanel();
-  if (!get("settings").hidden && (!previous || previous.status !== run.status || run.events.at(-1)?.type === "usage")) smartUi.renderUsage();
+  if (!get("usage").hidden && (!previous || previous.status !== run.status || run.events.at(-1)?.type === "usage")) void smartUi.renderUsage();
   if (workflowView.kind === "plan") renderPlannerControls();
   scheduleWorkflowRunRender(run);
   if (run.workflowRunId) {
@@ -4763,7 +4763,7 @@ api.getState().then((state) => {
   mode = state.mode === "chat" ? "chat" : "code";
   refreshLatestFreebuff();
   for (const run of state.runs) remember(run);
-  if (!get("settings").hidden) smartUi.renderUsage();
+  if (!get("usage").hidden) void smartUi.renderUsage();
   selectedChatId ??= recentChatId();
   renderWorkspaceMode();
   void loadWorkflows();

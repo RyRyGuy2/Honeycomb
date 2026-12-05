@@ -342,6 +342,7 @@ const workflowRuns = createWorkflowRunner({
   save: (records) => { void workflowRunStore.save(records); },
   publish(run) {
     usageLedger.recordWorkflow(run);
+    usageCollector.recordWorkflow({ ...run, steps: [...(run.previousAttempts ?? []), ...run.steps] });
     void usageLedger.save().catch(() => undefined);
     if (run.status !== "waiting" || !run.steps.some((step) => step.status === "waiting" && run.definition.steps.some((definition) => definition.id === step.stepId && definition.kind === "agent" && definition.providerId === "freebuff"))) {
       workflowNotifications.get(run.id)?.close();
@@ -384,6 +385,7 @@ const smartWorkflows = createSmartWorkflows({
   save: (records) => smartRunStore.save(records),
   publish(run) {
     usageLedger.recordWorkflow(run);
+    usageCollector.recordWorkflow({ ...run, steps: [...(run.previousAttempts ?? []), ...run.steps] });
     void usageLedger.save().catch(() => undefined);
     if (run.smart?.pending?.kind !== "freebuff") {
       smartNotifications.get(run.id)?.close();
@@ -1386,13 +1388,22 @@ function registerHandlers() {
     const raw = asRecord(value) ?? {};
     const number = (key: string) => typeof raw[key] === "number" && Number.isFinite(raw[key]) ? raw[key] as number : undefined;
     const text = (key: string) => typeof raw[key] === "string" && (raw[key] as string).length <= 200 ? raw[key] as string : undefined;
-    const query: HistoryQuery = { from: number("from"), to: number("to"), poolId: text("poolId"), connector: text("connector"), model: text("model"), limit: number("limit") };
+    const query: HistoryQuery = { from: number("from"), to: number("to"), poolId: text("poolId"), connector: text("connector"), model: text("model"), limit: number("limit"),
+      offset: number("offset"), granularity: raw.granularity === "hour" ? "hour" : undefined };
     return usageCollector.history(query);
   });
   handle("usage-export", async (format, window) => {
     if (format !== "json" && format !== "csv") throw new Error("Choose JSON or CSV.");
     await usageStore.flush();
-    const text = format === "json" ? usageStore.exportJson() : rollupCsv(usageCollector.history({}));
+    const rows: ReturnType<typeof usageCollector.history> = [];
+    if (format === "csv") {
+      for (let offset = 0; ; offset += 1_000) {
+        const page = usageCollector.history({ offset, limit: 1_000 });
+        rows.push(...page);
+        if (page.length < 1_000) break;
+      }
+    }
+    const text = format === "json" ? usageStore.exportJson() : rollupCsv(rows);
     const selection = await dialog.showSaveDialog(window, {
       title: "Export usage history",
       defaultPath: join(app.getPath("documents"), `honeycomb-usage.${format === "json" ? "json" : "csv"}`),
@@ -1409,6 +1420,7 @@ function registerHandlers() {
     const file = selection.filePaths[0];
     if (selection.canceled || !file || window.isDestroyed()) return undefined;
     const result = usageStore.importJson(await readFile(file, "utf8"));
+    await usageStore.flush();
     usageCollector.refresh();
     return result;
   });
@@ -1670,6 +1682,7 @@ app.whenReady().then(async () => {
   // The old ledger is kept untouched; its runs are copied once as legacy history, then live history is journaled.
   try {
     usageCollector.importLegacy(usageLedger.runs());
+    for (const workflow of usageLedger.workflows()) usageCollector.recordWorkflow(workflow);
     for (const run of runs.history()) usageCollector.recordRun(run);
     void usageStore.backup().catch((error) => console.error("Could not back up usage journal", error));
   } catch (error) { console.error("Could not migrate usage history", error); }

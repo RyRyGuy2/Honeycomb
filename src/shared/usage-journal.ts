@@ -3,7 +3,7 @@
  * writing; everything here is a pure function of the records so history can be replayed and audited.
  * Records never contain prompts, source files, credentials or raw CLI logs.
  */
-import { periodContaining, zonedParts } from "./reset-rules.js";
+import { periodContaining, zonedParts, zonedToUtc } from "./reset-rules.js";
 import type { Period, ResetRule } from "./reset-rules.js";
 import { periodEligibility } from "./capacity-learning.js";
 import type { CapacitySample, FailureClass } from "./capacity-learning.js";
@@ -51,9 +51,32 @@ export function recordKey(record: Pick<JournalRecord, "kind" | "id">) {
 export function isJournalRecord(value: unknown): value is JournalRecord {
   if (!value || typeof value !== "object") return false;
   const record = value as Record<string, unknown>;
-  return typeof record.kind === "string" && (RECORD_KINDS as readonly string[]).includes(record.kind) &&
-    typeof record.id === "string" && record.id.length > 0 && record.id.length <= 300 &&
-    typeof record.at === "number" && Number.isFinite(record.at) && record.at >= 0;
+  const text = (v: unknown, max = 2_000): v is string => typeof v === "string" && v.length <= max;
+  const number = (v: unknown): v is number => typeof v === "number" && Number.isFinite(v) && v >= 0;
+  const optionalNumber = (v: unknown) => v === undefined || number(v);
+  const optionalText = (v: unknown) => v === undefined || text(v);
+  const counters = (v: unknown) => v !== null && typeof v === "object" && !Array.isArray(v) &&
+    Object.entries(v).every(([key, count]) => ["input", "output", "cached", "costUsd"].includes(key) && number(count));
+  if (!text(record.id, 300) || !record.id || !number(record.at)) return false;
+  const scope = () => [record.connector, record.model, record.accountId, record.backend, record.poolId, record.generation].every((v) => text(v));
+  const legacy = () => record.legacy === undefined || typeof record.legacy === "boolean";
+  switch (record.kind) {
+    case "usage": return scope() && text(record.runId) && counters(record.delta) && counters(record.observed) && legacy();
+    case "run": return scope() && text(record.status) && optionalNumber(record.finishedAt) && legacy() &&
+      (record.usageComplete === undefined || typeof record.usageComplete === "boolean");
+    case "observation": return [record.connector, record.accountId, record.poolId, record.windowId, record.label, record.unit].every((v) => text(v)) &&
+      optionalNumber(record.remainingPercent) && (record.remainingPercent === undefined || (record.remainingPercent as number) <= 100) &&
+      optionalNumber(record.resetAt) && optionalText(record.model) && optionalText(record.note) && ["reported", "manual"].includes(String(record.source));
+    case "incident": return [record.runId, record.connector, record.model, record.accountId, record.poolId, record.snippet].every((v) => text(v)) &&
+      optionalText(record.windowId) && ["quota_exhausted", "request_rate_limited", "capacity_unavailable", "billing_or_auth", "task_timeout", "cancelled", "unknown"].includes(String(record.failure));
+    case "adjustment": return text(record.poolId) && optionalNumber(record.units) && optionalNumber(record.resetAt) && optionalText(record.note) &&
+      ["user", "provider"].includes(String(record.source)) && ["manual_correction", "external_usage", "grant", "reset_claimed", "plan_migration", "expiry", "refund", "generation_change"].includes(String(record.adjustment));
+    case "selection": return [record.poolId, record.periodId, record.model].every((v) => text(v)) && number(record.selectedAt) &&
+      typeof record.mixed === "boolean" && Array.isArray(record.overrides) && record.overrides.every((entry) =>
+        entry !== null && typeof entry === "object" && text(entry.model) && number(entry.at));
+    case "meta": return optionalText(record.value);
+    default: return false;
+  }
 }
 
 export interface JournalIndex {
@@ -141,8 +164,13 @@ export function learningSamples(index: JournalIndex, input: LearningInput): Capa
   if (!first) return [];
   const created = index.meta.get("created")?.at ?? first.at;
   const samples: CapacitySample[] = [];
-  let period: Period | undefined = periodContaining(input.rule, first.at, input.localZone);
-  for (let guard = 0; period && period.end <= input.now && guard < 800; guard++) {
+  // Visit observed periods rather than stopping 800 days after the first historical event.
+  const periods = new Map<string, Period>();
+  for (const event of events) {
+    const period = periodContaining(input.rule, event.at, input.localZone);
+    if (period && period.end <= input.now) periods.set(period.id, period);
+  }
+  for (const period of [...periods.values()].sort((a, b) => a.start - b.start)) {
     const { start, end } = period;
     const inPeriod = events.filter((event) => event.at >= start && event.at < end);
     if (inPeriod.length) {
@@ -179,45 +207,56 @@ export function learningSamples(index: JournalIndex, input: LearningInput): Capa
         });
       }
     }
-    period = periodContaining(input.rule, end, input.localZone);
   }
   return samples;
 }
 
 export interface DailyRollup {
   day: string; poolId: string; connector: string; model: string;
+  bucketAt: number;
   input?: number; output?: number; cached?: number; costUsd?: number; runs: number;
 }
 
-export interface HistoryQuery { from?: number; to?: number; poolId?: string; connector?: string; model?: string; limit?: number }
+export interface HistoryQuery { from?: number; to?: number; poolId?: string; connector?: string; model?: string; limit?: number; offset?: number; granularity?: "hour" }
 export const MAX_HISTORY_ROWS = 1_000;
 
 /** Bounded daily totals in the viewer's timezone; the renderer never receives raw history. */
 export function dailyRollup(index: JournalIndex, query: HistoryQuery, zone: string): DailyRollup[] {
   const groups = new Map<string, { row: DailyRollup; runIds: Set<string> }>();
-  for (const event of index.usage) {
+  function groupFor(event: { at: number; poolId: string; connector: string; model: string }) {
     if ((query.from !== undefined && event.at < query.from) || (query.to !== undefined && event.at >= query.to) ||
         (query.poolId && event.poolId !== query.poolId) || (query.connector && event.connector !== query.connector) ||
-        (query.model !== undefined && event.model !== query.model)) continue;
+        (query.model !== undefined && event.model !== query.model)) return undefined;
     const parts = zonedParts(event.at, zone);
     const day = `${parts.year}-${String(parts.month).padStart(2, "0")}-${String(parts.day).padStart(2, "0")}`;
-    const key = `${day}|${event.poolId}|${event.connector}|${event.model}`;
+    const bucketAt = query.granularity === "hour" ? Math.floor(event.at / 3_600_000) * 3_600_000
+      : zonedToUtc(parts.year, parts.month, parts.day, 0, 0, 0, zone);
+    const key = `${bucketAt}|${event.poolId}|${event.connector}|${event.model}`;
     let group = groups.get(key);
     if (!group) {
-      group = { row: { day, poolId: event.poolId, connector: event.connector, model: event.model, runs: 0 }, runIds: new Set() };
+      group = { row: { day, bucketAt, poolId: event.poolId, connector: event.connector, model: event.model, runs: 0 }, runIds: new Set() };
       groups.set(key, group);
     }
+    return group;
+  }
+  // Count starts independently of telemetry; a run with no token report still appears in history.
+  for (const run of index.runs.values()) {
+    const group = groupFor(run);
+    if (group) { group.runIds.add(run.id); group.row.runs = group.runIds.size; }
+  }
+  for (const event of index.usage) {
+    const group = groupFor(event);
+    if (!group) continue;
     const { row } = group;
     for (const [target, value] of [["input", event.delta.input], ["output", event.delta.output], ["cached", event.delta.cached], ["costUsd", event.delta.costUsd]] as const) {
       if (value !== undefined) row[target] = (row[target] ?? 0) + value;
     }
-    group.runIds.add(event.runId);
-    row.runs = group.runIds.size;
   }
-  const limit = Math.min(Math.max(1, query.limit ?? MAX_HISTORY_ROWS), MAX_HISTORY_ROWS);
+  const limit = Number.isFinite(query.limit) ? Math.min(Math.max(1, Math.floor(query.limit!)), MAX_HISTORY_ROWS) : MAX_HISTORY_ROWS;
+  const offset = Number.isFinite(query.offset) ? Math.max(0, Math.floor(query.offset!)) : 0;
   return [...groups.values()].map((group) => group.row)
-    .sort((a, b) => b.day.localeCompare(a.day) || a.poolId.localeCompare(b.poolId) || a.model.localeCompare(b.model))
-    .slice(0, limit);
+    .sort((a, b) => b.bucketAt - a.bucketAt || a.poolId.localeCompare(b.poolId) || a.connector.localeCompare(b.connector) || a.model.localeCompare(b.model))
+    .slice(offset, offset + limit);
 }
 
 export function rollupCsv(rows: readonly DailyRollup[]) {
