@@ -8,6 +8,7 @@ import { listCodexModels } from "../providers/codex-models.js";
 import { parseCodexModel } from "../providers/codex.js";
 import { WEB_COPILOT_ID, WEB_COPILOT_NAME, WEB_COPILOT_PARTITION, createCopilotWeb } from "../providers/copilot-web.js";
 import { listHttpChatModels, streamHttpChat } from "../providers/http-chat.js";
+import { zoomShortcut } from "./zoom.js";
 import { checkProvider, inspectProviders, providerEnvironment } from "../providers/index.js";
 import { installOpenCodeRelease, managedOpenCodePath, openCodeRelease } from "../providers/opencode-install.js";
 import { listOpenCodeEfforts, listOpenCodeModels, testOpenCode } from "../providers/opencode-models.js";
@@ -1509,6 +1510,14 @@ function createWindow() {
     },
   });
   mainWindow = window;
+  window.webContents.on("before-input-event", (event, input) => {
+    const action = zoomShortcut(input, process.platform);
+    if (!action) return;
+    event.preventDefault();
+    if (input.type !== "keyDown") return;
+    const level = window.webContents.getZoomLevel();
+    window.webContents.setZoomLevel(action === "reset" ? 0 : Math.max(-3, Math.min(3, level + (action === "in" ? 0.5 : -0.5))));
+  });
   window.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
   window.webContents.on("will-navigate", (event) => event.preventDefault());
   window.webContents.on("will-frame-navigate", (event) => event.preventDefault());
