@@ -137,8 +137,16 @@ async function findOnPath(parts: string[], allowAlias = false) {
   }
 }
 
+let managedFreebuffRoot: string | undefined;
+export function configureManagedFreebuff(root: string) { managedFreebuffRoot = root; }
+
 export async function findFreebuffCommand(): Promise<[string, ...string[]]> {
   if (process.platform !== "win32") throw new Error("Freebuff handoffs are available on Windows.");
+  if (managedFreebuffRoot) {
+    const entry = join(managedFreebuffRoot, "connectors", "managed", "npm", "node_modules", "freebuff", "index.js");
+    const node = await findOnPath(["node.exe"]);
+    if (node && (await stat(entry).catch(() => undefined))?.isFile()) return [node, entry];
+  }
   const native = await findOnPath(["freebuff.exe"]);
   if (native) return [native];
   const [node, entry] = await Promise.all([findOnPath(["node.exe"]), findOnPath(["node_modules", "freebuff", "index.js"])]);

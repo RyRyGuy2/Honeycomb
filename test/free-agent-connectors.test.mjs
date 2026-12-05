@@ -94,9 +94,9 @@ const acpScript = (methods = ["cached_token"], stopReason = "end_turn", rejectAu
 
 test("Cursor successor uses saved-login ACP with prompts on stdin and no API fallback", async () => {
   const command = cursor.command("PRIVATE TASK", "exact-model", undefined, "edit", "high");
-  assert.ok(command.args.includes("--no-auto-update"));
+  assert.equal(command.env.GROK_DISABLE_AUTOUPDATER, "1");
   assert.equal(command.args[command.args.indexOf("--model") + 1], "exact-model");
-  assert.equal(command.args[command.args.indexOf("--effort") + 1], "high");
+  assert.equal(command.args[command.args.indexOf("--reasoning-effort") + 1], "high");
   assert.ok(!cursor.authEnvironment.includes("XAI_API_KEY"));
   const events = [];
   await streamHeadlessCli(cursor, { ...transport(acpScript()), cwd: process.cwd() }, "PRIVATE TASK\n" + "context ".repeat(10000), "exact-model", "edit", (event) => events.push(event), "high");
@@ -125,10 +125,10 @@ test("each new agent has a runnable adapter, install guidance, Smart routing and
   for (const id of Object.keys(freeAgentCatalog)) {
     assert.ok(CLI_PROVIDER_IDS.includes(id));
     assert.equal(providers.get(id).headless, true);
-    assert.equal(supportsWorktreeEditing(id), true);
+    assert.equal(supportsWorktreeEditing(id), id !== "clixad");
     const settings = parseSmartSettings({ order: [id] });
     assert.equal(settings.order[0], id);
-    const task = { action: "delegate", title: "Edit", prompt: "Implement", connector: id, model: "", strength: "coding", mode: "code", edit: true, inputs: [], effort: "", reason: "" };
+    const task = { action: "delegate", title: "Edit", prompt: "Implement", connector: id, model: "", strength: "coding", mode: "code", edit: id !== "clixad", inputs: [], effort: "", reason: "" };
     const choices = smartCandidates({ settings, access: "edit", freebuffDirective: "default" }, [{ connector: id, catalog: { models: [], selected: "" } }], task);
     assert.equal(choices[0].connector, id);
     assert.equal(parseUsageBudgets([{ connector: id, provider: id, limit: 10, unit: "requests", period: "day", timezone: "local", used: 0, since: 0 }])[0].connector, id);
@@ -211,6 +211,18 @@ test("Junie scopes tools through a temporary agent profile and removes the file 
   await assert.rejects(stat(result.directory), { code: "ENOENT" });
   assert.match(junie.command("Chat", undefined, undefined, "chat").files["honeycomb-worker.md"], /tools: \[\]/);
   assert.match(junie.command("Edit", undefined, undefined, "edit").files["honeycomb-worker.md"], /"Write","Bash"/);
+});
+
+test("Junie removes terminal formatting and the result wrapper without changing plain replies", async () => {
+  const events = [];
+  const reply = "Hello how are you\n\n- First\n- Second";
+  const output = `Authenticated successfully\r\n\x1b[38;5;78m✔\x1b[0m \x1b[1mTASK RESULT\x1b[0m\r\n\x1b[38;5;247m${reply}\x1b[0m`;
+  await streamHeadlessCli(junie, transport(`require('node:fs').readFileSync(0);process.stdout.write(${JSON.stringify(output)});`), "Say hello", undefined, "chat", event => events.push(event));
+  assert.equal(events.at(-1).text, reply);
+  const plain = "The task result is ready.\n\nTASK RESULT\nKeep this heading.";
+  const plainEvents = [];
+  await streamHeadlessCli(junie, transport(`require('node:fs').readFileSync(0);process.stdout.write(${JSON.stringify(plain)});`), "Task", undefined, "chat", event => plainEvents.push(event));
+  assert.equal(plainEvents.at(-1).text, plain);
 });
 
 test("new connectors never forward unrelated model-provider API keys", () => {

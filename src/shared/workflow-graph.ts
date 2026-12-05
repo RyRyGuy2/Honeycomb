@@ -34,6 +34,7 @@ const providerLabels: Record<string, string> = {
   kilo: "Kilo Code", kiro: "Kiro CLI", codebuddy: "CodeBuddy Code", junie: "Junie CLI",
   cline: "Cline CLI",
   darce: "Darce", cursor: "Cursor / Grok Build", devin: "Devin CLI",
+  vibe: "Mistral Vibe", omi: "Omi CLI", alysis: "Alysis Code", clixad: "Clixad", hermes: "Hermes Agent", nous: "Nous Portal via Hermes",
 };
 
 function latestActivity(run: Run | undefined, state: WorkflowStepRun | undefined) {

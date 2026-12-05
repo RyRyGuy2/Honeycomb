@@ -14,7 +14,9 @@ import type { CommitSettings } from "../shared/commit-attribution.js";
 import { isCliProvider, supportsWorktreeEditing } from "../shared/editing.js";
 import { chatPresets, isChatPreset } from "../shared/chat-presets.js";
 import { freeAgentCatalog, freeAgentNames, isFreeAgentId } from "../shared/free-agents.js";
+import { cleanJunieOutput } from "../shared/junie-output.js";
 import { copilotClipboardMarkdown, copilotCodeBlock } from "./copilot-clipboard.js";
+import { createConnectorSetupUi } from "./connector-setup.js";
 import { createSmartUi } from "./smart.js";
 import { createWorkflowGraphView } from "./workflow-graph.js";
 import { createGraphLayoutPersistence } from "./graph-layout-persistence.js";
@@ -54,6 +56,8 @@ const installCommands = {
   darce: freeAgentCatalog.darce.installCommand,
   cursor: freeAgentCatalog.cursor.installCommand,
   devin: freeAgentCatalog.devin.installCommand,
+  vibe: freeAgentCatalog.vibe.installCommand, omi: freeAgentCatalog.omi.installCommand,
+  alysis: freeAgentCatalog.alysis.installCommand, clixad: freeAgentCatalog.clixad.installCommand, hermes: freeAgentCatalog.hermes.installCommand, nous: freeAgentCatalog.nous.installCommand,
 } satisfies Record<Exclude<CliProviderId, "antigravity"> | "freebuff", string>;
 let freebuffWorktrees: WorktreeRecord[] = [];
 const freebuffReviews = new Map<string, FreebuffReview>();
@@ -116,6 +120,12 @@ const connectorDescriptions = {
   darce: freeAgentCatalog.darce.signIn + " " + freeAgentCatalog.darce.allowance,
   cursor: freeAgentCatalog.cursor.signIn + " " + freeAgentCatalog.cursor.allowance,
   devin: freeAgentCatalog.devin.signIn + " " + freeAgentCatalog.devin.allowance,
+  vibe: freeAgentCatalog.vibe.signIn + " " + freeAgentCatalog.vibe.allowance,
+  omi: freeAgentCatalog.omi.signIn + " " + freeAgentCatalog.omi.allowance,
+  alysis: freeAgentCatalog.alysis.signIn + " " + freeAgentCatalog.alysis.allowance,
+  clixad: freeAgentCatalog.clixad.signIn + " " + freeAgentCatalog.clixad.allowance,
+  hermes: freeAgentCatalog.hermes.signIn + " " + freeAgentCatalog.hermes.allowance,
+  nous: freeAgentCatalog.nous.signIn + " " + freeAgentCatalog.nous.allowance,
 } satisfies Record<CliProviderId, string>;
 const providerNames = {
   codex: "Codex",
@@ -356,7 +366,7 @@ function renderControls() {
   const handoffName = handoffProvider() === "freecode" ? "Freecode" : "Freebuff";
   const copilot = isCopilotProvider(providerId);
   const webSigningIn = providerId === "copilot-web" && copilotWebSignInPending;
-  const modelRequired = providerId.startsWith("chat:");
+  const modelRequired = providerId.startsWith("chat:") || (providerId === "kilo" && modelCatalogs.kilo?.freeOnly !== false);
   const workflowInvocation = workflowCommand(promptField.value) !== undefined;
   const resumeFreebuff = freebuff && Boolean(latestActiveFreebuff());
   const attachment = pendingFreebuff();
@@ -387,7 +397,7 @@ function renderControls() {
   stop.disabled = workflow ? workflowBusy || workflow.status === "stopping" : chatActive?.status === "stopping";
   stop.textContent = (workflow ?? chatActive)?.status === "stopping" ? "Stopping…" : workflow ? "Stop workflow" : "Stop run";
   runButton.disabled = workflowInvocation ? busy || workflowBusy || choosing : needsProject || busy || choosing || !promptField.value.trim() ||
-    (smartSelected ? !isCliProvider(providerField.value) || modelPending || provider?.status !== "detected"
+    (smartSelected ? !isCliProvider(providerField.value) || modelPending || provider?.status !== "detected" || (modelRequired && !chatModelField.value)
       : webSigningIn || (!freebuff && (modelPending || provider?.status !== "detected" || (modelRequired && !chatModelField.value))));
   const freshFreebuff = document.querySelector<HTMLButtonElement>("[data-freebuff-fresh]");
   if (freshFreebuff) freshFreebuff.disabled = !freebuff || runButton.disabled;
@@ -426,7 +436,7 @@ function renderControls() {
   if (!message && provider?.status !== "detected") message = `${provider?.name ?? "The connector"} is unavailable. See Connectors for details.`;
   if (!message && modelPending) message = saving ? `Saving ${provider?.name} model…` : `Loading ${provider?.name} models…`;
   if (!message && webSigningIn) message = "Finish signing in in the Copilot window.";
-  if (!message && modelRequired && !chatModelField.value) message = "Choose a model or enter a model ID in Connectors.";
+  if (!message && modelRequired && !chatModelField.value) message = providerId === "kilo" ? "Choose a verified free Kilo model in Connectors." : "Choose a model or enter a model ID in Connectors.";
   if (!message && smartSelected) message = "Smart answers directly or proposes agents to save paid usage.";
   if (workflow?.smart) {
     const accepting = workflow.status === "running" || workflow.status === "waiting";
@@ -721,7 +731,7 @@ function feedEntry(author: string, text: string, className = "") {
 function agentReply(author: string, text: string) {
   const article = element("article", "agent-reply");
   const body = element("div", "markdown");
-  body.innerHTML = markdown.render(text);
+  body.innerHTML = markdown.render(author === "Junie CLI" ? cleanJunieOutput(text) : text);
   article.append(element("h2", "visually-hidden", author), body);
   return article;
 }
@@ -1727,6 +1737,19 @@ function connectorSidebarRow(connector: Connector, label: string) {
   return button;
 }
 
+const connectorSetupUi = createConnectorSetupUi(api, async () => { await refreshConnectors(); return connectors; }, (id) => {
+  if (!isCliProvider(id)) return;
+  delete modelCatalogs[id];
+  selectConnector(id);
+  get("connector-model", HTMLSelectElement).focus();
+});
+function quickSetupButton(id: CliProviderId | "freebuff" | "huawei") {
+  const button = element("button", "button button-small", "Quick setup");
+  button.type = "button";
+  button.addEventListener("click", () => { void connectorSetupUi.open(id); });
+  return button;
+}
+
 function renderConnectors() {
   const refresh = get("refresh-connectors", HTMLButtonElement);
   refresh.disabled = checking;
@@ -1753,7 +1776,7 @@ function renderConnectors() {
   mark.classList.toggle("claude", connector.id === "claude");
   get("connector-title").textContent = connector.name;
   get("connector-description").textContent = connectorDescriptions[connector.id];
-  get("connector-install").replaceChildren(installCommand(connector.id, connector.name));
+  get("connector-install").replaceChildren(installCommand(connector.id, connector.name), quickSetupButton(connector.id));
   get("connector-status").replaceChildren(statusDot(connector.status), connectorLabels[connector.status]);
   get("connector-version").textContent = connector.version ?? "";
   get("connector-version-row").hidden = !connector.version;
@@ -1831,7 +1854,7 @@ function renderCatalog() {
       selectConnector(connector.id);
       get("connector-title").focus();
     });
-    actions.append(details);
+    actions.append(details, quickSetupButton(connector.id));
     if (connector.id === "freecode") {
       const use = element("button", "button button-small", "Use Freecode");
       use.type = "button";
@@ -1880,7 +1903,16 @@ function renderCatalog() {
       showView("chats");
       (newProjectPath ? promptField : projectPicker).focus();
     });
-    card.append(info, use);
+    const actions = element("div", "connector-actions");
+    actions.append(use, quickSetupButton("freebuff"));
+    card.append(info, actions);
+    cards.push(card);
+  }
+  if ("huawei codearts".includes(query)) {
+    const card = element("article", "connector-result");
+    const info = element("div");
+    info.append(element("h2", "", "Huawei CodeArts"), element("p", "connector-note", "Setup guide; automated connector and free CLI eligibility are not yet verified."));
+    card.append(info, quickSetupButton("huawei"));
     cards.push(card);
   }
   function addChatCard(name: string, description: string, label: string, choose: () => void) {
@@ -1988,29 +2020,35 @@ function renderModelPicker(select: HTMLSelectElement, providerId: ProviderId) {
   const providerName = isCliProvider(providerId) ? providerNames[providerId]
     : connectors.find((connector) => connector.id === providerId)?.name ?? "Connector";
   const direct = providerId.startsWith("chat:");
-  const fallback = element("option", "", loading && !catalog ? "Loading models…" : direct ? "Choose a model" : `${providerName} default`);
+  const kiloFree = providerId === "kilo" && catalog?.freeOnly !== false;
+  const fallback = element("option", "", loading && !catalog ? "Loading models…" : direct || kiloFree ? "Choose a model" : `${providerName} default`);
   fallback.value = "";
-  fallback.disabled = direct;
+  fallback.disabled = direct || kiloFree;
+  const free = element("optgroup");
+  free.label = "Free models";
   const local = element("optgroup");
-  local.label = `Listed by ${providerName}`;
+  local.label = providerId === "kilo" ? "Other models · price not verified here" : `Listed by ${providerName}`;
   const online = element("optgroup");
   online.label = "Online catalog · may require setup";
   for (const model of catalog?.models ?? []) {
     const option = element("option", "", select === chatModelField ? shortModelName(model)
       : model.name === model.id ? model.id : `${model.name} (${model.id})`);
+    const isFree = providerId === "kilo" && model.price?.input === 0 && model.price.output === 0;
+    if (isFree) option.textContent = `${option.textContent} (free)`;
     option.value = model.id;
     option.disabled = !model.available;
-    (model.available ? local : online).append(option);
+    (isFree ? free : model.available ? local : online).append(option);
   }
   const selected = (codexChat ? codexChatModel : pendingModel?.providerId === providerId ? pendingModel.model : catalog?.selected) ?? "";
-  if (selected && !catalog?.models.some((model) => model.id === selected && model.available)) {
+  if (selected && !kiloFree && !catalog?.models.some((model) => model.id === selected && model.available)) {
     const saved = element("option", "", select === chatModelField ? selected.split("/").pop() : `${selected} (saved selection)`);
     saved.value = selected;
     local.append(saved);
   }
   local.hidden = !local.childElementCount;
+  free.hidden = !free.childElementCount;
   online.hidden = !online.childElementCount;
-  select.replaceChildren(fallback, local, online);
+  select.replaceChildren(fallback, free, local, online);
   select.value = selected;
   select.disabled = loading || connectorBusy || !catalog;
 }
@@ -2071,10 +2109,15 @@ function renderModels() {
   renderModelPicker(connectorModelField, selectedConnectorId);
   const catalog = modelCatalogs[selectedConnectorId];
   const loading = Boolean(modelRequests[selectedConnectorId]);
+  get("kilo-free-filter").hidden = selectedConnectorId !== "kilo";
+  const kiloFilter = get("kilo-free-only", HTMLInputElement);
+  kiloFilter.checked = catalog?.freeOnly !== false;
+  kiloFilter.disabled = loading || connectorBusy || !catalog;
   get("refresh-models", HTMLButtonElement).disabled = loading || connectorBusy;
   get("model-status").textContent = loading ? "Looking for models…" : [
     catalog?.localError,
     catalog?.onlineError,
+    selectedConnectorId === "kilo" && catalog ? "Free labels use Kilo's current Gateway catalog. Pricing and availability may change." : "",
     catalog?.models.some((model) => !model.available) ? "Online-only models must be available in your OpenCode setup before selection." : "",
   ].filter(Boolean).join(" ");
 }
@@ -4159,6 +4202,14 @@ get("add-connector").addEventListener("click", () => {
 get("connector-search").addEventListener("input", renderCatalog);
 get("download-opencode").addEventListener("click", downloadOpenCode);
 get("refresh-models").addEventListener("click", () => { void refreshModels(selectedConnectorId); });
+get("kilo-free-only", HTMLInputElement).addEventListener("change", (event) => {
+  const value = (event.currentTarget as HTMLInputElement).checked;
+  void connectorAction("kilo", async () => {
+    await api.setKiloFreeOnly(value);
+    delete modelCatalogs.kilo;
+    await refreshModels("kilo");
+  }, "Updating Kilo model filter…", value ? "Showing verified free models." : "Showing all models; free models are listed first.");
+});
 get("test-opencode").addEventListener("click", () => {
   void connectorAction("opencode", () => api.testOpenCode(), "Testing the selected model…", "OpenCode returned a model response.");
 });

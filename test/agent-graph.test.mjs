@@ -32,7 +32,7 @@ test("graph validation permits drafts but rejects unsafe data and dependency cyc
   const cycle = [{ id: "x", from: "a", to: "b", kind: "dependency" }, { id: "y", from: "b", to: "a", kind: "dependency" }];
   assert.throws(() => validateGraph(graph({ edges: cycle })), /cycle/);
   assert.equal(validateGraph(graph({ edges: [cycle[0], { ...cycle[1], kind: "communication" }] })).edges.length, 2);
-  assert.throws(() => validateGraph(graph({ agents: [agent("a", { providerId: "github-copilot", mode: "code", edit: true })] })), /cannot edit/);
+  assert.throws(() => validateGraph(graph({ agents: [agent("a", { providerId: "clixad", mode: "code", edit: true })] })), /cannot edit/);
   assert.throws(() => validateGraph(graph({ agents: [agent("a", { providerId: "chat:profile", mode: "code" })] })), /only supports Chat/);
   assert.throws(() => validateGraphLayout({ ...layout(), viewport: { x: 0, y: 0, zoom: Infinity } }), /zoom/);
   assert.throws(() => validateGraphLayout({ ...layout(), positions: [{ agentId: "a", x: 1e20, y: 0 }] }), /Invalid x/);

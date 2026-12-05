@@ -8,7 +8,9 @@ import { listCodexModels } from "../providers/codex-models.js";
 import { parseCodexModel } from "../providers/codex.js";
 import { WEB_COPILOT_ID, WEB_COPILOT_NAME, WEB_COPILOT_PARTITION, createCopilotWeb } from "../providers/copilot-web.js";
 import { listHttpChatModels, streamHttpChat } from "../providers/http-chat.js";
-import { checkProvider, inspectProviders, providerEnvironment } from "../providers/index.js";
+import { checkProvider, configureManagedConnectorPaths, inspectProviders, providerEnvironment, providers, resolveExecutable } from "../providers/index.js";
+import { createConnectorSetup } from "../service/connector-setup.js";
+import { zoomShortcut } from "./zoom.js";
 import { installOpenCodeRelease, managedOpenCodePath, openCodeRelease } from "../providers/opencode-install.js";
 import { listOpenCodeEfforts, listOpenCodeModels, testOpenCode } from "../providers/opencode-models.js";
 import { opencode, parseOpenCodeModel } from "../providers/opencode.js";
@@ -20,7 +22,7 @@ import { createAgentGraphExecutions } from "../service/agent-graph-execution.js"
 import { createCheckpointStore } from "../service/checkpoints.js";
 import { applyFactoryReset, requestFactoryReset } from "../service/factory-reset.js";
 import { runProcess } from "../service/process.js";
-import { FREEBUFF_EXPORT_PATTERN, findFreebuffCommand, findFreebuffTerminal, findFreebuffTranscript, openFreebuffTerminal, readFreebuffTranscript, readSavedFreebuffExchange, readSavedFreebuffExchanges } from "../service/freebuff.js";
+import { FREEBUFF_EXPORT_PATTERN, configureManagedFreebuff, findFreebuffCommand, findFreebuffTerminal, findFreebuffTranscript, openFreebuffTerminal, readFreebuffTranscript, readSavedFreebuffExchange, readSavedFreebuffExchanges } from "../service/freebuff.js";
 import { createFreebuffSessions } from "../service/freebuff-session.js";
 import { findFreecodeTerminal } from "../service/freecode.js";
 import { createFreebuffHelper } from "./freebuff-helper.js";
@@ -60,6 +62,7 @@ const RENDERER_ASSETS = new Map<string, readonly [filename: string, contentType:
   ["/", ["index.html", "text/html"]],
   ["/styles.css", ["styles.css", "text/css"]],
   ["/app.js", ["app.js", "text/javascript"]],
+  ["/connector-setup.js", ["connector-setup.js", "text/javascript"]],
   ["/copilot-clipboard.js", ["copilot-clipboard.js", "text/javascript"]],
   ["/smart.js", ["smart.js", "text/javascript"]],
   ["/workflow-graph.js", ["workflow-graph.js", "text/javascript"]],
@@ -79,6 +82,7 @@ const RENDERER_ASSETS = new Map<string, readonly [filename: string, contentType:
   ["/shared/agent-graph.js", ["../shared/agent-graph.js", "text/javascript"]],
   ["/shared/provider-usage.js", ["../shared/provider-usage.js", "text/javascript"]],
   ["/shared/free-agents.js", ["../shared/free-agents.js", "text/javascript"]],
+  ["/shared/junie-output.js", ["../shared/junie-output.js", "text/javascript"]],
   ["/markdown-it.js", ["markdown-it.js", "text/javascript"]],
   ["/honeycomb-logo.svg", ["honeycomb-logo.svg", "image/svg+xml"]],
 ]);
@@ -105,14 +109,16 @@ const readOnlyCalls = new Set<keyof IpcCalls>([
   "review-freebuff", "list-workflows", "workflow-templates", "list-workflow-runs", "list-checkpoints",
   "list-agent-graphs", "read-agent-graph", "read-agent-graph-layout",
   "read-workflow-graph-layout", "list-graph-executions", "read-graph-execution",
-  "smart-settings", "commit-settings", "agent-run-settings", "connector-quotas",
+  "smart-settings", "commit-settings", "agent-run-settings", "connector-quotas", "connector-setup-info",
 ]);
+let kiloFreeOnly = true;
 const selectedModels = Object.fromEntries(CLI_PROVIDER_IDS.map((id) => [id, ""])) as Record<CliProviderId, string>;
 const modelParsers = {
   codex: parseCodexModel, opencode: parseOpenCodeModel, claude: parseClaudeModel,
   antigravity: parseChatModel, "github-copilot": parseChatModel, freecode: parseChatModel,
   kilo: parseChatModel, kiro: parseChatModel, codebuddy: parseChatModel, junie: parseChatModel,
   cline: parseChatModel, darce: parseChatModel, cursor: parseChatModel, devin: parseChatModel,
+  vibe: parseChatModel, omi: parseChatModel, alysis: parseChatModel, clixad: parseChatModel, hermes: parseChatModel, nous: parseChatModel,
 };
 let downloading: Promise<void> | undefined;
 const connectorAbort = new AbortController();
@@ -594,7 +600,7 @@ async function listClaudeModels(signal: AbortSignal) {
 
 function listCliModels(providerId: CliProviderId, signal: AbortSignal) {
   if (providerId === "claude") return listClaudeModels(signal);
-  if (isFreeAgentId(providerId)) return listFreeAgentModels(providerId, selectedModels[providerId], signal);
+  if (isFreeAgentId(providerId)) return listFreeAgentModels(providerId, selectedModels[providerId], signal, kiloFreeOnly);
   if (providerId === "antigravity" || providerId === "github-copilot" || providerId === "freecode") {
     return Promise.resolve({ models: [], selected: selectedModels[providerId], localError: "Uses the model configured in the CLI." });
   }
@@ -677,13 +683,25 @@ function handle<Channel extends keyof IpcCalls>(
   });
 }
 
+const connectorSetup = createConnectorSetup({
+  root: app.getPath("userData"),
+  send: (event) => send("honeycomb:connector-setup", event),
+  resolveExecutable: async (id) => isCliProvider(id) ? resolveExecutable(providers.get(id)!, getOpenCodePath()) : null,
+  resolveEnvironment: (id) => isCliProvider(id) ? providerEnvironment(providers.get(id)) : providerEnvironment(),
+});
+
 function registerHandlers() {
+  handle("connector-setup-info", (id) => connectorSetup.info(id));
+  handle("open-connector-setup", (request) => connectorSetup.open(request as Parameters<typeof connectorSetup.open>[0]));
+  handle("connector-setup-input", (request) => connectorSetup.input(request as Parameters<typeof connectorSetup.input>[0]));
+  handle("resize-connector-setup", (request) => connectorSetup.resize(request as Parameters<typeof connectorSetup.resize>[0]));
+  handle("close-connector-setup", (id) => connectorSetup.close(id));
   const openingSmartFreebuff = new Set<string>();
   handle("state", workspaceState);
   handle("factory-reset", async (_request, window) => {
     function ensureIdle() {
-      if (runs.hasActiveRun() || workflowIsBusy()) {
-        throw new Error("Finish or stop the current chat or workflow before resetting.");
+      if (runs.hasActiveRun() || workflowIsBusy() || connectorSetup.snapshots().some((session) => session.state === "running")) {
+        throw new Error("Finish or stop the current chat, workflow, or connector setup before resetting.");
       }
       if (pendingMutations > 1) {
         throw new Error("Finish the current action, then try resetting again.");
@@ -714,7 +732,7 @@ function registerHandlers() {
     return true;
   });
   handle("copy-install-command", (command) => {
-    if (typeof command !== "string" || !/^npm install -g [@a-z0-9/-]+(?:@latest)?$/.test(command) || command.length > 100) {
+    if (typeof command !== "string" || !(/^(?:npm install -g [@a-z0-9/-]+(?:@latest)?|uv tool install (?:mistral-vibe|alysis-code))$/.test(command)) || command.length > 100) {
       throw new Error("Invalid CLI install command.");
     }
     clipboard.writeText(command);
@@ -831,6 +849,15 @@ function registerHandlers() {
   });
   handle("list-opencode-efforts", (value) =>
     trackConnectorJob(listOpenCodeEfforts(getOpenCodePath(), parseOpenCodeModel(value), connectorAbort.signal)));
+  handle("set-kilo-free-only", (value) => {
+    if (typeof value !== "boolean") throw new Error("Choose a valid Kilo model filter.");
+    return trackConnectorJob((async () => {
+      await mkdir(app.getPath("userData"), { recursive: true });
+      await writeFile(join(app.getPath("userData"), "kilo-free-only.json"), JSON.stringify(value), "utf8");
+      kiloFreeOnly = value;
+      catalogCache = undefined;
+    })());
+  });
   handle("set-model", (value) => {
     const payload = asRecord(value);
     if (chatProfiles.find(payload?.providerId)) return trackConnectorJob(chatProfiles.setModel(payload?.providerId, payload?.model));
@@ -1518,6 +1545,14 @@ function createWindow() {
     },
   });
   mainWindow = window;
+  window.webContents.on("before-input-event", (event, input) => {
+    const action = zoomShortcut(input, process.platform);
+    if (!action) return;
+    event.preventDefault();
+    if (input.type !== "keyDown") return;
+    const level = window.webContents.getZoomLevel();
+    window.webContents.setZoomLevel(action === "reset" ? 0 : Math.max(-3, Math.min(3, level + (action === "in" ? 0.5 : -0.5))));
+  });
   window.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
   window.webContents.on("will-navigate", (event) => event.preventDefault());
   window.webContents.on("will-frame-navigate", (event) => event.preventDefault());
@@ -1544,8 +1579,11 @@ app.whenReady().then(async () => {
     app.exit(1);
     return;
   }
+  configureManagedConnectorPaths(app.getPath("userData"));
+  configureManagedFreebuff(app.getPath("userData"));
   nativeTheme.themeSource = "dark";
-  if (process.platform === "win32") app.setAppUserModelId(app.isPackaged ? "Honeycomb" : process.execPath);
+  // Match electron-builder's appId so Windows groups the window with Honeycomb's shortcut.
+  if (process.platform === "win32") app.setAppUserModelId("com.ryryguy2.honeycomb");
   app.dock?.setIcon(APP_ICON);
   await usageLedger.load().catch((error) => console.error("Could not read usage ledger", error));
   const saved = await workspace.load();
@@ -1595,6 +1633,7 @@ app.whenReady().then(async () => {
   await workflowStore.importLegacy(projects.map((project) => project.path)).catch((error) => {
     console.error("Could not finish importing project workflows", error);
   });
+  try { kiloFreeOnly = JSON.parse(await readFile(join(app.getPath("userData"), "kilo-free-only.json"), "utf8")) !== false; } catch { /* Default to free models. */ }
   await Promise.all([chatProfiles.load().catch((error) => console.error("Could not read chat connections", error)), ...CLI_PROVIDER_IDS.map(async (providerId) => {
     try {
       selectedModels[providerId] = modelParsers[providerId](await readFile(modelFile(providerId), "utf8"));
@@ -1626,6 +1665,7 @@ app.on("before-quit", (event) => {
   connectorAbort.abort();
   void (async () => {
     // Close waiting gates first, then let the run service finish the active provider process.
+    connectorSetup.closeAll();
     freebuffSessions.closeAll();
     freebuffHelper.close();
     await Promise.allSettled([workflowRuns.shutdown(), smartWorkflows.shutdown(), graphExecutions.shutdown()]);

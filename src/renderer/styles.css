@@ -1201,6 +1201,12 @@ body.resizing-terminal { cursor: col-resize; user-select: none; }
 .composer-menu > summary:hover, .composer-menu[open] > summary { color: var(--text); background: var(--control); }
 .composer-menu > summary:focus-visible { outline: 2px solid var(--accent-hover); outline-offset: 2px; }
 .composer-menu-panel { position: absolute; bottom: calc(100% + 10px); left: 0; z-index: 20; display: grid; gap: 12px; padding: 14px; width: min(300px, 65vw); border: 1px solid var(--border); border-radius: 10px; background: var(--workspace); box-shadow: 0 8px 28px #0003; }
+.composer-menu-panel {
+  max-height: min(420px, 50vh);
+  overflow-y: auto;
+  overscroll-behavior-y: contain;
+  align-content: start;
+}
 .composer-menu-panel .composer-select, .composer-menu-panel #chat-model { width: 100%; max-width: 100%; }
 .composer-menu-panel label.visually-hidden { position: static; width: auto; height: auto; margin: 0; overflow: visible; clip: auto; clip-path: none; white-space: normal; color: var(--muted); font-size: 12px; }
 .composer-menu-panel #smart-mode { justify-self: start; }
@@ -1227,3 +1233,9 @@ body.resizing-terminal { cursor: col-resize; user-select: none; }
 .handoff-steps [aria-current="step"] { color: var(--text); font-weight: 600; }
 .freebuff-terminal-dialog .handoff-steps { max-width: 720px; }
 .freebuff-terminal-dialog .workflow-actions { flex-wrap: wrap; }
+
+.connector-setup-dialog { overflow: auto; }
+.connector-setup-terminal { min-height: 300px; padding: 8px; background: #111; overflow: auto; }
+.connector-setup-command { display: block; overflow-wrap: anywhere; }
+.connector-setup-guidance summary, .connector-setup-output summary { cursor: pointer; color: var(--text); }
+.connector-setup-output .connector-setup-terminal { margin-top: 10px; }

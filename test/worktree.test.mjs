@@ -569,7 +569,7 @@ test("edit requests require Code mode and a supported connector", async () => {
     /Choose an available Code connector/,
   );
   for (const providerId of ["antigravity", "freecode"]) {
-    assert.throws(() => service.start(project, { providerId, prompt: "Fix it", edit: true }), /to edit in a Git worktree/);
+    assert.throws(() => service.start(project, { providerId, prompt: "Fix it", edit: true }), /supports editing in a Git worktree/);
   }
   for (const providerId of ["codex", "opencode", "claude", "github-copilot"]) {
     assert.equal(supportsWorktreeEditing(providerId), true);

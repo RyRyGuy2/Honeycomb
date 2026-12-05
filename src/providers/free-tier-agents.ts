@@ -77,6 +77,7 @@ export const codebuddy: ProviderAdapter = {
 
 export const kiro: ProviderAdapter = {
   id: "kiro", name: freeAgentCatalog.kiro.name, executableName: "kiro-cli", override: "HONEYCOMB_KIRO_PATH", npmLaunchers: [],
+  installDirectories: process.platform === "win32" ? [join(process.env.ProgramFiles || "C:\\Program Files", "Kiro-Cli")] : [],
   authEnvironment: ["KIRO_API_KEY"], secretEnvironment: ["KIRO_API_KEY"], headless: true, parseVersion,
   helpArgs: ["chat", "--help"], requiredHelpFlags: ["--no-interactive", "--trust-tools", "--output-format", "--model", "--v3"],
   versionIssue(version) {
@@ -171,12 +172,13 @@ export const cursor: ProviderAdapter = {
   installDirectories: [join(process.env.GROK_HOME || join(homedir(), ".grok"), "bin")],
   // Only saved account authentication: never silently switch to separately billed API access.
   authEnvironment: ["GROK_HOME"], headless: true, editOnly: true, acp: true, parseVersion,
-  requiredHelpFlags: ["--no-auto-update", "--always-approve", "--model", "--effort", "--no-subagents", "--no-memory", "--disable-web-search"],
+  requiredHelpFlags: ["--always-approve", "--model", "--reasoning-effort", "--no-subagents", "--no-memory", "--disable-web-search"],
   helpIssue: "Install the current unified Grok Build CLI. Legacy cursor-agent --print/--force builds are not compatible with this connector.",
   command(prompt, model, _version, mode = "review", effort) {
     requireEditing("Cursor / Grok Build", mode);
-    return { args: ["--no-auto-update", "--always-approve", "--no-subagents", "--no-memory", "--disable-web-search",
-      ...(model ? ["--model", model] : []), ...(effort ? ["--effort", effort] : []), "agent", "stdio"], input: promptFor(prompt, mode) };
+    return { args: ["--always-approve", "--no-subagents", "--no-memory", "--disable-web-search",
+      ...(model ? ["--model", model] : []), ...(effort ? ["--reasoning-effort", effort] : []), "agent", "stdio"],
+      env: { GROK_DISABLE_AUTOUPDATER: "1" }, input: promptFor(prompt, mode) };
   },
   decode() { return undefined; },
   diagnoseStderr: diagnose("Cursor / Grok Build", "grok login"),

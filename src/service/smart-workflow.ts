@@ -146,6 +146,7 @@ export function createSmartWorkflows(options: {
       ["kilo", "kilo(?:\\s+code)?"], ["kiro", "kiro(?:\\s+cli)?"], ["codebuddy", "code\\s?buddy"], ["junie", "junie"],
       ["cline", "cline"],
       ["darce", "darce"], ["cursor", "cursor|grok(?:\\s+build)?"], ["devin", "devin|windsurf"],
+      ["vibe", "(?:mistral\\s+)?vibe"], ["omi", "omi(?:\\s+cli)?"], ["alysis", "alysis(?:\\s+code)?"], ["clixad", "clixad"], ["nous", "nous(?:\\s+portal)?"], ["hermes", "hermes(?:\\s+agent)?"],
     ] as const;
     let latest = -1;
     let requested = task;

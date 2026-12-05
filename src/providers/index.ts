@@ -3,6 +3,7 @@ import { access, readFile, stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { delimiter, isAbsolute, join } from "node:path";
 import { runProcess } from "../service/process.js";
+import { managedConnectorDirectories, resolveManagedConnectorExecutable } from "../service/connector-setup.js";
 import type { Connector } from "../shared/contracts.js";
 import { antigravity } from "./antigravity.js";
 import { claude } from "./claude.js";
@@ -11,6 +12,7 @@ import { freecode } from "./freecode.js";
 import { githubCopilot } from "./github-copilot.js";
 import { opencode } from "./opencode.js";
 import { freeTierAgents } from "./free-tier-agents.js";
+import { additionalAgents } from "./additional-agents.js";
 import type { ProviderAdapter } from "./types.js";
 
 export const providers = new Map<string, ProviderAdapter>([
@@ -21,6 +23,7 @@ export const providers = new Map<string, ProviderAdapter>([
   [githubCopilot.id, githubCopilot],
   [freecode.id, freecode],
   ...freeTierAgents.map((provider): [string, ProviderAdapter] => [provider.id, provider]),
+  ...additionalAgents.map((provider): [string, ProviderAdapter] => [provider.id, provider]),
 ]);
 
 interface Executable {
@@ -34,9 +37,18 @@ interface ProviderCheck {
 }
 
 const WINDOWS = process.platform === "win32";
+let managedConnectorRoot: string | undefined;
+
+/** Point discovery at Honeycomb-owned installs without changing the process-wide PATH. */
+export function configureManagedConnectorPaths(root: string) {
+  if (!isAbsolute(root)) throw new Error("The managed connector root must be an absolute path.");
+  managedConnectorRoot = root;
+}
+
 const COMMON_ENVIRONMENT = [
   "PATH", "PATHEXT", "SystemRoot", "WINDIR", "COMSPEC", "ProgramFiles",
   "ProgramData", "APPDATA", "LOCALAPPDATA", "USERPROFILE", "HOMEDRIVE",
+  "PROCESSOR_ARCHITECTURE", "PROCESSOR_ARCHITEW6432",
   "HOMEPATH", "TEMP", "TMP", "TMPDIR", "HOME", "USER", "USERNAME", "SHELL",
   "LANG", "LC_ALL", "XDG_CACHE_HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME",
   "XDG_STATE_HOME", "XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS",
@@ -49,6 +61,7 @@ export function providerEnvironment(provider?: ProviderAdapter): NodeJS.ProcessE
     const value = process.env[key];
     if (value !== undefined) env[key] = value;
   }
+  if (managedConnectorRoot) env.PATH = [...managedConnectorDirectories(managedConnectorRoot), env.PATH ?? ""].join(delimiter);
   return env;
 }
 
@@ -92,6 +105,10 @@ export async function resolveExecutable(provider: ProviderAdapter, managedOpenCo
 
   if (provider.id === "opencode" && managedOpenCode && await isFile(managedOpenCode, true)) {
     return { file: managedOpenCode, args: [] };
+  }
+  if (managedConnectorRoot) {
+    const managed = await resolveManagedConnectorExecutable(managedConnectorRoot, provider);
+    if (managed) return { file: managed.file, args: [...managed.args] };
   }
   if (WINDOWS && provider.id === "junie") {
     const build = await resolveJunieWindowsBuild(process.env.JUNIE_DATA_DIR || join(homedir(), ".local", "share", "junie"));
@@ -151,9 +168,11 @@ export async function checkProvider(provider: ProviderAdapter, signal?: AbortSig
         env: { ...providerEnvironment(), ...provider.probeEnvironment },
         timeoutMs: 8_000,
         outputLimit: 256 * 1024,
+        stderrLimit: 256 * 1024,
         signal,
       });
-      if (help.code !== 0 || provider.requiredHelpFlags.some((flag) => !help.output.includes(flag))) {
+      const helpText = `${help.output}\n${help.stderr}`;
+      if (help.code !== 0 || provider.requiredHelpFlags.some((flag) => !helpText.includes(flag))) {
         const issue = provider.helpIssue ?? `This ${provider.name} CLI is missing options Honeycomb needs.`;
         return { connector: { ...detected, status: "unavailable", detail: issue } };
       }

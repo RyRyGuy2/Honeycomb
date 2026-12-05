@@ -25,6 +25,7 @@ interface ProcessOptions {
   stdout?: StdoutReader;
   onStderr?: (tail: string) => void;
   outputLimit?: number;
+  stderrLimit?: number;
 }
 
 type StopReason = "cancelled" | "timeout";
@@ -101,7 +102,7 @@ function terminateTree(child: ChildProcess) {
 }
 
 export function runProcess({
-  file, args, cwd, env, input = "", startInput, timeoutMs, signal, stdout, onStderr, outputLimit = MAX_DIAGNOSTIC_LENGTH,
+  file, args, cwd, env, input = "", startInput, timeoutMs, signal, stdout, onStderr, outputLimit = MAX_DIAGNOSTIC_LENGTH, stderrLimit = MAX_DIAGNOSTIC_LENGTH,
 }: ProcessOptions): Promise<ProcessResult> {
   if (signal?.aborted) {
     return Promise.resolve({ code: null, output: "", stderr: "", stopped: "cancelled" });
@@ -136,7 +137,7 @@ export function runProcess({
       else output = (output + chunk).slice(-outputLimit);
     });
     child.stderr.setEncoding("utf8").on("data", (chunk: string) => {
-      stderr = (stderr + chunk).slice(-MAX_DIAGNOSTIC_LENGTH);
+      stderr = (stderr + chunk).slice(-stderrLimit);
       onStderr?.(stderr);
     });
     child.stdin.on("error", () => {

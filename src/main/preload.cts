@@ -1,6 +1,6 @@
 import electron = require("electron");
 import type { IpcRendererEvent } from "electron";
-import type { FreebuffTerminalEvent, GraphChange, HoneycombApi, IpcCalls, Run, WorkflowChange } from "../shared/contracts.js" with { "resolution-mode": "import" };
+import type { ConnectorSetupEvent, FreebuffTerminalEvent, GraphChange, HoneycombApi, IpcCalls, Run, WorkflowChange } from "../shared/contracts.js" with { "resolution-mode": "import" };
 
 const { contextBridge, ipcRenderer } = electron;
 
@@ -12,6 +12,16 @@ function invoke<Channel extends keyof IpcCalls>(
 }
 
 const api: HoneycombApi = {
+  connectorSetupInfo: (id) => invoke("connector-setup-info", id),
+  openConnectorSetup: (request) => invoke("open-connector-setup", request),
+  connectorSetupInput: (request) => invoke("connector-setup-input", request),
+  resizeConnectorSetup: (request) => invoke("resize-connector-setup", request),
+  closeConnectorSetup: (id) => invoke("close-connector-setup", id),
+  onConnectorSetup: (callback) => {
+    const listener = (_event: IpcRendererEvent, value: ConnectorSetupEvent) => callback(value);
+    ipcRenderer.on("honeycomb:connector-setup", listener);
+    return () => ipcRenderer.removeListener("honeycomb:connector-setup", listener);
+  },
   freebuffUsageTimer: (request) => invoke("freebuff-usage-timer", request),
   copyInstallCommand: (command) => invoke("copy-install-command", command),
   copyWorkflowCommand: (id) => invoke("copy-workflow-command", id),
@@ -28,6 +38,7 @@ const api: HoneycombApi = {
   installOpenCode: () => invoke("install-opencode"),
   listModels: (providerId) => invoke("list-models", providerId),
   listOpenCodeEfforts: (model) => invoke("list-opencode-efforts", model),
+  setKiloFreeOnly: (value) => invoke("set-kilo-free-only", value),
   setModel: (selection) => invoke("set-model", selection),
   listOpenCodeModels: () => invoke("list-models", "opencode"),
   setOpenCodeModel: (model) => invoke("set-model", { providerId: "opencode", model }),

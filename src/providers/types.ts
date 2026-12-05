@@ -6,6 +6,8 @@ interface ProviderCommand {
   env?: NodeJS.ProcessEnv;
   /** Private, per-run config files. Arguments can reference their directory with {honeycombFiles}. */
   files?: Record<string, string>;
+  /** For JS-only CLIs without stdin support: a Node preload adds stdin to argv in-process. */
+  promptInArgvFromStdin?: boolean;
 }
 
 export type ProviderUsageEvent = { type: "usage" } & Partial<Record<keyof RunUsage, unknown>>;
@@ -46,4 +48,5 @@ export interface ProviderAdapter {
   command(prompt: string, model?: string, version?: string, mode?: "review" | "edit" | "chat", effort?: string): ProviderCommand;
   decode(event: Record<string, unknown>): ProviderUpdate | undefined;
   diagnoseStderr?(stderr: string): string | undefined;
+  diagnoseOutput?(stdout: string): string | undefined;
 }

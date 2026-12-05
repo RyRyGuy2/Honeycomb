@@ -23,6 +23,16 @@ On Windows, `npm.cmd ci` and `npm.cmd start` also work from PowerShell.
 
 ### Additional agent connectors
 
+**Nous Portal via Hermes** is an editing-worker connector. Its Quick setup installs Hermes and starts `hermes setup --portal`, where you can sign in and choose the Free plan. Honeycomb selects the documented `nvidia/nemotron-3-ultra:free` route by default and uses a run configuration without Hermes user-configured fallback providers. Verify current availability and limits in Nous Portal. The account is shared with Hermes, while Honeycomb budgets for these connector entries are currently separate.
+
+Kilo’s model picker shows verified free Gateway models by default. Turn off **Show free models only** to include the other models below the free section. Honeycomb compares your CLI’s available models with Kilo’s live pricing catalog; when that catalog is unavailable, free-only mode hides models whose price it cannot verify. This filter does not verify account entitlements or prevent pricing from changing after the catalog refresh.
+
+On Windows, **Quick setup** can also run the official installers for Kiro CLI, Junie CLI, Cursor / Grok Build, Devin CLI, and Hermes Agent. These native installers can change user or system locations outside Honeycomb; Kiro may require administrator privileges. Complete sign-in in the setup terminal or browser. For Hermes, choose **Free, start now** when offered; its welcome allowance is limited and is not guaranteed to be available for every user. Other Hermes providers can have separate charges.
+
+Use **Quick setup** in the connector catalog or connector details to install supported CLIs into Honeycomb-managed storage and start their sign-in flow. Follow browser or device-code prompts yourself; detection confirms the CLI is installed, not that the account has an eligible free balance. Native-only installers link to their official guides. npm installs require Node.js and npm. On Windows, Honeycomb installs uv into its managed directory when Vibe or Alysis needs it; on other platforms, install uv first. Freebuff remains a manual handoff. Huawei CodeArts has setup guidance only.
+
+Mistral Vibe, Omi, Alysis, and Hermes Agent are available as editing workers. Hermes uses its own setup and configured provider; its free welcome model is a limited onboarding offer and other backends may share existing quotas or incur charges. Clixad supports read-only review and Chat, with its model selected in the Clixad CLI. Their free offers and signed-in behavior depend on the provider and have not been verified with live accounts.
+
 **Connectors → Add connector** also includes Kilo Code, Kiro CLI, CodeBuddy Code, Junie CLI, Cline CLI, Darce, Cursor / Grok Build, and Devin CLI. Install the native CLI using its catalog instructions, sign in in a terminal, choose an eligible model or tier, then refresh Honeycomb. No account balance is inferred from a plan's advertised allowance. Devin's recurring free CLI entitlement is unconfirmed.
 
 | Agent | Free offer and setup |
