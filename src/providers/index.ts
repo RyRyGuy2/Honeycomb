@@ -151,9 +151,11 @@ export async function checkProvider(provider: ProviderAdapter, signal?: AbortSig
         env: { ...providerEnvironment(), ...provider.probeEnvironment },
         timeoutMs: 8_000,
         outputLimit: 256 * 1024,
+        stderrLimit: 256 * 1024,
         signal,
       });
-      if (help.code !== 0 || provider.requiredHelpFlags.some((flag) => !help.output.includes(flag))) {
+      const helpText = `${help.output}\n${help.stderr}`;
+      if (help.code !== 0 || provider.requiredHelpFlags.some((flag) => !helpText.includes(flag))) {
         const issue = provider.helpIssue ?? `This ${provider.name} CLI is missing options Honeycomb needs.`;
         return { connector: { ...detected, status: "unavailable", detail: issue } };
       }
