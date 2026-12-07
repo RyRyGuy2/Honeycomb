@@ -37,6 +37,7 @@ import type { HistoryQuery } from "../shared/usage-journal.js";
 import { createRunService } from "../service/runs.js";
 import { createSmartWorkflows } from "../service/smart-workflow.js";
 import { parseSmartSettings } from "../service/smart-routing.js";
+import { parseContinuousRequest } from "../shared/continuous.js";
 import type { SmartCatalogEntry } from "../service/smart-routing.js";
 import { createWorkflowRunner } from "../service/workflow-runner.js";
 import { MAX_PLAN_GOAL, workflowPlanPrompt, workflowPlanReply } from "../service/workflow-planner.js";
@@ -578,11 +579,13 @@ async function smartRequest(value: unknown) {
   const selection = asRecord(request?.orchestrator);
   const connector = selection?.connector;
   if (!isCliProvider(connector)) throw new Error("Choose a CLI connector and model to orchestrate the workflow.");
+  const continuous = parseContinuousRequest(asRecord(request)?.continuous);
   const task: SmartRunRequest = {
     goal, access, orchestrator: {
       connector, model: modelParsers[connector](selection?.model ?? ""),
       effort: parseEffort(selection?.effort, connector) ?? "",
     },
+    ...(continuous ? { continuous } : {}),
   };
   return { task, project, context, sourceWorktree };
 }

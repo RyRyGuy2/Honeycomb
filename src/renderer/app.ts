@@ -17,7 +17,7 @@ import { freeAgentCatalog, freeAgentNames, isFreeAgentId } from "../shared/free-
 import { cleanJunieOutput } from "../shared/junie-output.js";
 import { copilotClipboardMarkdown, copilotCodeBlock } from "./copilot-clipboard.js";
 import { createConnectorSetupUi } from "./connector-setup.js";
-import { createSmartUi } from "./smart.js";
+import { continuousSummary, createSmartUi } from "./smart.js";
 import { createWorkflowGraphView } from "./workflow-graph.js";
 import { createGraphLayoutPersistence } from "./graph-layout-persistence.js";
 import { createAgentGraphView } from "./agent-graph-view.js";
@@ -87,6 +87,10 @@ const connectionManual = get("chat-connection-manual", HTMLInputElement);
 const runButton = get("run-task", HTMLButtonElement);
 const accessPicker = get("project-access", HTMLSelectElement);
 const timeoutPicker = get("run-timeout", HTMLSelectElement);
+const continuousToggle = get("continuous-job", HTMLInputElement);
+const continuousAcceptance = get("continuous-acceptance", HTMLTextAreaElement);
+const continuousMilestones = get("continuous-milestones", HTMLTextAreaElement);
+const continuousAttempts = get("continuous-attempts", HTMLInputElement);
 const editAccessOption = get("project-access-edit", HTMLOptionElement);
 const chatStatus = get("chat-status");
 const modeButtons = document.querySelectorAll<HTMLButtonElement>("[data-mode]");
@@ -410,6 +414,11 @@ function renderControls() {
   accessPicker.value = editing ? "edit" : "review";
   get("composer-timeout-control").hidden = smartSelected || freebuff || Boolean(workflow) || !isCliProvider(providerId);
   timeoutPicker.disabled = busy || choosing;
+  get("composer-continuous-control").hidden = !smartSelected || freebuff || Boolean(workflow);
+  continuousToggle.disabled = busy;
+  continuousAcceptance.disabled = busy;
+  continuousMilestones.disabled = busy;
+  continuousAttempts.disabled = busy;
   const savedTimeout = chatTurns().at(-1)?.timeoutMs;
   const timeoutChoice = (draftKey && runTimeouts.get(draftKey)) || String(savedTimeout ?? 300_000);
   timeoutPicker.value = [...timeoutPicker.options].some((option) => option.value === timeoutChoice) ? timeoutChoice : "300000";
@@ -2708,7 +2717,8 @@ function renderChatWorkflow() {
   });
   outline.replaceChildren(element("h3", "", "Workflow outline"),
     element("p", "history-meta", record.folder?.name ?? "Chat-only · no project access"),
-    ...(orchestrator ? [element("p", "history-meta", `Orchestrator: ${orchestratorLabel(orchestrator)}`)] : []), steps, graphButton);
+    ...(orchestrator ? [element("p", "history-meta", `Orchestrator: ${orchestratorLabel(orchestrator)}`)] : []),
+    ...(record.smart?.continuous ? [continuousSummary(record)!] : []), steps, graphButton);
 
   const content = element("section", "conversation-turn");
   if (record.goal) content.append(feedEntry("You", record.goal, "user"));
@@ -4599,12 +4609,18 @@ async function runSmartFromChat() {
   const connector = providerField.value;
   if (!isCliProvider(connector)) return;
   const draft = promptField.value;
+  const continuous = continuousToggle.checked ? {
+    acceptance: continuousAcceptance.value.trim() || draft.trim(),
+    milestones: continuousMilestones.value.split("\n").map((line) => line.trim()).filter(Boolean).slice(0, 12).map((title) => ({ title })),
+    budget: { maxWorkerAttempts: Math.max(1, Math.min(200, Number(continuousAttempts.value) || 20)) },
+  } : undefined;
   const request: SmartRunRequest = {
     goal: draft,
     projectPath: mode === "code" ? (chatTurns()[0]?.folder?.path ?? newProjectPath) : undefined,
     conversationId: selectedChatId,
     access: mode === "chat" ? "chat" : accessPicker.value === "edit" ? "edit" : "review",
     orchestrator: { connector, model: chatModelField.value, effort: thinkingField.value },
+    ...(continuous ? { continuous } : {}),
   };
   starting = true;
   actionError = "";

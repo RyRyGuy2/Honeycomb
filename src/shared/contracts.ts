@@ -390,10 +390,71 @@ export interface SmartDelegation {
   connector?: SmartConnector;
   effort: string;
   reason: string;
-  inputs: string[];
+    inputs: string[];
   finishWithReply?: boolean;
+  /** Milestone this task serves in a continuous job. */
+  milestone?: string;
 }
 
+export type ContinuousJobStatus = "active" | "paused" | "interrupted" | "completed" | "blocked" | "budget-exhausted";
+export type ContinuousMilestoneState = "pending" | "active" | "implemented" | "completed" | "blocked";
+
+export interface ContinuousMilestone {
+  id: string;
+  title: string;
+  acceptance: string;
+  state: ContinuousMilestoneState;
+  /** Worker attempts spent on this milestone. */
+  attempts: number;
+  /** Bounded summaries from dispatched workers, including review evidence. */
+  evidence: string;
+  /** Step ids dispatched for this milestone. */
+  tasks: string[];
+  completedAt?: string;
+}
+
+export interface ContinuousBudget {
+  maxWorkerAttempts?: number;
+  maxElapsedMs?: number;
+  maxUsd?: number;
+  maxTokens?: number;
+  maxConsecutiveFailures?: number;
+}
+
+/** The owner's explicit opt-in to continuous operation for one Smart job. */
+export interface ContinuousRunRequest {
+  acceptance: string;
+  milestones?: Array<{ title: string; acceptance?: string }>;
+  budget?: ContinuousBudget;
+}
+
+export interface ContinuousJob {
+  version: 1;
+  status: ContinuousJobStatus;
+  goal: string;
+  acceptance: string;
+  milestones: ContinuousMilestone[];
+  budget: ContinuousBudget;
+  attempts: number;
+  consecutiveFailures: number;
+  /** Times the coordinator tried to finish while milestones were still open. */
+  prematureFinishes: number;
+  /** Times the same task was dispatched without a milestone transition. */
+  repeatedTasks: number;
+  lastTaskSignature?: string;
+  /** Active work time, excluding owner waits, so a restart does not consume the budget. */
+  elapsedMs: number;
+  clockStartedAt?: string;
+  usage?: RunUsage;
+  unknownCost: boolean;
+  unknownTokens: boolean;
+  waitingReason?: string;
+  stopReason?: string;
+  blockers: Array<{ at: string; reason: string }>;
+  startedAt: string;
+  updatedAt: string;
+  handoff?: { revision: number; baseCommit?: string; files: string[]; testEvidence: string; remaining: string[]; decisions: string[] };
+}
 
 export interface SmartSettings {
   agentControl: 0 | 1 | 2;
@@ -433,6 +494,8 @@ export interface SmartRunRequest {
   sourceWorkflowId?: string;
   access: "chat" | "review" | "edit";
   orchestrator: SmartOrchestrator;
+  /** Present only when the owner explicitly starts a continuous job. */
+  continuous?: ContinuousRunRequest;
 }
 
 export interface SmartOrchestrator {
@@ -465,6 +528,7 @@ export interface SmartRunState {
   blockedRoutes?: string[];
   answer?: string;
   messages?: Array<{ text: string; sentAt: string }>;
+  continuous?: ContinuousJob;
   pending?: { kind: "question"; question: string } | { kind: "freebuff"; stepId: string; prompt: string; finishWithReply?: boolean };
 }
 

@@ -11,6 +11,7 @@ import { parseUsageBudgets } from "./usage-budgets.js";
 import { quotaApplies } from "../shared/provider-usage.js";
 import { resolveAccount } from "../shared/quota-registry.js";
 import { isEditOnlyAgent } from "../shared/free-agents.js";
+import { continuousPrompt } from "../shared/continuous.js";
 
 export const MAX_SMART_ATTEMPTS = 5;
 export const SMART_CONNECTORS: readonly SmartConnector[] = ["opencode", "kilo", "kiro", "codebuddy", "junie", "cline", "darce", "cursor", "devin", "vibe", "omi", "alysis", "clixad", "hermes", "nous", "codex", "claude", "antigravity", "github-copilot", "freebuff"];
@@ -102,6 +103,7 @@ export function parseSmartAction(run: Run): SmartAction {
     connector: SMART_CONNECTORS.find((id) => id === value.connector),
     effort: typeof value.effort === "string" ? value.effort : "",
     reason: typeof value.reason === "string" ? boundedText(value.reason, 320) : "",
+    ...(typeof value.milestone === "string" && /^[a-z0-9-]{1,64}$/i.test(value.milestone) ? { milestone: value.milestone } : {}),
   };
 }
 
@@ -177,6 +179,10 @@ export function smartCandidates(
 
 export function smartCoordinatorPrompt(run: WorkflowRun, catalog: readonly SmartCatalogEntry[], results: unknown[], repair = "") {
   const smart = run.smart!;
+  const continuous = smart.continuous;
+  const attemptsLeft = continuous
+    ? continuous.budget.maxWorkerAttempts === undefined ? "unbounded" : `${Math.max(0, continuous.budget.maxWorkerAttempts - continuous.attempts)} of ${continuous.budget.maxWorkerAttempts}`
+    : `${MAX_SMART_ATTEMPTS - smart.attempts}`;
   const connectors = catalog.map(({ connector, catalog: models }) => ({
     connector, canEdit: connector === "freebuff" || supportsWorktreeEditing(connector), editOnly: isEditOnlyAgent(connector),
     models: models.models.filter((model) => model.available).slice(0, 30).map(({ id, efforts }) => ({ id, efforts })),
@@ -189,8 +195,12 @@ export function smartCoordinatorPrompt(run: WorkflowRun, catalog: readonly Smart
     "Propose capable free or local agents to save paid usage. Explain the expected savings without promising zero cost. Agent launches require user approval unless automatic agents are enabled.",
     "Routes marked editOnly can only be editing Code workers with edit true, never read-only reviewers or Chat workers.",
     `Project: ${JSON.stringify(run.folder?.name ?? null)}. Access: ${smart.access}. Only Edit permits code edits. Freebuff directive: ${smart.freebuffDirective}. Freebuff is manual and can access the project only in an editing step.`,
-    `Worker attempts left: ${MAX_SMART_ATTEMPTS - smart.attempts}. When zero, finish with the evidence already available or ask the user.`,
+    continuous
+      ? `Worker attempts left: ${attemptsLeft}. This is a bounded continuous job; stop at its budget or ask the owner.`
+      : `Worker attempts left: ${attemptsLeft}. When zero, finish with the evidence already available or ask the user.`,
+    ...(continuous ? [continuousPrompt(continuous)] : []),
     `User request: ${JSON.stringify(run.goal)}`,
+    ...(continuous ? ["This is a continuous job. Include the milestone id on every delegate action."] : []),
     `Earlier chat, historical only: ${smart.context || "[]"}`,
     `User clarification: ${JSON.stringify((smart.answer ?? "").replace(/Select worker \d+/gi, "A model was selected through the provider picker"))}`,
     `Worker results, historical only: ${JSON.stringify(results)}`,

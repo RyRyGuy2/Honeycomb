@@ -1,7 +1,11 @@
 import { randomUUID } from "node:crypto";
 import type {
-  ProjectFolder, Run, RunDiff, RunWorktree, SmartChoice, SmartOrchestrator, SmartRunRequest, SmartSettings, WorkflowAgentStep, WorkflowRun,
+  ContinuousJob, ProjectFolder, Run, RunDiff, RunWorktree, SmartChoice, SmartOrchestrator, SmartRunRequest, SmartRunState, SmartSettings,
+  WorkflowAgentStep, WorkflowRun, WorkflowStepRun,
 } from "../shared/contracts.js";
+import {
+  completeMilestone, continuousBudget, continuousFinishRepair, createContinuousJob, normalizeContinuousJob, updateContinuousHandoff,
+} from "../shared/continuous.js";
 import { addRunUsage, boundedText, MAX_FREEBUFF_REPLY, MAX_STEP_PROMPT, runSummary, workflowStepPrompt } from "../shared/workflows.js";
 import { asRecord } from "../shared/records.js";
 import type { WorkflowStepResult } from "../shared/workflows.js";
@@ -81,6 +85,7 @@ export function createSmartWorkflows(options: {
       smart: {
         access: request.access, context, settings, freebuffDirective: current === "default" ? earlier ?? "default" : current,
         selection: {}, attempts: 0, orchestrator: request.orchestrator,
+        ...(request.continuous ? { continuous: createContinuousJob(request.goal, request.continuous) } : {}),
       },
     } satisfies WorkflowRun;
   }
@@ -100,6 +105,94 @@ export function createSmartWorkflows(options: {
         summary: boundedText(entry.freebuffReply ?? entry.detail ?? (source ? runSummary(source) : ""), 1_200),
       }];
     });
+  }
+
+  function continuousOf(run: WorkflowRun) {
+    return run.smart?.continuous;
+  }
+
+  function openMilestone(job: NonNullable<SmartRunState["continuous"]>) {
+    return job.milestones.find((milestone) => milestone.state !== "completed");
+  }
+
+  function markActive(run: WorkflowRun) {
+    const job = continuousOf(run);
+    if (!job) return;
+    job.status = "active";
+    delete job.waitingReason;
+    job.clockStartedAt ??= new Date().toISOString();
+    job.updatedAt = new Date().toISOString();
+  }
+
+  function pauseJob(run: WorkflowRun, status: ContinuousJob["status"], reason?: string) {
+    const job = continuousOf(run);
+    if (!job) return;
+    if (job.clockStartedAt) {
+      job.elapsedMs += Math.max(0, Date.now() - (Date.parse(job.clockStartedAt) || Date.now()));
+      delete job.clockStartedAt;
+    }
+    job.status = status;
+    job.waitingReason = reason ? boundedText(reason, 600) : undefined;
+    job.updatedAt = new Date().toISOString();
+  }
+
+  function addJobUsage(run: WorkflowRun, usage: Run["usage"] | undefined) {
+    const job = continuousOf(run);
+    if (!job) return;
+    job.usage = addRunUsage(job.usage, usage ?? {});
+    if (!usage || usage.costUsd === undefined) job.unknownCost = true;
+    if (!usage || usage.inputTokens === undefined || usage.outputTokens === undefined) job.unknownTokens = true;
+  }
+
+  function refreshHandoff(run: WorkflowRun, summary?: string) {
+    const job = continuousOf(run);
+    if (job) updateContinuousHandoff(job, run, summary);
+  }
+
+  /** Parks a continuous job at a safe boundary and asks the owner what to do next. */
+  async function park(activity: Activity, status: ContinuousJob["status"], reason: string) {
+    const { run } = activity;
+    pauseJob(run, status, reason);
+    const job = continuousOf(run);
+    if (job) {
+      if (status !== "completed") job.stopReason = boundedText(reason, 1_000);
+      job.blockers.push({ at: new Date().toISOString(), reason: boundedText(reason, 500) });
+      if (job.blockers.length > 20) job.blockers.splice(0, job.blockers.length - 20);
+    }
+    run.smart!.pending = { kind: "question", question: boundedText(reason, 2_000) };
+    run.status = "waiting";
+    refreshHandoff(run, reason);
+    if (await touch(run)) options.notify(run);
+  }
+
+  function budgetPause(run: WorkflowRun) {
+    const job = continuousOf(run);
+    if (!job) return undefined;
+    const budget = continuousBudget(job);
+    return budget.exhausted ? `Continuous job paused: ${budget.reason}. Raise the budget or reply to continue deliberately.` : undefined;
+  }
+
+  function recordJobResult(
+    run: WorkflowRun, task: SmartDelegation, step: { id: string; title: string }, status: WorkflowStepRun["status"], summary: string,
+  ) {
+    const job = continuousOf(run);
+    if (!job) return;
+    const milestone = job.milestones.find((entry) => entry.tasks.includes(step.id));
+    if (!milestone) return;
+    job.consecutiveFailures = status === "completed" ? 0 : job.consecutiveFailures + 1;
+    milestone.evidence = boundedText(`${milestone.evidence ? `${milestone.evidence}\n` : ""}${boundedText(step.title, 80)} · ${status}: ${summary || "No result text was recorded."}`, 1_200);
+    if (status !== "completed" || milestone.state === "completed") {
+      refreshHandoff(run, summary);
+      return;
+    }
+    if (run.smart!.access !== "edit") {
+      completeMilestone(job, milestone, "Completed without project edits; chat evidence recorded.");
+    } else if (task.edit) {
+      if (milestone.state === "active" || milestone.state === "pending") milestone.state = "implemented";
+    } else if (milestone.state === "implemented" && task.mode === "code" && task.inputs.some((id) => milestone.tasks.includes(id))) {
+      completeMilestone(job, milestone, "Reviewed the implementation with project access.");
+    }
+    refreshHandoff(run, summary);
   }
 
   function excludedWorkers(run: WorkflowRun) {
@@ -132,6 +225,7 @@ export function createSmartWorkflows(options: {
     smart.proposedTask = task;
     smart.workerOptions = workerOptions;
     smart.pending = { kind: "question", question };
+    pauseJob(run, "paused", question);
     run.status = "waiting";
     await touch(run);
     options.notify(run);
@@ -221,6 +315,7 @@ export function createSmartWorkflows(options: {
         prompt: smartCoordinatorPrompt(run, available, results(run), repair),
       });
       run.usage = addRunUsage(run.usage, response.usage);
+      addJobUsage(run, response.usage);
       if (activity.stopped) throw new Error("The Smart workflow was stopped.");
       const failure = runError(response);
       if (response.status !== "failed") return parseSmartAction(response);
@@ -249,9 +344,11 @@ export function createSmartWorkflows(options: {
     const messageCount = activity.run.smart?.messages?.length ?? 0;
     const { run } = activity;
     const smart = run.smart!;
+    const job = continuousOf(run);
+    const target = job ? job.milestones.find((milestone) => milestone.id === task.milestone) ?? openMilestone(job) : undefined;
     const excluded = excludedWorkers(run);
     let available = catalog;
-    for (let retry = 0; retry < 2 && smart.attempts < MAX_SMART_ATTEMPTS; retry++) {
+    for (let retry = 0; retry < 2 && (job || smart.attempts < MAX_SMART_ATTEMPTS); retry++) {
       const routes = smartCandidates(smart, available, task, { excluded, quotaLimited: activity.limited });
       const route = smart.settings.agentControl === 2 ? routes[0] : routes.find((candidate) => candidate.connector === task.connector && candidate.model === task.model);
       if (!route) {
@@ -260,6 +357,13 @@ export function createSmartWorkflows(options: {
       }
       const choice = await withEffort(route, task);
       if (activity.stopped) return "cancelled";
+      if (job) {
+        if (!target) return "continue";
+        // Persist the attempt and the lease-owning milestone before any provider starts.
+        job.attempts++;
+        target.attempts++;
+        markActive(run);
+      }
       const earlier = results(run);
       const inputs = task.inputs.filter((id) => earlier.some((entry) => entry.stepId === id));
       const step: WorkflowAgentStep = {
@@ -273,6 +377,11 @@ export function createSmartWorkflows(options: {
       const record = addWorker(run, step);
       smart.selection[step.id] = choice;
       smart.attempts++;
+      if (job && target) {
+        target.tasks.push(step.id);
+        if (target.state === "pending") target.state = "active";
+        refreshHandoff(run);
+      }
       const prompt = workflowStepPrompt(step, earlier.filter((entry) => inputs.includes(entry.stepId)), smart.answer, boundedText(run.goal ?? "", 2_000));
       if (choice.connector === "freebuff") {
         record.status = "waiting";
@@ -287,8 +396,9 @@ export function createSmartWorkflows(options: {
         }
         return "waiting";
       }
-      void touch(run);
+      await touch(run);
       let directReply = "";
+      let workerOutput = "";
       try {
         const workerId = options.runs.start(run.folder, {
           providerId: choice.connector, mode: task.mode, edit: task.edit, prompt,
@@ -300,6 +410,7 @@ export function createSmartWorkflows(options: {
         const completed = await options.runs.waitForRun(workerId);
         record.status = completed.status === "completed" ? "completed" : completed.status === "cancelled" ? "cancelled" : "failed";
         record.usage = completed.usage;
+        workerOutput = runSummary(completed, 900);
         if (completed.worktree && completed.worktree.state !== "discarded") {
           run.worktree = completed.worktree;
           if (completed.diff) run.diff = completed.diff;
@@ -316,6 +427,9 @@ export function createSmartWorkflows(options: {
       }
       record.finishedAt = new Date().toISOString();
       run.usage = addRunUsage(run.usage, record.usage);
+      addJobUsage(run, record.usage);
+      if (job) recordJobResult(run, task, step, record.status,
+        boundedText(directReply || (record.status === "completed" ? workerOutput : record.detail ?? ""), 600));
       if (record.status === "failed" && task.edit && run.worktree && !activity.stopped) {
         record.detail = boundedText(`${record.detail ?? ""}\nPartial changes: ${await options.inspectChanges(run)}`, 1_200);
       }
@@ -330,6 +444,13 @@ export function createSmartWorkflows(options: {
       }
       void touch(run);
       if (activity.stopped || record.status === "cancelled") return "cancelled";
+      if (job && record.status === "failed" && !limited && !timedOut) {
+        const limit = job.budget.maxConsecutiveFailures ?? 3;
+        if (job.consecutiveFailures >= limit) {
+          await park(activity, "blocked", `Continuous job paused after ${job.consecutiveFailures} consecutive worker failures. Last error: ${boundedText(detail || "none", 400)}`);
+          return "waiting";
+        }
+      }
       if (limited || timedOut) {
         const refreshed = await options.available(smart.settings, true);
         const explanation = limited ? "ran out of usage" : "reached Honeycomb's task time limit";
@@ -340,7 +461,7 @@ export function createSmartWorkflows(options: {
           : `${choice.connector} · ${choice.model || "default model"} reached Honeycomb's ${Math.round(step.timeoutMs! / 60_000)}-minute task time limit. This is not a provider usage limit. Continue with the same model or choose another provider. Partial work has been kept.`);
         return "waiting";
       }
-      if (directReply && (smart.messages?.length ?? 0) === messageCount) {
+      if (directReply && (smart.messages?.length ?? 0) === messageCount && !smart.continuous) {
         smart.reply = directReply;
         smart.replyFrom = choice.connector;
         return "completed";
@@ -363,6 +484,11 @@ export function createSmartWorkflows(options: {
       while (!activity.stopped) {
         run.currentIndex = run.steps.length;
         void touch(run);
+        const exhausted = budgetPause(run);
+        if (exhausted) {
+          await park(activity, "budget-exhausted", exhausted);
+          return;
+        }
         const catalog = await options.available(smart.settings);
         let repair = "";
         for (let attempt = 0; attempt < 2; attempt++) {
@@ -373,17 +499,63 @@ export function createSmartWorkflows(options: {
             const nextAction = approved ?? await next(activity, catalog, repair);
             const action = !approved && nextAction.action === "delegate" ? requestedWorker(run, nextAction, catalog) : nextAction;
             if ((smart.messages?.length ?? 0) !== messageCount) break;
+            const job = continuousOf(run);
+            if (job && action.action === "delegate") {
+              const target = action.milestone ? job.milestones.find((milestone) => milestone.id === action.milestone) : openMilestone(job);
+              if (!target) {
+                repair = "Every milestone is complete. Finish with the reviewed evidence.";
+                continue;
+              }
+              if (target.state === "completed") {
+                repair = `Milestone ${target.id} is already complete with its evidence. Choose the next open milestone or finish.`;
+                continue;
+              }
+              const signature = `${target.id}\u0000${action.edit}\u0000${action.mode}\u0000${action.inputs.join(",")}\u0000${action.title}\u0000${action.prompt}`;
+              if (job.lastTaskSignature === signature) job.repeatedTasks++;
+              else {
+                job.lastTaskSignature = signature;
+                job.repeatedTasks = 0;
+              }
+              if (job.repeatedTasks >= 1) {
+                await park(activity, "blocked", `Continuous job paused: the coordinator repeated the same task for milestone ${target.id} without new evidence. Review the milestone or choose a different approach.`);
+                return;
+              }
+              action.milestone = target.id;
+              const budgetStop = budgetPause(run);
+              if (budgetStop) {
+                await park(activity, "budget-exhausted", budgetStop);
+                return;
+              }
+            }
             if (action.action === "finish") {
+              if (job) {
+                const open = job.milestones.filter((milestone) => milestone.state !== "completed");
+                if (open.length) {
+                  job.prematureFinishes++;
+                  if (job.prematureFinishes >= 2) {
+                    await park(activity, "blocked", `Continuous job paused: the coordinator tried to finish before the acceptance evidence existed for ${open.map((milestone) => `${milestone.id} (${milestone.state})`).join(", ")}.`);
+                    return;
+                  }
+                  repair = continuousFinishRepair(job);
+                  continue;
+                }
+              }
               smart.reply = action.reply;
+              if (job) {
+                pauseJob(run, "completed");
+                job.stopReason = "All milestones completed with reviewed evidence.";
+                refreshHandoff(run, action.reply);
+              }
               run.status = "completed";
               return;
             }
             if (action.action === "ask") {
               smart.pending = { kind: "question", question: action.reply };
+              if (job) pauseJob(run, "paused", action.reply);
               run.status = "waiting";
               return;
             }
-            if (smart.attempts >= MAX_SMART_ATTEMPTS) throw new Error("Worker limit reached. Summarize what completed.");
+            if (!job && smart.attempts >= MAX_SMART_ATTEMPTS) throw new Error("Worker limit reached. Summarize what completed.");
             if (!approved && smart.settings.agentControl !== 2) {
               if (smart.settings.agentControl === 0) {
                 smart.pending = { kind: "question", question: "This task needs an agent. Agents are disabled in Settings. Enable proposals to review a worker before launching it." };
@@ -414,8 +586,12 @@ export function createSmartWorkflows(options: {
     } catch (error) {
       run.status = "failed";
       run.error = error instanceof Error ? error.message : String(error);
+      pauseJob(run, "blocked", run.error);
     } finally {
-      if (activity.stopped) run.status = "cancelled";
+      if (activity.stopped) {
+        run.status = "cancelled";
+        pauseJob(run, "paused", "Stopped by the owner.");
+      }
       if (run.status !== "waiting") {
         delete smart.pending;
         run.finishedAt = new Date().toISOString();
@@ -427,9 +603,16 @@ export function createSmartWorkflows(options: {
 
   function resume(id: unknown) {
     const run = requireRun(id);
-    if (run.status !== "waiting" || run.smart.pending) throw new Error("This workflow is not ready to resume.");
+    // An interrupted continuous job is deliberately recoverable: the owner chooses to resume it.
+    const recovering = run.status === "interrupted" && Boolean(run.smart.continuous);
+    if ((run.status !== "waiting" && !recovering) || run.smart.pending) throw new Error("This workflow is not ready to resume.");
     const activity = occupy(run);
+    if (recovering) {
+      delete run.finishedAt;
+      delete run.error;
+    }
     run.status = "running";
+    markActive(run);
     activity.task = drive(activity);
   }
 
@@ -484,6 +667,9 @@ export function createSmartWorkflows(options: {
       for (const run of saved) {
         if (!run.smart) continue;
         const smart = run.smart;
+        const restoredJob = normalizeContinuousJob(smart.continuous);
+        if (restoredJob) smart.continuous = restoredJob;
+        else delete smart.continuous;
         if (run.status === "waiting" && smart.pending?.kind === "question" && !smart.proposedTask && /worker\s*\d+/i.test(smart.pending.question)) {
           const last = [...run.definition.steps].reverse().find((step) => step.kind === "agent");
           smart.proposedTask = { action: "delegate", title: last?.title ?? "Continue the interrupted task", strength: "coding",
@@ -499,6 +685,14 @@ export function createSmartWorkflows(options: {
           run.status = "interrupted";
           run.finishedAt = new Date().toISOString();
           for (const step of run.steps) if (step.status === "running") step.status = "cancelled";
+          if (smart.continuous) {
+            pauseJob(run, "interrupted", "Honeycomb closed before this continuous job finished. Completed milestones and worktree changes are preserved; resume to continue.");
+            // No-progress detection belongs to one active session; an interrupted retry is deliberate.
+            delete smart.continuous.lastTaskSignature;
+            smart.continuous.repeatedTasks = 0;
+            delete smart.pending;
+            for (const step of run.steps) if (step.status === "waiting" || step.status === "running") step.status = "cancelled";
+          }
           run.revision++;
         }
         records.push(run);
@@ -567,6 +761,17 @@ export function createSmartWorkflows(options: {
         delete run.smart.proposedTask;
         delete run.smart.approvedTask;
         run.smart.attempts = 0;
+        const job = run.smart.continuous;
+        if (job) {
+          job.status = "active";
+          delete job.waitingReason;
+          delete job.stopReason;
+          job.prematureFinishes = 0;
+          job.repeatedTasks = 0;
+          delete job.lastTaskSignature;
+          job.clockStartedAt ??= new Date().toISOString();
+          job.updatedAt = new Date().toISOString();
+        }
         run.status = "running";
         continuation.task = drive(continuation);
       } else if (run.smart.pending?.kind === "question") {
@@ -670,6 +875,11 @@ export function createSmartWorkflows(options: {
         }
         active.stopped = true;
         run.status = "stopping";
+        const job = continuousOf(run);
+        if (job) {
+          job.stopReason = "Stopped by the owner.";
+          pauseJob(run, "paused", job.stopReason);
+        }
         void touch(run);
         if (providerRunId) options.runs.stop(providerRunId);
         await task;
@@ -680,6 +890,11 @@ export function createSmartWorkflows(options: {
           step.finishedAt = new Date().toISOString();
         }
         delete run.smart.pending;
+        const job = continuousOf(run);
+        if (job) {
+          job.stopReason = "Stopped by the owner.";
+          pauseJob(run, "paused", job.stopReason);
+        }
         run.status = "cancelled";
         run.finishedAt = new Date().toISOString();
         await touch(run);

@@ -200,6 +200,20 @@
                     <option value="edit" id="project-access-edit">Edit in worktree</option>
                   </select>
                 </div>
+                <div id="composer-continuous-control" hidden>
+                  <label class="connector-note" for="continuous-job">
+                    <input type="checkbox" id="continuous-job"> Continue across milestones
+                  </label>
+                  <label for="continuous-acceptance">Acceptance criteria</label>
+                  <textarea id="continuous-acceptance" class="workflow-input" rows="2" maxlength="2000"
+                    placeholder="What must be true before this job can finish? Defaults to the prompt."></textarea>
+                  <label for="continuous-milestones">Milestones, one per line (optional)</label>
+                  <textarea id="continuous-milestones" class="workflow-input" rows="2" maxlength="1500"
+                    placeholder="Each milestone is implemented, reviewed, then the next begins."></textarea>
+                  <label for="continuous-attempts">Worker attempt budget</label>
+                  <input id="continuous-attempts" class="connector-input" type="number" min="1" max="200" value="20">
+                  <p class="connector-note">Keeps working until the acceptance criteria are reviewed, the budget is spent, or a blocker needs you. Ordinary Smart jobs stay single-cycle.</p>
+                </div>
                 <div id="composer-timeout-control">
                   <label for="run-timeout">Run time limit</label>
                   <select id="run-timeout" class="composer-select">
