@@ -300,8 +300,9 @@ function showView(name: string) {
 function chatHistory() {
   const chats = new Map<string, ChatSummary>();
   for (const run of runs.values()) {
-    // Workflow steps belong to their workflow conversation.
-    if (run.workflowRunId || run.workflowPlanner) continue;
+    // Workflow steps belong to their workflow conversation, and graph agent turns belong
+    // to their graph, which opens them from the inspector instead of the chat list.
+    if (run.workflowRunId || run.workflowPlanner || run.graphExecutionId) continue;
     const id = conversationId(run);
     const chat = chats.get(id);
     if (chat) {
@@ -338,7 +339,7 @@ function selectedChatRun() {
 /** Turns in other conversations, which keep working while this chat is selected. */
 function backgroundRuns() {
   return [...runs.values()].filter((run) => (run.status === "running" || run.status === "stopping") &&
-    !run.workflowRunId && !run.workflowPlanner && conversationId(run) !== selectedChatId);
+    !run.workflowRunId && !run.workflowPlanner && !run.graphExecutionId && conversationId(run) !== selectedChatId);
 }
 
 /** A chat's own running turn, for the sidebar's status. */
@@ -4858,7 +4859,7 @@ api.onRunChanged((run) => {
   if (!previous || previous.status !== run.status) refreshCapacity();
   // A turn that finishes in a chat the owner is not looking at leaves a mark in the sidebar.
   if (!previous?.finishedAt && run.finishedAt && !run.workflowRunId && !run.workflowPlanner &&
-      conversationId(run) !== selectedChatId) {
+      !run.graphExecutionId && conversationId(run) !== selectedChatId) {
     unreadChats.add(conversationId(run));
   }
   if (run.workflowRunId) scheduleGraphUpdate(run.workflowRunId);
