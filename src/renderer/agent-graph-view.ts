@@ -33,6 +33,7 @@ export interface AgentGraphViewOptions {
   onSaved: (graphId: string) => void;
   onExecutionStarted: (execution: GraphExecution) => void;
   onDeleted?: (executionId: string) => void;
+  onGraphDeleted?: (graphId: string) => void;
   onOpenConversation: (conversationId: string, runId?: string) => void;
 }
 
@@ -1184,6 +1185,7 @@ export function createAgentGraphView(options: AgentGraphViewOptions) {
     } else {
       children.push(element("p", "agent-graph-note", "Graphs save separately from workflows. Adding a relationship never starts work by itself."));
     }
+    if (saved && graphId && !definition.legacy) children.push(button("Delete graph", () => void deleteGraph()));
     children.push(outlineSection());
     return children;
   }
@@ -1406,6 +1408,19 @@ export function createAgentGraphView(options: AgentGraphViewOptions) {
     try {
       await options.api.stopGraphExecution({ executionId: execution.id });
       setNote("Stopping this graph’s owned runs. Other graphs and chats are unaffected.");
+    } catch (error) {
+      setError(messageOf(error));
+    }
+  }
+
+  /** Removes the saved definition only; its recorded runs and every worktree stay. */
+  async function deleteGraph() {
+    if (!definition || !saved || !graphId || execution || definition.legacy) return;
+    if (!confirm(`Delete ${definition.name} from your agent graphs? Run records and worktrees are kept.`)) return;
+    const id = graphId;
+    try {
+      await options.api.deleteAgentGraph({ id, expectedRevision: revision });
+      options.onGraphDeleted?.(id);
     } catch (error) {
       setError(messageOf(error));
     }

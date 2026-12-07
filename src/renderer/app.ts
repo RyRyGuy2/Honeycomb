@@ -3278,6 +3278,11 @@ function renderAgentGraphPanel() {
         workflowView = { kind: "solo" };
         renderWorkflows();
       },
+      onGraphDeleted: (graphId) => {
+        agentGraphs = agentGraphs.filter((stored) => stored.data.id !== graphId);
+        workflowView = { kind: "solo" };
+        renderWorkflows();
+      },
       onOpenConversation: (conversationId) => openGraphConversation(conversationId),
     });
     agentGraphViewer = { key, view };
