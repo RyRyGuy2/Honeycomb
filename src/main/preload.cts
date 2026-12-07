@@ -1,6 +1,6 @@
 import electron = require("electron");
 import type { IpcRendererEvent } from "electron";
-import type { HoneycombApi, IpcCalls, Run } from "../shared/contracts.js" with { "resolution-mode": "import" };
+import type { ConnectorSetupEvent, FreebuffTerminalEvent, GraphChange, HoneycombApi, IpcCalls, Run, WorkflowChange } from "../shared/contracts.js" with { "resolution-mode": "import" };
 
 const { contextBridge, ipcRenderer } = electron;
 
@@ -12,11 +12,37 @@ function invoke<Channel extends keyof IpcCalls>(
 }
 
 const api: HoneycombApi = {
+  connectorSetupInfo: (id) => invoke("connector-setup-info", id),
+  openConnectorSetup: (request) => invoke("open-connector-setup", request),
+  connectorSetupInput: (request) => invoke("connector-setup-input", request),
+  resizeConnectorSetup: (request) => invoke("resize-connector-setup", request),
+  closeConnectorSetup: (id) => invoke("close-connector-setup", id),
+  onConnectorSetup: (callback) => {
+    const listener = (_event: IpcRendererEvent, value: ConnectorSetupEvent) => callback(value);
+    ipcRenderer.on("honeycomb:connector-setup", listener);
+    return () => ipcRenderer.removeListener("honeycomb:connector-setup", listener);
+  },
+  freebuffUsageTimer: (request) => invoke("freebuff-usage-timer", request),
+  usageHistory: (query) => invoke("usage-history", query),
+  exportUsage: (format) => invoke("usage-export", format),
+  importUsage: () => invoke("usage-import"),
+  recordManualUsage: (request) => invoke("usage-record-manual", request),
+  copyInstallCommand: (command) => invoke("copy-install-command", command),
+  copyWorkflowCommand: (id) => invoke("copy-workflow-command", id),
   getState: () => invoke("state"),
+  factoryReset: () => invoke("factory-reset"),
   inspectProviders: () => invoke("inspect-providers"),
+  chatProfiles: () => invoke("chat-profiles"),
+  saveChatProfile: (profile) => invoke("save-chat-profile", profile),
+  removeChatProfile: (id) => invoke("remove-chat-profile", id),
+  testChatProfile: (selection) => invoke("test-chat-profile", selection),
+  copilotHandoff: (runId) => invoke("copilot-handoff", runId),
+  copilotReply: (request) => invoke("copilot-reply", request),
+  signInCopilotWeb: () => invoke("sign-in-copilot-web"),
   installOpenCode: () => invoke("install-opencode"),
   listModels: (providerId) => invoke("list-models", providerId),
   listOpenCodeEfforts: (model) => invoke("list-opencode-efforts", model),
+  setKiloFreeOnly: (value) => invoke("set-kilo-free-only", value),
   setModel: (selection) => invoke("set-model", selection),
   listOpenCodeModels: () => invoke("list-models", "opencode"),
   setOpenCodeModel: (model) => invoke("set-model", { providerId: "opencode", model }),
@@ -25,12 +51,96 @@ const api: HoneycombApi = {
   setMode: (mode) => invoke("set-mode", mode),
   selectProject: (path) => invoke("select-project", path),
   startRun: (request) => invoke("start-run", request),
+  continueRun: (request) => invoke("continue-run", request),
+  listCheckpoints: () => invoke("list-checkpoints"),
+  exportCheckpoint: (id) => invoke("export-checkpoint", id),
+  exportCheckpointJson: (id) => invoke("export-checkpoint-json", id),
+  importCheckpoint: () => invoke("import-checkpoint"),
+  resumeCheckpoint: (request) => invoke("resume-checkpoint", request),
   openReplyLink: (url) => invoke("open-reply-link", url),
   stopRun: (runId) => invoke("stop-run", runId),
+  keepWorktree: (worktreeId) => invoke("keep-worktree", worktreeId),
+  reviewWorktreeApply: (id) => invoke("review-worktree-apply", id),
+  applyWorktree: (request) => invoke("apply-worktree", request),
+  openFreebuff: (request) => invoke("open-freebuff", request),
+  reviewFreebuff: (id) => invoke("review-freebuff", id),
+  copyFreebuffModel: () => invoke("copy-freebuff-model"),
+  copyFreebuffExport: () => invoke("copy-freebuff-export"),
+  discardWorktree: (worktreeId) => invoke("discard-worktree", worktreeId),
+  showSidebarMenu: (request) => invoke("sidebar-menu", request),
+  listAgentGraphs: () => invoke("list-agent-graphs"),
+  readAgentGraph: (id) => invoke("read-agent-graph", id),
+  readAgentGraphLayout: (id) => invoke("read-agent-graph-layout", id),
+  saveAgentGraph: (request) => invoke("save-agent-graph", request),
+  saveAgentGraphLayout: (request) => invoke("save-agent-graph-layout", request),
+  deleteAgentGraph: (request) => invoke("delete-agent-graph", request),
+  migrateAgentGraphs: () => invoke("migrate-agent-graphs"),
+  readWorkflowGraphLayout: (scope) => invoke("read-workflow-graph-layout", scope),
+  saveWorkflowGraphLayout: (request) => invoke("save-workflow-graph-layout", request),
+  listGraphExecutions: () => invoke("list-graph-executions"),
+  readGraphExecution: (id) => invoke("read-graph-execution", id),
+  startGraphExecution: (request) => invoke("start-graph-execution", request),
+  stopGraphExecution: (request) => invoke("stop-graph-execution", request),
+  retryGraphAgent: (request) => invoke("retry-graph-agent", request),
+  delegateGraphTask: (request) => invoke("delegate-graph-task", request),
+  approveGraphDelegation: (request) => invoke("approve-graph-delegation", request),
+  addGraphAgent: (request) => invoke("add-graph-agent", request),
+  updateGraphAgent: (request) => invoke("update-graph-agent", request),
+  removeGraphAgent: (request) => invoke("remove-graph-agent", request),
+  addGraphEdge: (request) => invoke("add-graph-edge", request),
+  removeGraphEdge: (request) => invoke("remove-graph-edge", request),
+  listWorkflows: () => invoke("list-workflows"),
+  workflowTemplates: () => invoke("workflow-templates"),
+  planWorkflow: (request) => invoke("plan-workflow", request),
+  saveWorkflow: (workflow) => invoke("save-workflow", workflow),
+  deleteWorkflow: (id) => invoke("delete-workflow", id),
+  listWorkflowRuns: () => invoke("list-workflow-runs"),
+  startWorkflow: (id) => invoke("start-workflow", id),
+  runWorkflowCommand: (request) => invoke("run-workflow-command", request),
+  stopWorkflow: (runId) => invoke("stop-workflow", runId),
+  decideWorkflow: (request) => invoke("workflow-decision", request),
+  openWorkflowFreebuff: (request) => invoke("open-workflow-freebuff", request),
+  copyWorkflowFreebuff: (request) => invoke("copy-workflow-freebuff", request),
+  submitWorkflowFreebuff: (request) => invoke("submit-workflow-freebuff", request),
+  smartSettings: () => invoke("smart-settings"),
+  saveSmartSettings: (request) => invoke("save-smart-settings", request),
+  commitSettings: () => invoke("commit-settings"),
+  saveCommitSettings: (request) => invoke("save-commit-settings", request),
+  agentRunSettings: () => invoke("agent-run-settings"),
+  saveAgentRunSettings: (request) => invoke("save-agent-run-settings", request),
+  connectorQuotas: (refresh) => invoke("connector-quotas", refresh),
+  previewSmart: (request) => invoke("preview-smart", request),
+  startSmart: (request) => invoke("start-smart", request),
+  messageSmart: (request) => invoke("message-smart", request),
+  answerSmart: (request) => invoke("answer-smart", request),
+  selectSmartWorker: (request) => invoke("select-smart-worker", request),
+  resumeSmart: (id) => invoke("resume-smart", id),
+  rerouteSmart: (id) => invoke("reroute-smart", id),
+  openSmartFreebuff: (id) => invoke("open-smart-freebuff", id),
+  copySmartFreebuff: (request) => invoke("copy-smart-freebuff", request),
+  replySmartFreebuff: (request) => invoke("reply-smart-freebuff", request),
+  freebuffTerminalInput: (request) => invoke("freebuff-terminal-input", request),
+  resizeFreebuffTerminal: (request) => invoke("resize-freebuff-terminal", request),
+  closeFreebuffTerminal: (id) => invoke("close-freebuff-terminal", id),
+  onFreebuffTerminal(callback) {
+    const listener = (_event: IpcRendererEvent, event: FreebuffTerminalEvent) => callback(event);
+    ipcRenderer.on("honeycomb:freebuff-terminal", listener);
+    return () => ipcRenderer.removeListener("honeycomb:freebuff-terminal", listener);
+  },
   onRunChanged(callback) {
     const listener = (_event: IpcRendererEvent, run: Run) => callback(run);
     ipcRenderer.on("honeycomb:run-changed", listener);
     return () => ipcRenderer.removeListener("honeycomb:run-changed", listener);
+  },
+  onWorkflowChanged(callback) {
+    const listener = (_event: IpcRendererEvent, change: WorkflowChange) => callback(change);
+    ipcRenderer.on("honeycomb:workflow-changed", listener);
+    return () => ipcRenderer.removeListener("honeycomb:workflow-changed", listener);
+  },
+  onGraphChanged(callback) {
+    const listener = (_event: IpcRendererEvent, change: GraphChange) => callback(change);
+    ipcRenderer.on("honeycomb:graph-changed", listener);
+    return () => ipcRenderer.removeListener("honeycomb:graph-changed", listener);
   },
 };
 

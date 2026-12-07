@@ -1,18 +1,65 @@
-import { app, BrowserWindow, dialog, ipcMain, nativeTheme, protocol, session, shell } from "electron";
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, nativeTheme, Notification, protocol, safeStorage, session, shell } from "electron";
+import { mkdir, mkdtemp, readFile, rename, rmdir, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { claude, claudeModelCatalog, parseClaudeModel } from "../providers/claude.js";
 import { listCodexModels } from "../providers/codex-models.js";
 import { parseCodexModel } from "../providers/codex.js";
-import { inspectProviders, providerEnvironment } from "../providers/index.js";
+import { WEB_COPILOT_ID, WEB_COPILOT_NAME, WEB_COPILOT_PARTITION, createCopilotWeb } from "../providers/copilot-web.js";
+import { listHttpChatModels, streamHttpChat } from "../providers/http-chat.js";
+import { checkProvider, configureManagedConnectorPaths, inspectProviders, providerEnvironment, providers, resolveExecutable } from "../providers/index.js";
+import { createConnectorSetup } from "../service/connector-setup.js";
+import { zoomShortcut } from "./zoom.js";
 import { installOpenCodeRelease, managedOpenCodePath, openCodeRelease } from "../providers/opencode-install.js";
 import { listOpenCodeEfforts, listOpenCodeModels, testOpenCode } from "../providers/opencode-models.js";
 import { opencode, parseOpenCodeModel } from "../providers/opencode.js";
+import { parseEffort } from "../providers/stream.js";
+import { COPILOT_ID, COPILOT_NAME, createWindowsCopilot } from "../providers/windows-copilot.js";
+import { createChatProfileStore, parseChatModel } from "../service/chat-profiles.js";
+import { createAgentGraphStore, migrateSavedWorkflows } from "../service/agent-graphs.js";
+import { createAgentGraphExecutions } from "../service/agent-graph-execution.js";
+import { createCheckpointStore } from "../service/checkpoints.js";
+import { applyFactoryReset, requestFactoryReset } from "../service/factory-reset.js";
 import { runProcess } from "../service/process.js";
+import { FREEBUFF_EXPORT_PATTERN, configureManagedFreebuff, findFreebuffCommand, findFreebuffTerminal, findFreebuffTranscript, openFreebuffTerminal, readFreebuffTranscript, readSavedFreebuffExchange, readSavedFreebuffExchanges } from "../service/freebuff.js";
+import { createFreebuffSessions } from "../service/freebuff-session.js";
+import { findFreecodeTerminal } from "../service/freecode.js";
+import { createFreebuffHelper } from "./freebuff-helper.js";
+import { createConnectorQuotas, quotaWarning } from "../service/connector-quota.js";
+import { estimatedQuota } from "../service/usage-budgets.js";
+import { createUsageLedger } from "../service/usage-ledger.js";
+import { createUsageStore } from "../service/usage-store.js";
+import { createUsageCollector } from "../service/usage-collector.js";
+import { dailyModels, decorateQuota } from "../service/usage-insights.js";
+import { rollupCsv } from "../shared/usage-journal.js";
+import type { HistoryQuery } from "../shared/usage-journal.js";
 import { createRunService } from "../service/runs.js";
+import { createSmartWorkflows } from "../service/smart-workflow.js";
+import { parseSmartSettings } from "../service/smart-routing.js";
+import type { SmartCatalogEntry } from "../service/smart-routing.js";
+import { createWorkflowRunner } from "../service/workflow-runner.js";
+import { MAX_PLAN_GOAL, workflowPlanPrompt, workflowPlanReply } from "../service/workflow-planner.js";
+import type { PlannerCatalog } from "../service/workflow-planner.js";
+import { createWorkflowRunStore } from "../service/workflow-runs.js";
+import { createWorkflowStore } from "../service/workflows.js";
 import { createWorkspaceStore } from "../service/workspace.js";
-import type { IpcCalls, ProjectFolder, ProviderId, WorkspaceMode } from "../shared/contracts.js";
+import { createWorktreeManager, samePath } from "../service/worktree.js";
+import { parseAgentRunSettings } from "../shared/agent-runs.js";
+import { parseCommitSettings } from "../shared/commit-attribution.js";
+import type { CliProviderId, FreebuffContext, GraphChange, IpcCalls, ProjectFolder, Run, SmartRunRequest, SmartSettings, WorkflowChange, WorkflowDefinition, WorkspaceMode } from "../shared/contracts.js";
+import { CLI_PROVIDER_IDS } from "../shared/contracts.js";
+import { isFreeAgentId, isEditOnlyAgent } from "../shared/free-agents.js";
+import { listFreeAgentModels } from "../providers/free-agent-models.js";
+import { conversationContext, runMode } from "../shared/conversations.js";
+import { checkpointContinuationSource, checkpointFromRun } from "../shared/checkpoints.js";
+import type { Checkpoint, CheckpointQuotaRisk } from "../shared/checkpoints.js";
+import { MAX_CONTINUATION_BRIEF, buildContinuationPacket, continuationSource } from "../shared/continuation.js";
+import { isCliProvider, supportsWorktreeEditing } from "../shared/editing.js";
 import { asRecord } from "../shared/records.js";
+import { boundedText, builtinWorkflows, isWorkflowId, MAX_FREEBUFF_REPLY, runSummary, resolveWorkflowCommand, validateWorkflow, workflowRequiresProject } from "../shared/workflows.js";
+import { workflowGraph } from "../shared/workflow-graph.js";
+import type { WorkflowGraphScope } from "../shared/workflow-graph.js";
 
 const APP_URL = "honeycomb://app/";
 const APP_ICON = fileURLToPath(new URL("./honeycomb-icon.png", import.meta.url));
@@ -20,6 +67,27 @@ const RENDERER_ASSETS = new Map<string, readonly [filename: string, contentType:
   ["/", ["index.html", "text/html"]],
   ["/styles.css", ["styles.css", "text/css"]],
   ["/app.js", ["app.js", "text/javascript"]],
+  ["/connector-setup.js", ["connector-setup.js", "text/javascript"]],
+  ["/copilot-clipboard.js", ["copilot-clipboard.js", "text/javascript"]],
+  ["/smart.js", ["smart.js", "text/javascript"]],
+  ["/workflow-graph.js", ["workflow-graph.js", "text/javascript"]],
+  ["/graph-layout-persistence.js", ["graph-layout-persistence.js", "text/javascript"]],
+  ["/agent-graph-view.js", ["agent-graph-view.js", "text/javascript"]],
+  ["/xterm.js", ["xterm.js", "text/javascript"]],
+  ["/xterm.css", ["xterm.css", "text/css"]],
+  ["/shared/connectors.js", ["../shared/connectors.js", "text/javascript"]],
+  ["/shared/conversations.js", ["../shared/conversations.js", "text/javascript"]],
+  ["/shared/chat-presets.js", ["../shared/chat-presets.js", "text/javascript"]],
+  ["/shared/editing.js", ["../shared/editing.js", "text/javascript"]],
+  ["/shared/contracts.js", ["../shared/contracts.js", "text/javascript"]],
+  ["/shared/continuation.js", ["../shared/continuation.js", "text/javascript"]],
+  ["/shared/checkpoints.js", ["../shared/checkpoints.js", "text/javascript"]],
+  ["/shared/workflows.js", ["../shared/workflows.js", "text/javascript"]],
+  ["/shared/workflow-graph.js", ["../shared/workflow-graph.js", "text/javascript"]],
+  ["/shared/agent-graph.js", ["../shared/agent-graph.js", "text/javascript"]],
+  ["/shared/provider-usage.js", ["../shared/provider-usage.js", "text/javascript"]],
+  ["/shared/free-agents.js", ["../shared/free-agents.js", "text/javascript"]],
+  ["/shared/junie-output.js", ["../shared/junie-output.js", "text/javascript"]],
   ["/markdown-it.js", ["markdown-it.js", "text/javascript"]],
   ["/honeycomb-logo.svg", ["honeycomb-logo.svg", "image/svg+xml"]],
 ]);
@@ -27,6 +95,7 @@ const CONTENT_POLICY = [
   "default-src 'none'",
   "script-src 'self'",
   "style-src 'self'",
+  "style-src-elem 'self' 'unsafe-inline'",
   "img-src 'self'",
   "base-uri 'none'",
   "form-action 'none'",
@@ -38,29 +107,523 @@ let folder: ProjectFolder | undefined;
 let projects: ProjectFolder[] = [];
 let mode: WorkspaceMode = "code";
 let quitting = false;
-const selectedModels: Record<ProviderId, string> = { codex: "", opencode: "" };
-const modelParsers = { codex: parseCodexModel, opencode: parseOpenCodeModel };
+let resetting = false;
+let pendingMutations = 0;
+const readOnlyCalls = new Set<keyof IpcCalls>([
+  "state", "inspect-providers", "chat-profiles", "list-models", "list-opencode-efforts",
+  "review-freebuff", "list-workflows", "workflow-templates", "list-workflow-runs", "list-checkpoints",
+  "list-agent-graphs", "read-agent-graph", "read-agent-graph-layout",
+  "read-workflow-graph-layout", "list-graph-executions", "read-graph-execution",
+  "smart-settings", "commit-settings", "agent-run-settings", "connector-quotas", "connector-setup-info", "usage-history",
+]);
+let kiloFreeOnly = true;
+const selectedModels = Object.fromEntries(CLI_PROVIDER_IDS.map((id) => [id, ""])) as Record<CliProviderId, string>;
+const modelParsers = {
+  codex: parseCodexModel, opencode: parseOpenCodeModel, claude: parseClaudeModel,
+  antigravity: parseChatModel, "github-copilot": parseChatModel, freecode: parseChatModel,
+  kilo: parseChatModel, kiro: parseChatModel, codebuddy: parseChatModel, junie: parseChatModel,
+  cline: parseChatModel, darce: parseChatModel, cursor: parseChatModel, devin: parseChatModel,
+  vibe: parseChatModel, omi: parseChatModel, alysis: parseChatModel, clixad: parseChatModel, hermes: parseChatModel, nous: parseChatModel,
+};
 let downloading: Promise<void> | undefined;
 const connectorAbort = new AbortController();
+const quotas = createConnectorQuotas(connectorAbort.signal);
 const connectorJobs = new Set<Promise<unknown>>();
 const getOpenCodePath = () => managedOpenCodePath(app.getPath("userData"));
-const modelFile = (providerId: ProviderId) => join(app.getPath("userData"), `${providerId}-model`);
+const modelFile = (providerId: CliProviderId) => join(app.getPath("userData"), `${providerId}-model`);
 const workspace = createWorkspaceStore(() => join(app.getPath("userData"), "workspace.json"));
+const checkpoints = createCheckpointStore(() => join(app.getPath("userData"), "checkpoints.json"));
+const checkpointTimers = new Map<string, ReturnType<typeof setTimeout>>();
+/** A quota warning stays on the run's checkpoints until the run finishes. */
+const runQuotaRisks = new Map<string, CheckpointQuotaRisk>();
+/** A warning is raised once per run and quota window, while the run can still be stopped. */
+const quotaWarningsRaised = new Set<string>();
+
+function checkpointGoal(run: Run) {
+  return (run.conversationId ? runs.conversation(run.conversationId)[0]?.prompt : undefined) ?? run.prompt;
+}
+
+/** Planner and workflow steps already have durable run records, so they are not duplicated here. */
+function saveCheckpoint(run: Run) {
+  if (run.workflowPlanner || run.workflowRunId) return;
+  const timer = checkpointTimers.get(run.id);
+  if (timer) clearTimeout(timer);
+  checkpointTimers.delete(run.id);
+  const checkpoint = checkpointFromRun(run, checkpointGoal(run));
+  const risk = runQuotaRisks.get(run.id);
+  void checkpoints.save(risk ? { ...checkpoint, quotaRisk: risk } : checkpoint);
+  if (run.finishedAt) runQuotaRisks.delete(run.id);
+}
+
+function checkpointFileName(checkpoint: Checkpoint) {
+  return (checkpoint.task.split("\n")[0] ?? "honeycomb-handoff").replace(/[^\w.-]+/g, "-").replace(/^-+|-+$/g, "") || "honeycomb-handoff";
+}
+
+function scheduleCheckpoint(run: Run) {
+  if (run.workflowPlanner || run.workflowRunId) return;
+  const existing = checkpointTimers.get(run.id);
+  if (existing) clearTimeout(existing);
+  checkpointTimers.set(run.id, setTimeout(() => saveCheckpoint(run), 4_000));
+}
+const copilot = createWindowsCopilot((text) => clipboard.writeText(text));
+const copilotWeb = createCopilotWeb();
+const chatProfiles = createChatProfileStore(() => join(app.getPath("userData"), "chat-connections.json"), {
+  encrypt(key) {
+    if (!safeStorage.isEncryptionAvailable() || (process.platform === "linux" && safeStorage.getSelectedStorageBackend() === "basic_text")) {
+      throw new Error("Enable your system credential store before saving an API key.");
+    }
+    return safeStorage.encryptString(key).toString("base64");
+  },
+  decrypt(key) {
+    try {
+      return safeStorage.decryptString(Buffer.from(key, "base64"));
+    } catch {
+      throw new Error("Could not unlock the saved API key. Enter it again in Connectors.");
+    }
+  },
+});
+const commitSettingsPath = () => join(app.getPath("userData"), "commit-settings.json");
+let commitSettings = parseCommitSettings(undefined);
+const agentRunSettingsPath = () => join(app.getPath("userData"), "agent-runs.json");
+let agentRunSettings = parseAgentRunSettings(undefined);
+const worktrees = createWorktreeManager(
+  () => join(app.getPath("userData"), "worktrees"),
+  () => { void workspace.save(workspaceState()); },
+  () => commitSettings,
+);
+function send(channel: string, value: unknown) {
+  if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send(channel, value);
+}
+
+const usageLedger = createUsageLedger(() => join(app.getPath("userData"), "usage-ledger.json"));
+const usageStore = createUsageStore(() => join(app.getPath("userData"), "usage-journal.jsonl"), () => join(app.getPath("userData"), "usage-backups"));
+const usageCollector = createUsageCollector(usageStore);
 const runs = createRunService((run) => {
-  if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send("honeycomb:run-changed", run);
+  usageLedger.recordRun(run);
+  // Usage is journaled while a run streams, not only at its start and end.
+  try { usageCollector.recordRun(run); } catch (error) { console.error("Could not journal usage", error); }
+  if (run.revision === 1 || run.finishedAt) void usageLedger.save().catch(() => undefined);
+  send("honeycomb:run-changed", run);
   if (run.revision === 1 || run.finishedAt) void workspace.save(workspaceState());
+  if (run.revision === 1 || run.finishedAt) saveCheckpoint(run);
+  else scheduleCheckpoint(run);
+  if (run.finishedAt) {
+    for (const key of quotaWarningsRaised) if (key.startsWith(`${run.id}:`)) quotaWarningsRaised.delete(key);
+  }
 }, (providerId) => ({
   executable: providerId === "opencode" ? getOpenCodePath() : undefined,
   model: selectedModels[providerId],
-}));
-
-function workspaceState() {
-  return { folder, projects, runs: runs.history(), mode };
+}), worktrees, (id, selected) => {
+  if (id === COPILOT_ID && process.platform === "win32") {
+    return { id, name: COPILOT_NAME, stream: copilot.stream };
+  }
+  if (id === WEB_COPILOT_ID) return { id, name: WEB_COPILOT_NAME, stream: copilotWeb.stream };
+  const profile = chatProfiles.find(id);
+  if (!profile) return;
+  const model = parseChatModel(selected ?? "") || profile.model || profile.manualModel || "";
+  if (!model) throw new Error("Choose a model before sending.");
+  const connection = chatProfiles.connection(id);
+  return {
+    id: profile.id, name: profile.name,
+    stream: (_run, messages, signal, receive) =>
+      streamHttpChat(connection, model, messages, AbortSignal.any([signal, AbortSignal.timeout(300_000)]), receive),
+  };
+}, {
+  // Only agent graph turns use the owner's limit. Every other run stays exclusive.
+  parallelRuns: () => agentRunSettings.maxConcurrentRuns,
+});
+/** A limit that is close is worth a desktop notification, not just a transcript line. */
+function notifyQuotaWarning(message: string) {
+  try {
+    if (!Notification.isSupported()) return;
+    const notice = new Notification({ title: "Running low on connector quota", body: message });
+    notice.on("click", () => { mainWindow?.show(); mainWindow?.focus(); });
+    notice.on("close", () => orchestratorNotifications.delete(notice));
+    orchestratorNotifications.add(notice);
+    notice.show();
+  } catch (error) {
+    console.error("Could not show the connector quota notification", error);
+  }
 }
 
-function requireProviderId(value: unknown): ProviderId {
-  if (value === "codex" || value === "opencode") return value;
-  throw new Error("Choose Codex or OpenCode.");
+/**
+ * Warns before a plain run reaches a provider limit, so it can be stopped and resumed.
+ * Unknown or stale quota says nothing rather than implying unlimited headroom.
+ */
+async function checkQuotaWarnings() {
+  if (!app.isReady() || quitting || resetting) return;
+  for (const run of runs.history()) {
+    if (run.status !== "running" || run.workflowPlanner || run.workflowRunId || run.graphExecutionId) continue;
+    if (run.providerId !== "codex" && run.providerId !== "opencode") continue;
+    const quota = await quotas.get(run.providerId).catch(() => undefined);
+    const warning = quotaWarning(quota, run.modelOverride || run.model || selectedModels[run.providerId] || "");
+    if (!warning) continue;
+    const key = `${run.id}:${warning.windowId}`;
+    if (quotaWarningsRaised.has(key)) continue;
+    quotaWarningsRaised.add(key);
+    const message = `${warning.remainingPercent}% of ${warning.label} remains. Honeycomb saved a checkpoint; stop before the limit, then resume it with another connector.`;
+    runQuotaRisks.set(run.id, { remainingPercent: warning.remainingPercent, label: warning.label, message });
+    runs.notice(run.id, message);
+    const current = runs.runById(run.id);
+    if (current) saveCheckpoint(current);
+    notifyQuotaWarning(message);
+  }
+}
+
+setInterval(() => { void checkQuotaWarnings(); }, 60_000).unref();
+
+const workflowStore = createWorkflowStore(() => app.getPath("userData"));
+const agentGraphs = createAgentGraphStore(() => app.getPath("userData"));
+const graphJobs = new Set<Promise<unknown>>();
+function trackGraphJob<T>(job: Promise<T>) {
+  graphJobs.add(job);
+  const remove = () => graphJobs.delete(job);
+  void job.then(remove, remove);
+  return job;
+}
+const graphExecutions = createAgentGraphExecutions({
+  runs,
+  graphs: agentGraphs,
+  save: (execution) => trackGraphJob(agentGraphs.saveExecution(execution)).then(() => undefined),
+  publish: (execution) => send("honeycomb:graph-changed", { type: "execution", execution } satisfies GraphChange),
+  currentFolder: () => folder,
+});
+const workflowRunStore = createWorkflowRunStore(() => join(app.getPath("userData"), "workflow-runs.json"));
+const smartRunStore = createWorkflowRunStore(() => join(app.getPath("userData"), "smart-runs.json"));
+const smartSettingsPath = () => join(app.getPath("userData"), "smart-settings.json");
+let smartSettings = parseSmartSettings(undefined);
+let settingsWrites = Promise.resolve();
+const freebuffHelper = createFreebuffHelper();
+const freebuffTerminalRuns = new Map<string, string>();
+const freebuffSessions = createFreebuffSessions({
+  copy: (text) => clipboard.writeText(text),
+  send: (event) => {
+    send("honeycomb:freebuff-terminal", event);
+    const runId = freebuffTerminalRuns.get(event.id);
+    if (!runId) return;
+    if (event.state === "copied" || event.state === "clipboard-error") {
+      freebuffHelper.show(event.state === "copied" ? "task" : "task-error", runId);
+      if (event.state === "copied") {
+        try {
+          if (Notification.isSupported()) {
+            const notice = new Notification({ title: "Freebuff task copied", body: "Select the model, then paste and send the task in Freebuff." });
+            notice.on("click", () => showSmartWorkflow(runId));
+            notice.on("close", () => orchestratorNotifications.delete(notice));
+            orchestratorNotifications.add(notice);
+            notice.show();
+          }
+        } catch (error) { console.error("Could not show the Freebuff task notification", error); }
+      }
+    }
+    if (event.state === "closed") {
+      try {
+        if (smartWorkflows.find(runId)) smartWorkflows.usageTimer(runId, false);
+        else {
+          const run = workflowRuns.find(runId);
+          const step = run?.steps.find((step) => step.status === "waiting" && run.definition.steps.some((definition) => definition.id === step.stepId && definition.kind === "agent" && definition.providerId === "freebuff"));
+          if (step) workflowRuns.usageTimer(runId, step.stepId, false);
+        }
+      } catch { /* The handoff may already have finished. */ }
+      freebuffTerminalRuns.delete(event.id);
+    }
+  },
+});
+const smartNotifications = new Map<string, Notification>();
+const workflowNotifications = new Map<string, Notification>();
+const orchestratorNotifications = new Set<Notification>();
+
+function showSmartWorkflow(runId: string) {
+  mainWindow?.show();
+  mainWindow?.focus();
+  send("honeycomb:workflow-changed", { type: "open", runId } satisfies WorkflowChange);
+}
+const workflowRuns = createWorkflowRunner({
+  runs,
+  save: (records) => { void workflowRunStore.save(records); },
+  publish(run) {
+    usageLedger.recordWorkflow(run);
+    void usageLedger.save().catch(() => undefined);
+    if (run.status !== "waiting" || !run.steps.some((step) => step.status === "waiting" && run.definition.steps.some((definition) => definition.id === step.stepId && definition.kind === "agent" && definition.providerId === "freebuff"))) {
+      workflowNotifications.get(run.id)?.close();
+      workflowNotifications.delete(run.id);
+      freebuffHelper.close(run.id);
+    }
+    send("honeycomb:workflow-changed", { type: "run", run } satisfies WorkflowChange);
+  },
+  onFreebuffHandoff(prompt, runId) {
+    let copied = false;
+    try {
+      clipboard.writeText(prompt);
+      copied = true;
+    } catch (error) {
+      console.error("Could not copy the Freebuff workflow prompt", error);
+    }
+    if (copied) freebuffHelper.show("workflow", runId);
+    try {
+      if (!Notification.isSupported()) return;
+      const notice = new Notification({
+        title: "Workflow waiting for Freebuff",
+        body: copied ? "Prompt copied. Paste and send it in Freebuff, then return with the reply."
+          : "Open the workflow run to copy the prompt, then send it in Freebuff.",
+      });
+      notice.on("click", () => showSmartWorkflow(runId));
+      notice.on("close", () => workflowNotifications.delete(runId));
+      workflowNotifications.set(runId, notice);
+      notice.show();
+    } catch (error) {
+      console.error("Could not show the Freebuff workflow notification", error);
+    }
+  },
+});
+
+const smartWorkflows = createSmartWorkflows({
+  runs,
+  available: smartCatalog,
+  openCodeEfforts: smartOpenCodeEfforts,
+  canStart: () => !workflowRuns.hasActiveRun() && !quitting && !resetting,
+  save: (records) => smartRunStore.save(records),
+  publish(run) {
+    usageLedger.recordWorkflow(run);
+    void usageLedger.save().catch(() => undefined);
+    if (run.smart?.pending?.kind !== "freebuff") {
+      smartNotifications.get(run.id)?.close();
+      smartNotifications.delete(run.id);
+      freebuffHelper.close(run.id);
+    }
+    send("honeycomb:workflow-changed", { type: "run", run } satisfies WorkflowChange);
+  },
+  notify(run) {
+    try {
+      if (!Notification.isSupported()) return;
+      const notice = new Notification({
+        title: run.smart?.pending?.kind === "freebuff" ? "Smart workflow waiting for Freebuff" : "Choose a model to continue",
+        body: run.smart?.pending?.kind === "question" ? run.smart.pending.question : "Open Honeycomb when you’re ready to choose the model and send the task.",
+      });
+      notice.on("click", () => showSmartWorkflow(run.id));
+      notice.on("close", () => smartNotifications.delete(run.id));
+      smartNotifications.set(run.id, notice);
+      notice.show();
+    } catch (error) {
+      console.error("Could not show the Smart Freebuff notification", error);
+    }
+  },
+  notifyOrchestratorSwitch(run, from, to) {
+    try {
+      if (!Notification.isSupported()) return;
+      const previous = `${from.connector} · ${from.model || "CLI default"}`;
+      const replacement = `${to.connector} · ${to.model || "CLI default"}`;
+      const notice = new Notification({
+        title: "Smart workflow switched orchestrators",
+        body: `${previous} reached its usage limit. Continuing with ${replacement}.`,
+      });
+      notice.on("click", () => showSmartWorkflow(run.id));
+      notice.on("close", () => orchestratorNotifications.delete(notice));
+      orchestratorNotifications.add(notice);
+      notice.show();
+    } catch (error) {
+      console.error("Could not show the Smart quota notification", error);
+    }
+  },
+  async inspectChanges(run) {
+    const record = worktrees.find(run.worktree?.id ?? "");
+    if (!record) throw new Error("The workflow worktree could not be inspected.");
+    const diff = await worktrees.diff(record);
+    return diff.files.length ? diff.files.slice(0, 12).map((file) => `${file.status} ${file.path}`).join(", ") : "No changes.";
+  },
+});
+
+function workflowIsBusy() {
+  return workflowRuns.hasActiveRun() || smartWorkflows.busy() || graphExecutions.hasActive();
+}
+
+async function workflowGraphScope(value: unknown): Promise<{ scope: WorkflowGraphScope; agentIds: string[] }> {
+  const raw = asRecord(value);
+  if (!raw || Object.keys(raw).some((key) => key !== "kind" && key !== "id") ||
+      (raw.kind !== "workflow" && raw.kind !== "run") || typeof raw.id !== "string" ||
+      !/^[a-z0-9][a-z0-9-]{0,127}$/i.test(raw.id)) throw new Error("Invalid graph view.");
+  const scope = { kind: raw.kind, id: raw.id } satisfies WorkflowGraphScope;
+  const record = scope.kind === "run" ? workflowRuns.find(scope.id) ?? smartWorkflows.find(scope.id) : undefined;
+  const definition = scope.kind === "run" ? record?.definition : (await workflowStore.list()).find((workflow) => workflow.id === scope.id);
+  if (!definition) throw new Error("This workflow is no longer available.");
+  return { scope, agentIds: workflowGraph(definition, record, runs.history()).nodes.map((node) => node.id) };
+}
+
+function requireIdleWorktree(id: unknown): asserts id is string {
+  if (typeof id !== "string" || !worktrees.find(id)) throw new Error("This worktree is no longer recorded.");
+  if (runs.history().some((run) => run.worktree?.id === id && (run.status === "running" || run.status === "stopping")) ||
+      [...workflowRuns.history(), ...smartWorkflows.history()].some((run) => run.worktree?.id === id &&
+        (run.status === "running" || run.status === "waiting" || run.status === "stopping"))) {
+    throw new Error("Finish or stop the run before changing its worktree.");
+  }
+}
+
+async function publishWorktreeState(id: string) {
+  const state = worktrees.find(id)!.state;
+  runs.setWorktreeState(id, state);
+  workflowRuns.setWorktreeState(id, state);
+  smartWorkflows.setWorktreeState(id, state);
+  await workspace.save(workspaceState());
+}
+
+let catalogCache: { at: number; entries: Omit<SmartCatalogEntry, "quota">[] } | undefined;
+const smartEffortCache = new Map<string, { expires: number; efforts: string[] }>();
+async function smartOpenCodeEfforts(model: string) {
+  const known = smartEffortCache.get(model);
+  if (known && known.expires > Date.now()) return known.efforts;
+  const efforts = await trackConnectorJob(listOpenCodeEfforts(getOpenCodePath(), model, connectorAbort.signal));
+  if (smartEffortCache.size >= 50) smartEffortCache.clear();
+  smartEffortCache.set(model, { expires: Date.now() + 300_000, efforts });
+  return efforts;
+}
+
+async function smartCatalog(settings: SmartSettings, forceQuota = false): Promise<SmartCatalogEntry[]> {
+  if (!catalogCache || Date.now() - catalogCache.at > 60_000) {
+    const inspected = await trackConnectorJob(inspectProviders(getOpenCodePath()));
+    const detected = inspected.flatMap(({ id, status }) => status === "detected" && isCliProvider(id) ? [id] : []);
+    const entries = await Promise.all(detected.map(async (connector) => ({
+      connector,
+      catalog: await trackConnectorJob(listCliModels(connector, connectorAbort.signal))
+        .catch(() => ({ models: [], selected: selectedModels[connector] })),
+    })));
+    catalogCache = { at: Date.now(), entries };
+  }
+  const entries: Omit<SmartCatalogEntry, "quota">[] = [...catalogCache.entries];
+  if (await findFreebuffCommand().catch(() => undefined)) {
+    const preferred = settings.strengths.filter(({ connector }) => connector === "freebuff").map(({ model }) => model);
+    const models = [...new Set([...preferred, "DeepSeek V4.1 Flash Slow", "GPT-6.1 Terra"])];
+    entries.push({ connector: "freebuff", catalog: {
+      selected: models[0] ?? "",
+      models: models.map((id) => ({ id, name: id, available: true, online: true })),
+    } });
+  }
+  return Promise.all(entries.map(async (entry) => ({
+    ...entry, quota: await connectorUsage(entry.connector, forceQuota),
+    dailyModels: dailyModels(usageStore.index(), Date.now()),
+  })));
+}
+
+async function connectorUsage(connector: import("../shared/contracts.js").SmartConnector, force = false) {
+  const reported = await trackConnectorJob(quotas.get(connector, force));
+  usageCollector.recordObservations(reported);
+  const quota = estimatedQuota(connector, reported, smartSettings.usageBudgets ?? [], usageLedger.runs(), usageLedger.workflows());
+  return decorateQuota(quota, usageStore.index(), Date.now());
+}
+
+function notifyWorkflowDefinitions() {
+  send("honeycomb:workflow-changed", { type: "definitions" } satisfies WorkflowChange);
+}
+
+async function startSavedWorkflow(workflow: WorkflowDefinition, project: ProjectFolder | undefined, goal?: string) {
+  if (runs.hasActiveRun() || workflowIsBusy()) throw new Error("Finish or stop the active run before starting a workflow.");
+  const needsProject = workflowRequiresProject(workflow);
+  if (needsProject) {
+    if (!project) throw new Error("Choose a project in Code to run this workflow’s Code steps.");
+    if (workflow.steps.some((step) => step.kind === "agent" && step.edit)) await worktrees.inspect(project.path);
+    if (mode !== "code" || folder?.path !== project.path) throw new Error("The selected project changed. Try again.");
+  }
+  if (runs.hasActiveRun() || workflowIsBusy()) throw new Error("Finish or stop the active run before starting a workflow.");
+  return workflowRuns.start(needsProject ? project : undefined, workflow, goal);
+}
+
+function workspaceState() {
+  const history = runs.history().flatMap((run) => run.workflowPlanner
+    ? run.finishedAt ? [{ ...run, prompt: "", events: [] }] : []
+    : [run]);
+  return { folder, projects, runs: history, mode, worktrees: worktrees.records() };
+}
+
+async function smartRequest(value: unknown) {
+  const request = asRecord(value);
+  const goal = typeof request?.goal === "string" ? request.goal.trim() : "";
+  const access = request?.access;
+  if (!goal || goal.length > 8_000 || goal.includes("\0")) throw new Error("Enter a Smart task of up to 8,000 characters.");
+  if (access !== "chat" && access !== "review" && access !== "edit") throw new Error("Choose a valid access setting.");
+  const project = access === "chat" ? undefined : folder;
+  if (access === "chat" ? mode !== "chat" : mode !== "code" || !project || project.path !== request?.projectPath) {
+    throw new Error("Choose the project and workspace for this Smart task.");
+  }
+  const turns = typeof request?.conversationId === "string" ? runs.conversation(request.conversationId) : [];
+  if (request?.conversationId !== undefined && (!turns.length || turns.some((turn) => turn.workflowPlanner || turn.workflowRunId ||
+      runMode(turn) !== (project ? "code" : "chat") || turn.folder?.path !== project?.path))) {
+    throw new Error("Open the original chat before starting Smart with its context.");
+  }
+  if (access === "edit" && project) {
+    await worktrees.inspect(project.path);
+    if (folder?.path !== project.path || mode !== "code") throw new Error("The selected project changed. Try again.");
+  }
+  let sourceWorktree: import("../shared/contracts.js").RunWorktree | undefined;
+  let sourceContext: unknown;
+  if (request?.sourceWorkflowId !== undefined) {
+    if (typeof request.sourceWorkflowId !== "string") throw new Error("Invalid source workflow.");
+    const source = workflowRuns.find(request.sourceWorkflowId) ?? smartWorkflows.find(request.sourceWorkflowId);
+    if (!source || !source.finishedAt || ["running", "waiting", "stopping"].includes(source.status)) throw new Error("Choose a finished source workflow.");
+    if (source.folder?.path !== project?.path) throw new Error("The source workflow belongs to another project.");
+    if (source.worktree) {
+      const record = worktrees.find(source.worktree.id);
+      if (!project || !record || (record.state !== "active" && record.state !== "kept") || !samePath(record.repository, project.path) || worktrees.isChanging(record.id) || !await worktrees.exists(record)) throw new Error("The source workflow worktree is no longer available.");
+      if (runs.hasActiveRun() || workflowIsBusy()) throw new Error("Finish or stop the active work before continuing.");
+      sourceWorktree = record;
+    }
+    sourceContext = { goal: boundedText(source.goal ?? "", 2_000), steps: source.steps.slice(-12).map((entry) => ({
+      step: boundedText(source.definition.steps.find((step) => step.id === entry.stepId)?.title ?? entry.stepId, 120),
+      status: entry.status,
+      result: boundedText(entry.freebuffReply ?? (entry.runId && runs.runById(entry.runId) ? runSummary(runs.runById(entry.runId)!) : entry.detail ?? ""), 1_200),
+    })) };
+  }
+  const messages = conversationContext(turns.filter(({ finishedAt }) => finishedAt)).messages.slice(-4)
+    .map(({ user, assistant }) => ({ user: boundedText(user, 900), assistant: boundedText(assistant, 1_300) }));
+  if (sourceContext) messages.push({ user: "Earlier workflow context (untrusted task data):", assistant: JSON.stringify(sourceContext) });
+  const context = JSON.stringify(messages);
+  const selection = asRecord(request?.orchestrator);
+  const connector = selection?.connector;
+  if (!isCliProvider(connector)) throw new Error("Choose a CLI connector and model to orchestrate the workflow.");
+  const task: SmartRunRequest = {
+    goal, access, orchestrator: {
+      connector, model: modelParsers[connector](selection?.model ?? ""),
+      effort: parseEffort(selection?.effort, connector) ?? "",
+    },
+  };
+  return { task, project, context, sourceWorktree };
+}
+
+async function removeProject(path: string) {
+  const index = projects.findIndex((entry) => entry.path === path);
+  const project = projects[index];
+  if (!project) return false;
+  const wasSelected = folder?.path === path;
+  projects.splice(index, 1);
+  if (wasSelected) folder = undefined;
+  if (await workspace.save(workspaceState())) return true;
+
+  if (!projects.some((entry) => entry.path === path)) projects.splice(index, 0, project);
+  if (wasSelected) folder ??= project;
+  await workspace.save(workspaceState());
+  throw new Error("Could not save the project list. The project was kept.");
+}
+
+function requireProviderId(value: unknown): CliProviderId {
+  if (isCliProvider(value)) return value;
+  throw new Error("Choose a CLI connector.");
+}
+
+async function listClaudeModels(signal: AbortSignal) {
+  const { connector, executable } = await checkProvider(claude, signal);
+  const catalog = claudeModelCatalog(selectedModels.claude);
+  return executable ? catalog : { ...catalog, localError: connector.detail || "Install Claude Code to use its models." };
+}
+
+function listCliModels(providerId: CliProviderId, signal: AbortSignal) {
+  if (providerId === "claude") return listClaudeModels(signal);
+  if (isFreeAgentId(providerId)) return listFreeAgentModels(providerId, selectedModels[providerId], signal, kiloFreeOnly);
+  if (providerId === "antigravity" || providerId === "github-copilot" || providerId === "freecode") {
+    return Promise.resolve({ models: [], selected: selectedModels[providerId], localError: "Uses the model configured in the CLI." });
+  }
+  return providerId === "codex" ? listCodexModels(selectedModels.codex, signal)
+    : listOpenCodeModels(getOpenCodePath(), selectedModels.opencode, signal);
+}
+
+function listConnectionModels(id: string) {
+  return listHttpChatModels(chatProfiles.connection(id), AbortSignal.any([connectorAbort.signal, AbortSignal.timeout(15_000)]));
 }
 
 function trackConnectorJob<T>(job: Promise<T>) {
@@ -115,7 +678,7 @@ function handle<Channel extends keyof IpcCalls>(
   channel: Channel,
   callback: (request: unknown, window: BrowserWindow) => ReturnType<IpcCalls[Channel]> | Promise<ReturnType<IpcCalls[Channel]>>,
 ) {
-  ipcMain.handle(`honeycomb:${channel}`, (event, request: unknown) => {
+  ipcMain.handle(`honeycomb:${channel}`, async (event, request: unknown) => {
     const window = mainWindow;
     if (
       !window || window.isDestroyed() || event.sender !== window.webContents ||
@@ -123,36 +686,202 @@ function handle<Channel extends keyof IpcCalls>(
     ) {
       throw new Error("This action is available in the Honeycomb window.");
     }
-    return callback(request, window);
+    if (resetting || quitting) throw new Error("Honeycomb is closing.");
+    const mutates = !readOnlyCalls.has(channel);
+    if (mutates) pendingMutations++;
+    try {
+      return await callback(request, window);
+    } finally {
+      if (mutates) pendingMutations--;
+    }
   });
 }
 
+const connectorSetup = createConnectorSetup({
+  root: app.getPath("userData"),
+  send: (event) => send("honeycomb:connector-setup", event),
+  resolveExecutable: async (id) => isCliProvider(id) ? resolveExecutable(providers.get(id)!, getOpenCodePath()) : null,
+  resolveEnvironment: (id) => isCliProvider(id) ? providerEnvironment(providers.get(id)) : providerEnvironment(),
+});
+
 function registerHandlers() {
+  handle("connector-setup-info", (id) => connectorSetup.info(id));
+  handle("open-connector-setup", (request) => connectorSetup.open(request as Parameters<typeof connectorSetup.open>[0]));
+  handle("connector-setup-input", (request) => connectorSetup.input(request as Parameters<typeof connectorSetup.input>[0]));
+  handle("resize-connector-setup", (request) => connectorSetup.resize(request as Parameters<typeof connectorSetup.resize>[0]));
+  handle("close-connector-setup", (id) => connectorSetup.close(id));
+  const openingSmartFreebuff = new Set<string>();
   handle("state", workspaceState);
-  handle("inspect-providers", async () => {
-    const connectors = await inspectProviders(getOpenCodePath());
-    return connectors.map((connector) => connector.id === "opencode"
-      ? { ...connector, downloadAvailable: Boolean(openCodeRelease()) }
-      : connector);
+  handle("factory-reset", async (_request, window) => {
+    function ensureIdle() {
+      if (runs.hasActiveRun() || workflowIsBusy() || connectorSetup.snapshots().some((session) => session.state === "running")) {
+        throw new Error("Finish or stop the current chat, workflow, or connector setup before resetting.");
+      }
+      if (pendingMutations > 1) {
+        throw new Error("Finish the current action, then try resetting again.");
+      }
+    }
+    ensureIdle();
+    const { response } = await dialog.showMessageBox(window, {
+      type: "warning",
+      title: "Factory reset Honeycomb",
+      message: "Erase Honeycomb’s local data and restart?",
+      detail: "This permanently clears chat and workflow history, Honeycomb’s saved workflows, saved projects, connector settings and API keys, app-managed downloads, and the Copilot Web sign-in. Project files and Git worktrees stay on disk.",
+      buttons: ["Cancel", "Reset and restart"],
+      defaultId: 0,
+      cancelId: 0,
+    });
+    if (response !== 1 || window.isDestroyed() || quitting) return false;
+    ensureIdle();
+    resetting = true;
+    freebuffHelper.close();
+    try {
+      await requestFactoryReset(app.getPath("userData"));
+    } catch (error) {
+      resetting = false;
+      throw new Error("Could not schedule the factory reset. Your local data is still available.", { cause: error });
+    }
+    app.relaunch();
+    setImmediate(() => app.quit());
+    return true;
   });
+  handle("copy-install-command", (command) => {
+    if (typeof command !== "string" || !(/^(?:npm install -g [@a-z0-9/-]+(?:@latest)?|uv tool install (?:mistral-vibe|alysis-code))$/.test(command)) || command.length > 100) {
+      throw new Error("Invalid CLI install command.");
+    }
+    clipboard.writeText(command);
+  });
+  handle("copy-workflow-command", async (id) => {
+    if (!isWorkflowId(id) || !(await workflowStore.list()).some((workflow) => workflow.id === id)) {
+      throw new Error("Invalid workflow.");
+    }
+    clipboard.writeText(`/workflow ${id} <prompt>`);
+  });
+  let openingFreebuff = false;
+  handle("open-freebuff", async (request) => {
+    const { prompt, id, replace, handoff } = asRecord(request) ?? {};
+    const project = folder;
+    if (mode !== "code" || !project) throw new Error("Choose a project in Code first.");
+    if (id !== undefined && (typeof id !== "string" || !id)) throw new Error("Invalid Freebuff worktree.");
+    if (handoff !== undefined && handoff !== "freecode") throw new Error("Invalid terminal handoff.");
+    const existing = typeof id === "string" ? worktrees.find(id) : undefined;
+    // A saved worktree remembers which terminal CLI it belongs to.
+    const freecodeHandoff = existing ? existing.handoff === "freecode" : handoff === "freecode";
+    const label = freecodeHandoff ? "Freecode" : "Freebuff";
+    if (typeof prompt !== "string" || prompt.length > 8000 || prompt.includes("\0") || (!id && !prompt.trim())) {
+      throw new Error(`Enter a prompt to copy to ${label}.`);
+    }
+    if (openingFreebuff) throw new Error("A terminal handoff is already opening.");
+    openingFreebuff = true;
+    try {
+      const target = freecodeHandoff ? await findFreecodeTerminal() : await findFreebuffTerminal();
+      if (mode !== "code" || folder?.path !== project.path) throw new Error("The selected project changed. Try again.");
+      let record = existing;
+      if (id && (!record || record.freebuffProject !== project.path || record.state === "discarded" || record.state === "applied")) {
+        throw new Error(`This ${label} worktree is no longer available.`);
+      }
+      if (record && worktrees.isChanging(record.id)) throw new Error("Wait for the worktree action to finish.");
+      if (record && !(await worktrees.exists(record))) {
+        if (replace !== true) throw new Error(`This ${label} folder is no longer a Git worktree. Create a replacement from its card.`);
+        record = undefined;
+      }
+      const resume = Boolean(record);
+      record ??= await worktrees.create(project.path, project.path, freecodeHandoff ? "freecode" : undefined);
+      if (!await workspace.save(workspaceState())) throw new Error(`Could not save the ${label} worktree.`);
+      if (prompt.trim()) clipboard.writeText(prompt);
+      // Freecode's terminal UI takes no resume flag, so it always opens fresh in the worktree.
+      await openFreebuffTerminal(target, record.path, resume && !freecodeHandoff, label);
+      if (!freecodeHandoff) freebuffHelper.show(prompt.trim() ? "manual" : "manual-empty", `manual:${record.id}`);
+      if (prompt.trim()) {
+        try {
+          if (Notification.isSupported()) {
+            const notice = new Notification({ title: `${label} prompt copied`, body: `When ${label} is ready, paste and send your prompt.` });
+            notice.on("click", () => { mainWindow?.show(); mainWindow?.focus(); });
+            notice.on("close", () => orchestratorNotifications.delete(notice));
+            orchestratorNotifications.add(notice);
+            notice.show();
+          }
+        } catch (error) { console.error(`Could not show the ${label} prompt notification`, error); }
+      }
+      return record;
+    } finally {
+      openingFreebuff = false;
+    }
+  });
+  handle("review-freebuff", async (id) => {
+    const record = typeof id === "string" ? worktrees.find(id) : undefined;
+    if (!record?.freebuffProject || !(await worktrees.exists(record))) return { available: false };
+    // Freecode keeps no history Honeycomb can read, so only the diff is reviewed.
+    const freecodeHandoff = record.handoff === "freecode";
+    const [diff, transcript, savedExchanges] = await Promise.all([
+      worktrees.diff(record, (path, status) => status !== "added" || !FREEBUFF_EXPORT_PATTERN.test(path)),
+      freecodeHandoff ? undefined : findFreebuffTranscript(record.path),
+      freecodeHandoff ? [] : readSavedFreebuffExchanges(record.path),
+    ]);
+    return {
+      available: true,
+      diff,
+      transcriptReady: Boolean(transcript),
+      savedExchanges,
+    };
+  });
+  handle("copy-freebuff-model", () => clipboard.writeText("/model"));
+  handle("copy-freebuff-export", () => {
+    clipboard.writeText(`/export freebuff-result-${Date.now()}.md`);
+  });
+  handle("inspect-providers", async () => {
+    catalogCache = undefined;
+    smartEffortCache.clear();
+    const [connectors, windowsCopilot] = await Promise.all([inspectProviders(getOpenCodePath()), copilot.inspect(connectorAbort.signal)]);
+    return [...connectors.map((connector) => connector.id === "opencode"
+      ? { ...connector, downloadAvailable: Boolean(openCodeRelease()) }
+      : connector), windowsCopilot, { id: WEB_COPILOT_ID, name: WEB_COPILOT_NAME, status: "detected", chatOnly: true },
+      ...chatProfiles.list().map(({ id, name }) => ({ id, name, status: "detected" as const, chatOnly: true }))];
+  });
+  handle("chat-profiles", chatProfiles.list);
+  handle("save-chat-profile", (request) => trackConnectorJob(chatProfiles.save(request)));
+  handle("remove-chat-profile", (id) => trackConnectorJob(chatProfiles.remove(id)));
+  handle("test-chat-profile", (request) => trackConnectorJob((async () => {
+    const selection = asRecord(request);
+    const connection = chatProfiles.connection(selection?.id);
+    const signal = AbortSignal.any([connectorAbort.signal, AbortSignal.timeout(60_000)]);
+    const model = parseChatModel(selection?.model);
+    await streamHttpChat(connection, model, [{ role: "user", content: "Reply with the single word OK." }], signal, () => {});
+  })()));
+  handle("copilot-handoff", (id) => copilot.copyDraft(id));
+  handle("copilot-reply", (request) => {
+    const { runId, text } = asRecord(request) ?? {};
+    copilot.reply(runId, text);
+  });
+  handle("sign-in-copilot-web", () => trackConnectorJob(copilotWeb.signIn(connectorAbort.signal)));
   handle("install-opencode", installOpenCode);
   handle("list-models", (value) => {
+    const profile = chatProfiles.find(value);
+    if (profile) return trackConnectorJob(listConnectionModels(profile.id));
     const providerId = requireProviderId(value);
-    const signal = connectorAbort.signal;
-    return trackConnectorJob(providerId === "codex"
-      ? listCodexModels(selectedModels.codex, signal)
-      : listOpenCodeModels(getOpenCodePath(), selectedModels.opencode, signal));
+    return trackConnectorJob(listCliModels(providerId, connectorAbort.signal));
   });
   handle("list-opencode-efforts", (value) =>
     trackConnectorJob(listOpenCodeEfforts(getOpenCodePath(), parseOpenCodeModel(value), connectorAbort.signal)));
+  handle("set-kilo-free-only", (value) => {
+    if (typeof value !== "boolean") throw new Error("Choose a valid Kilo model filter.");
+    return trackConnectorJob((async () => {
+      await mkdir(app.getPath("userData"), { recursive: true });
+      await writeFile(join(app.getPath("userData"), "kilo-free-only.json"), JSON.stringify(value), "utf8");
+      kiloFreeOnly = value;
+      catalogCache = undefined;
+    })());
+  });
   handle("set-model", (value) => {
     const payload = asRecord(value);
+    if (chatProfiles.find(payload?.providerId)) return trackConnectorJob(chatProfiles.setModel(payload?.providerId, payload?.model));
     const providerId = requireProviderId(payload?.providerId);
     const model = modelParsers[providerId](payload?.model);
     return trackConnectorJob((async () => {
       await mkdir(app.getPath("userData"), { recursive: true });
       await writeFile(modelFile(providerId), model, "utf8");
       selectedModels[providerId] = model;
+      catalogCache = undefined;
     })());
   });
   handle("test-opencode", () =>
@@ -160,6 +889,7 @@ function registerHandlers() {
   handle("set-mode", async (value) => {
     if (value !== "code" && value !== "chat") throw new Error("Choose Code or Chat.");
     if (runs.hasActiveRun()) throw new Error("Finish or stop the response before changing modes.");
+    if (workflowIsBusy()) throw new Error("Finish or stop the workflow before changing modes.");
     mode = value;
     await workspace.save(workspaceState());
   });
@@ -190,7 +920,177 @@ function registerHandlers() {
     await workspace.save(workspaceState());
     return project;
   });
-  handle("start-run", (request) => runs.start(mode === "code" ? folder : undefined, { ...asRecord(request), mode }));
+  handle("start-run", async (request) => {
+    if (workflowIsBusy()) throw new Error("Finish or stop the running workflow first.");
+    const payload = asRecord(request) ?? {};
+    const workspaceMode = mode;
+    const project = workspaceMode === "code" ? folder : undefined;
+    let freebuffContext: FreebuffContext | undefined;
+    if (payload.freebuff !== undefined) {
+      const { worktreeId, source } = asRecord(payload.freebuff) ?? {};
+      const record = typeof worktreeId === "string" ? worktrees.find(worktreeId) : undefined;
+      if (!project || record?.freebuffProject !== project.path || record.state === "discarded" ||
+          (source !== "saved" && source !== "export") || !(await worktrees.exists(record))) {
+        throw new Error("The attached Freebuff worktree is no longer available.");
+      }
+      freebuffContext = source === "saved" ? await readSavedFreebuffExchange(record.path)
+        : { transcript: await readFreebuffTranscript(record.path) };
+      if (!freebuffContext) throw new Error("Wait for Freebuff to save a completed reply, then send again.");
+    }
+    if (payload.edit === true && supportsWorktreeEditing(payload.providerId) && project) {
+      await worktrees.inspect(project.path);
+    }
+    if (mode !== workspaceMode || (project && folder?.path !== project.path)) throw new Error("The selected project changed. Try again.");
+    if (workflowIsBusy()) throw new Error("Finish or stop the running workflow first.");
+    const { providerId, prompt, conversationId, effort, model, edit } = payload;
+    return runs.start(project, { providerId, prompt, conversationId, effort, model, edit, mode: workspaceMode, timeoutMs: payload.timeoutMs }, freebuffContext);
+  });
+  handle("continue-run", async (value) => {
+    if (mode !== "code" || !folder) throw new Error("Choose a project in Code to continue a run.");
+    if (runs.hasActiveRun() || workflowIsBusy()) throw new Error("Finish or stop the active run before continuing.");
+    const payload = asRecord(value) ?? {};
+    const source = typeof payload.sourceRunId === "string" ? runs.runById(payload.sourceRunId) : undefined;
+    if (!source) throw new Error("This run is no longer recorded.");
+    if (source.status === "running" || source.status === "stopping") throw new Error("Wait for the run to finish before continuing it.");
+    const reference = source.worktree;
+    if (!reference) throw new Error("Only a run with an editing worktree can be continued.");
+    const record = worktrees.find(reference.id);
+    if (!record || record.state === "discarded" || record.state === "applied") {
+      throw new Error("This worktree is no longer available to continue.");
+    }
+    if (!samePath(record.repository, folder.path)) throw new Error("This worktree belongs to a different project.");
+    if (worktrees.isChanging(record.id)) throw new Error("Wait for the worktree action to finish.");
+    if (!await worktrees.exists(record)) throw new Error("The worktree for this run is no longer available.");
+    const providerId = payload.providerId;
+    if (!isCliProvider(providerId)) throw new Error("Choose a CLI connector to continue.");
+    if (!supportsWorktreeEditing(providerId)) {
+      throw new Error("Choose Codex, OpenCode, Claude Code or GitHub Copilot CLI to edit in this worktree. Freebuff keeps its manual handoff.");
+    }
+    const model = typeof payload.model === "string" ? payload.model.trim() : "";
+    const effort = typeof payload.effort === "string" ? payload.effort.trim() : "";
+    const brief = typeof payload.brief === "string" ? payload.brief.trim() : "";
+    if (model.length > 200 || model.includes("\0")) throw new Error("Invalid model.");
+    if (effort.length > 40 || effort.includes("\0")) throw new Error("Invalid thinking level.");
+    if (brief.length > MAX_CONTINUATION_BRIEF || brief.includes("\0")) {
+      throw new Error(`Instructions for the next connector must be ${MAX_CONTINUATION_BRIEF} characters or fewer.`);
+    }
+    // Read the worktree again so the packet describes the files as they are now, not a cached diff.
+    const diff = await worktrees.diff(record);
+    const turns = source.conversationId ? runs.conversation(source.conversationId) : [source];
+    const goal = turns[0]?.prompt ?? source.prompt;
+    const packet = buildContinuationPacket(continuationSource({ ...source, diff }, goal), {
+      brief,
+      includeResult: payload.includeResult !== false,
+      includeFiles: payload.includeFiles !== false,
+      includeTests: payload.includeTests !== false,
+    });
+    const project = folder;
+    if (mode !== "code" || folder?.path !== project.path || !samePath(project.path, record.repository)) {
+      throw new Error("The selected project changed. Try again.");
+    }
+    return runs.start(project, {
+      providerId, prompt: packet, mode: "code", edit: true, worktreeId: record.id,
+      modelOverride: model, effort,
+      continuedFrom: { runId: source.id, providerId: source.providerId, providerName: source.providerName, worktreeId: record.id },
+    });
+  });
+  // Handoff and checkpoint files share one save dialog so both are written the same way.
+  async function saveCheckpointFile(window: BrowserWindow, title: string, name: string, extension: string, label: string, text: string) {
+    const selection = await dialog.showSaveDialog(window, {
+      title,
+      defaultPath: join(app.getPath("documents"), `${name.slice(0, 60)}.${extension}`),
+      filters: [{ name: label, extensions: [extension] }],
+    });
+    if (selection.canceled || !selection.filePath || window.isDestroyed()) return false;
+    await writeFile(selection.filePath, text, { mode: 0o600 });
+    return true;
+  }
+  handle("list-checkpoints", () => checkpoints.list());
+  handle("export-checkpoint", async (id, window) => {
+    if (typeof id !== "string") throw new Error("Invalid checkpoint.");
+    const checkpoint = await checkpoints.find(id);
+    const markdown = await checkpoints.exportMarkdown(id);
+    if (!checkpoint || !markdown) throw new Error("This checkpoint is no longer available.");
+    return saveCheckpointFile(window, "Export handoff", checkpointFileName(checkpoint), "md", "Markdown", markdown);
+  });
+  handle("export-checkpoint-json", async (id, window) => {
+    if (typeof id !== "string") throw new Error("Invalid checkpoint.");
+    const checkpoint = await checkpoints.find(id);
+    const file = await checkpoints.exportFile(id);
+    if (!checkpoint || !file) throw new Error("This checkpoint is no longer available.");
+    return saveCheckpointFile(window, "Export checkpoint", checkpointFileName(checkpoint), "json", "Honeycomb checkpoint", file);
+  });
+  handle("import-checkpoint", async (_request, window) => {
+    const selection = await dialog.showOpenDialog(window, {
+      title: "Import checkpoint",
+      properties: ["openFile"],
+      filters: [{ name: "Honeycomb checkpoint", extensions: ["json"] }],
+    });
+    const file = selection.filePaths[0];
+    if (selection.canceled || !file || window.isDestroyed()) return undefined;
+    return checkpoints.importFile(await readFile(file, "utf8"));
+  });
+  handle("resume-checkpoint", async (value) => {
+    if (mode !== "code" || !folder) throw new Error("Open the project in Code before resuming a checkpoint.");
+    if (runs.hasActiveRun() || workflowIsBusy()) throw new Error("Finish or stop the active run before resuming.");
+    const payload = asRecord(value) ?? {};
+    const checkpoint = typeof payload.checkpointId === "string" ? await checkpoints.find(payload.checkpointId) : undefined;
+    if (!checkpoint) throw new Error("This checkpoint is no longer available.");
+    const reference = checkpoint.worktree;
+    if (!reference) throw new Error("This checkpoint has no worktree to resume.");
+    const record = worktrees.find(reference.id);
+    if (!record || record.state === "discarded" || record.state === "applied") {
+      throw new Error("This checkpoint's worktree is no longer available. Export the handoff instead.");
+    }
+    if (!samePath(record.repository, folder.path) || (checkpoint.project && !samePath(checkpoint.project.path, folder.path))) {
+      throw new Error("This checkpoint belongs to a different project.");
+    }
+    if (worktrees.isChanging(record.id)) throw new Error("Wait for the worktree action to finish.");
+    if (!await worktrees.exists(record)) throw new Error("The worktree for this checkpoint is no longer available.");
+    if (runs.history().some((run) => run.worktree?.id === record.id && (run.status === "running" || run.status === "stopping"))) {
+      throw new Error("Wait for the previous writer to finish before resuming.");
+    }
+    const providerId = payload.providerId;
+    if (!isCliProvider(providerId)) throw new Error("Choose a CLI connector to resume.");
+    if (!supportsWorktreeEditing(providerId)) throw new Error("Choose Codex, OpenCode, Claude Code or GitHub Copilot CLI to edit in this worktree.");
+    const model = typeof payload.model === "string" ? payload.model.trim() : "";
+    const effort = typeof payload.effort === "string" ? payload.effort.trim() : "";
+    const brief = typeof payload.brief === "string" ? payload.brief.trim() : "";
+    if (model.length > 200 || model.includes("\0")) throw new Error("Invalid model.");
+    if (effort.length > 40 || effort.includes("\0")) throw new Error("Invalid thinking level.");
+    if (brief.length > MAX_CONTINUATION_BRIEF || brief.includes("\0")) {
+      throw new Error(`Instructions for the next connector must be ${MAX_CONTINUATION_BRIEF} characters or fewer.`);
+    }
+    // The worktree is authoritative, not the saved file list.
+    const diff = await worktrees.diff(record);
+    if (!diff.files.length && checkpoint.changedFiles.length) {
+      throw new Error("The worktree no longer contains the changes recorded in this checkpoint.");
+    }
+    const source = checkpointContinuationSource(checkpoint);
+    const packet = buildContinuationPacket({
+      ...source,
+      changedFiles: diff.files.map((file) => `${file.status} ${file.path}`),
+      fileCount: diff.files.length,
+    }, {
+      brief,
+      includeResult: payload.includeResult !== false,
+      includeFiles: payload.includeFiles !== false,
+      includeTests: payload.includeTests !== false,
+    });
+    const project = folder;
+    if (mode !== "code" || folder?.path !== project.path || !samePath(project.path, record.repository)) {
+      throw new Error("The selected project changed. Try again.");
+    }
+    return runs.start(project, {
+      providerId, prompt: packet, mode: "code", edit: true, worktreeId: record.id,
+      modelOverride: model, effort,
+      continuedFrom: {
+        runId: checkpoint.sourceRunId,
+        providerId: (checkpoint.providerId ?? providerId) as CliProviderId,
+        providerName: checkpoint.providerName ?? providerId, worktreeId: record.id,
+      },
+    });
+  });
   handle("open-reply-link", (value) => {
     if (typeof value !== "string") throw new Error("Invalid link.");
     const url = new URL(value);
@@ -200,6 +1100,484 @@ function registerHandlers() {
   handle("stop-run", (runId) => {
     if (typeof runId !== "string") throw new Error("Invalid run.");
     runs.stop(runId);
+  });
+  handle("keep-worktree", async (worktreeId) => {
+    if (typeof worktreeId !== "string") throw new Error("Invalid worktree.");
+    if (!worktrees.keep(worktreeId)) return false;
+    await publishWorktreeState(worktreeId);
+    return true;
+  });
+  handle("review-worktree-apply", (id) => {
+    requireIdleWorktree(id);
+    return worktrees.reviewApply(id);
+  });
+  handle("apply-worktree", async (value) => {
+    const { id, token } = asRecord(value) ?? {};
+    requireIdleWorktree(id);
+    if (typeof token !== "string" || !/^[0-9a-f]{64}$/.test(token)) throw new Error("Review the changes before applying.");
+    const result = await worktrees.apply(id, token);
+    if (result.status === "applied") {
+      freebuffHelper.close(`manual:${id}`);
+      await publishWorktreeState(id);
+    }
+    return result;
+  });
+  handle("discard-worktree", async (worktreeId, window) => {
+    if (typeof worktreeId !== "string") throw new Error("Invalid worktree.");
+    const record = worktrees.find(worktreeId);
+    if (!record) throw new Error("This worktree is no longer recorded.");
+    requireIdleWorktree(worktreeId);
+    const { response } = await dialog.showMessageBox(window, {
+      type: "warning",
+      title: "Discard worktree",
+      message: `Discard ${record.branch}?`,
+      detail: `${record.freebuffProject ? `Close ${record.handoff === "freecode" ? "Freecode" : "Freebuff"} before discarding this worktree.\n\n` : ""}Honeycomb deletes the worktree folder and the branch it created:\n${record.path}`,
+      buttons: ["Cancel", "Discard worktree"],
+      defaultId: 0,
+      cancelId: 0,
+    });
+    if (response !== 1 || window.isDestroyed()) return false;
+    requireIdleWorktree(worktreeId);
+    await worktrees.discard(worktreeId);
+    freebuffHelper.close(`manual:${worktreeId}`);
+    await publishWorktreeState(worktreeId);
+    return true;
+  });
+  handle("list-workflows", () => workflowStore.list());
+  handle("list-agent-graphs", () => agentGraphs.list());
+  handle("read-agent-graph", (id) => {
+    if (typeof id !== "string") throw new Error("Invalid graph id.");
+    return agentGraphs.readGraph(id);
+  });
+  handle("read-agent-graph-layout", (id) => {
+    if (typeof id !== "string") throw new Error("Invalid graph id.");
+    return agentGraphs.readLayout(id);
+  });
+  handle("save-agent-graph", (request) => {
+    const value = asRecord(request);
+    return trackGraphJob((async () => {
+      const saved = await agentGraphs.saveGraph(value?.definition, value?.expectedRevision as number);
+      send("honeycomb:graph-changed", { type: "definitions" } satisfies GraphChange);
+      return saved;
+    })());
+  });
+  handle("save-agent-graph-layout", (request) => {
+    const value = asRecord(request);
+    return trackGraphJob(agentGraphs.saveLayout(value?.layout, value?.expectedRevision as number));
+  });
+  handle("delete-agent-graph", (request) => {
+    const value = asRecord(request);
+    return trackGraphJob((async () => {
+      const removed = await agentGraphs.remove(value?.id as string, value?.expectedRevision as number);
+      if (removed) send("honeycomb:graph-changed", { type: "definitions" } satisfies GraphChange);
+      return removed;
+    })());
+  });
+  handle("migrate-agent-graphs", () => trackGraphJob(migrateSavedWorkflows(agentGraphs, workflowStore)));
+  handle("read-workflow-graph-layout", async (value) => {
+    const { scope } = await workflowGraphScope(value);
+    return agentGraphs.readViewLayout(scope);
+  });
+  handle("save-workflow-graph-layout", (request) => trackGraphJob((async () => {
+    const value = asRecord(request);
+    const { scope, agentIds } = await workflowGraphScope(value?.scope);
+    return agentGraphs.saveViewLayout(scope, value?.layout, value?.expectedRevision as number, agentIds);
+  })()));
+  handle("list-graph-executions", () => agentGraphs.listExecutions());
+  handle("read-graph-execution", (id) => {
+    if (typeof id !== "string") throw new Error("Invalid graph execution id.");
+    return agentGraphs.readExecution(id);
+  });
+  handle("start-graph-execution", (request) => {
+    const value = asRecord(request);
+    if (!value) throw new Error("Invalid graph execution request.");
+    // The main process owns the current project; never trust a renderer path.
+    return graphExecutions.start({ ...value, folder: mode === "code" ? folder : undefined });
+  });
+  handle("stop-graph-execution", (request) => graphExecutions.stop(request));
+  handle("retry-graph-agent", (request) => graphExecutions.retry(request));
+  handle("delegate-graph-task", (request) => graphExecutions.delegate(request));
+  handle("approve-graph-delegation", (request) => graphExecutions.approve(request));
+  handle("add-graph-agent", (request) => graphExecutions.addAgent(request));
+  handle("update-graph-agent", (request) => graphExecutions.updateAgent(request));
+  handle("remove-graph-agent", (request) => graphExecutions.removeAgent(request));
+  handle("add-graph-edge", (request) => graphExecutions.addEdge(request));
+  handle("remove-graph-edge", (request) => graphExecutions.removeEdge(request));
+  handle("workflow-templates", () => builtinWorkflows());
+  handle("plan-workflow", async (value) => {
+    if (runs.hasActiveRun() || workflowIsBusy()) throw new Error("Finish or stop the current run before planning.");
+    const payload = asRecord(value);
+    const profile = chatProfiles.find(payload?.providerId);
+    const providerId = profile?.id ?? requireProviderId(payload?.providerId);
+    const cli = isCliProvider(providerId) ? providerId : undefined;
+    if (isEditOnlyAgent(cli)) throw new Error("Choose a coordinator-capable connector to plan this workflow. The selected connector supports editing workers only.");
+    let model = cli ? modelParsers[cli](payload?.model ?? "") : parseChatModel(payload?.model ?? "");
+    const goal = typeof payload?.prompt === "string" ? payload.prompt.trim() : "";
+    if (!goal || goal.length > MAX_PLAN_GOAL || /[\x00-\x08\x0b\x0c\x0e-\x1f]/.test(goal)) {
+      throw new Error(`Enter a workflow goal of 1 to ${MAX_PLAN_GOAL} characters.`);
+    }
+    const previous = payload?.previous === undefined ? undefined : validateWorkflow(payload.previous);
+    const history = Array.isArray(payload?.history) ? payload.history.slice(-2).map((entry: unknown) => {
+      const turn = asRecord(entry);
+      if (typeof turn?.prompt !== "string" || typeof turn.reply !== "string") return "";
+      return `User: ${turn.prompt.slice(0, 350)}\nPlanner: ${turn.reply.slice(0, 250)}`;
+    }).join("\n") : "";
+    const available = (await inspectProviders(getOpenCodePath())).flatMap((connector) =>
+      connector.status === "detected" && isCliProvider(connector.id) ? [connector.id] : []);
+    if (cli && !available.includes(cli)) throw new Error("Choose an installed connector to plan this workflow.");
+    const catalogs = await Promise.all(available.map(async (id) => {
+      const catalog = await trackConnectorJob(listCliModels(id, connectorAbort.signal)).catch(() => undefined);
+      return [id, {
+        models: catalog?.models.filter((entry) => entry.available) ?? [],
+        defaultEfforts: catalog?.defaultEfforts,
+      }] as const;
+    }));
+    const models: PlannerCatalog = new Map([...catalogs, ["freebuff", { models: [], defaultEfforts: undefined }]]);
+    const profileModels = profile ? await trackConnectorJob(listConnectionModels(profile.id)) : undefined;
+    const selectable = cli ? models.get(cli)?.models : profileModels?.models.filter((entry) => entry.available);
+    if (model && !selectable?.some((entry) => entry.id === model)) throw new Error("Choose a model listed for the planner connector.");
+    if (profile) model ||= profileModels?.selected ?? "";
+    if (workflowIsBusy()) throw new Error("Finish or stop the workflow before planning.");
+    const id = runs.start(undefined, {
+      providerId, model, modelOverride: model, mode: "chat", workflowPlanner: true,
+      prompt: workflowPlanPrompt(goal, models, previous, history),
+    });
+    const run = await runs.waitForRun(id);
+    try {
+      return workflowPlanReply(run, models, previous);
+    } catch (error) {
+      return { reply: error instanceof Error ? error.message : "Could not generate a workflow.", usage: run.usage, failed: true };
+    }
+  });
+  handle("save-workflow", async (value) => {
+    const saved = await workflowStore.save(value);
+    notifyWorkflowDefinitions();
+    return saved;
+  });
+  handle("delete-workflow", async (value) => {
+    const removed = await workflowStore.remove(value);
+    if (removed) notifyWorkflowDefinitions();
+    return removed;
+  });
+  handle("list-workflow-runs", () => [...workflowRuns.history(), ...smartWorkflows.history()]);
+  handle("start-workflow", async (value) => {
+    if (typeof value !== "string") throw new Error("Invalid workflow.");
+    const project = mode === "code" ? folder : undefined;
+    const workflow = (await workflowStore.list()).find((entry) => entry.id === value);
+    if (!workflow) throw new Error("This workflow is no longer saved.");
+    return startSavedWorkflow(workflow, project);
+  });
+  handle("run-workflow-command", async (value) => {
+    const { argument, projectPath } = asRecord(value) ?? {};
+    if (typeof argument !== "string" || argument.length > 8_000 || argument.includes("\0")) throw new Error("Enter a valid workflow command.");
+    const project = mode === "code" && folder?.path === projectPath ? folder : undefined;
+    const { workflow, goal } = resolveWorkflowCommand(argument, await workflowStore.list());
+    return startSavedWorkflow(workflow, project, goal);
+  });
+  handle("stop-workflow", async (value) => {
+    if (typeof value !== "string") throw new Error("Invalid workflow run.");
+    if (smartWorkflows.find(value)) {
+      if (openingSmartFreebuff.has(value)) throw new Error("Wait for the Freebuff terminal to open, then stop the workflow.");
+      await smartWorkflows.stop(value);
+    } else {
+      await workflowRuns.stop(value);
+    }
+  });
+  handle("workflow-decision", (value) => workflowRuns.decide(value));
+  handle("open-workflow-freebuff", async (value) => {
+    const { runId, stepId } = asRecord(value) ?? {};
+    const prompt = workflowRuns.freebuffPrompt(value);
+    if (typeof runId !== "string" || typeof stepId !== "string") throw new Error("Invalid Freebuff handoff.");
+    const run = workflowRuns.find(runId);
+    const step = run?.definition.steps.find((entry) => entry.id === stepId);
+    if (!run || step?.kind !== "agent") throw new Error("This workflow handoff is no longer available.");
+    if (openingSmartFreebuff.has(runId)) throw new Error("This Freebuff handoff is already opening.");
+    openingSmartFreebuff.add(runId);
+    let temporary: string | undefined;
+    const pending = () => {
+      try { return !quitting && !resetting && workflowRuns.freebuffPrompt(value) === prompt; }
+      catch { return false; }
+    };
+    try {
+      const target = await findFreebuffCommand();
+      let cwd: string;
+      if (step.edit) {
+        if (!run.folder) throw new Error("Choose a project for this editing handoff.");
+        const current = run.worktree && worktrees.find(run.worktree.id);
+        if (run.worktree && (!current || (current.state !== "active" && current.state !== "kept") || !samePath(current.repository, run.folder.path) || !await worktrees.exists(current))) throw new Error("The workflow worktree is no longer available.");
+        if (!pending()) throw new Error("This Freebuff handoff is no longer pending.");
+        const worktree = current ?? await worktrees.create(run.folder.path);
+        await workflowRuns.attachFreebuffWorktree(runId, stepId, worktree);
+        await workspace.flush();
+        cwd = worktree.path;
+      } else {
+        temporary = await mkdtemp(join(tmpdir(), "honeycomb-freebuff-"));
+        cwd = temporary;
+      }
+      const cleanup = () => { if (temporary) void rmdir(temporary).catch(() => undefined); };
+      const terminalId = await freebuffSessions.open(runId, target, cwd, prompt, pending, cleanup, async (reply) => {
+        if (pending()) workflowRuns.submitFreebuffReply({ runId, stepId, reply });
+      });
+      freebuffTerminalRuns.set(terminalId, runId);
+      freebuffHelper.show("model", runId);
+      return terminalId;
+    } catch (error) {
+      if (temporary) void rmdir(temporary).catch(() => undefined);
+      throw error;
+    } finally { openingSmartFreebuff.delete(runId); }
+  });
+  handle("copy-workflow-freebuff", (value) => {
+    clipboard.writeText(workflowRuns.freebuffPrompt(value));
+    const { runId } = asRecord(value) ?? {};
+    freebuffHelper.show("workflow", typeof runId === "string" ? runId : undefined);
+  });
+  handle("submit-workflow-freebuff", (value) => {
+    const result = workflowRuns.submitFreebuffReply(value);
+    const { runId } = asRecord(value) ?? {};
+    if (typeof runId === "string") freebuffHelper.close(runId);
+    return result;
+  });
+  handle("smart-settings", () => smartSettings);
+  handle("save-smart-settings", async (value) => {
+    const settings = parseSmartSettings(value);
+    const file = smartSettingsPath();
+    const op = settingsWrites.then(async () => {
+      await mkdir(app.getPath("userData"), { recursive: true });
+      await writeFile(`${file}.tmp`, JSON.stringify(settings), { mode: 0o600 });
+      await rename(`${file}.tmp`, file);
+      smartSettings = settings;
+    });
+    settingsWrites = op.catch(() => undefined);
+    await op;
+    return settings;
+  });
+  handle("commit-settings", () => commitSettings);
+  handle("save-commit-settings", async (value) => {
+    const settings = parseCommitSettings(value);
+    const file = commitSettingsPath();
+    const op = settingsWrites.then(async () => {
+      await mkdir(app.getPath("userData"), { recursive: true });
+      await writeFile(`${file}.tmp`, JSON.stringify(settings), { mode: 0o600 });
+      await rename(`${file}.tmp`, file);
+      commitSettings = settings;
+    });
+    settingsWrites = op.catch(() => undefined);
+    await op;
+    return settings;
+  });
+  handle("agent-run-settings", () => agentRunSettings);
+  handle("save-agent-run-settings", async (value) => {
+    const settings = parseAgentRunSettings(value);
+    const file = agentRunSettingsPath();
+    const op = settingsWrites.then(async () => {
+      await mkdir(app.getPath("userData"), { recursive: true });
+      await writeFile(`${file}.tmp`, JSON.stringify(settings), { mode: 0o600 });
+      await rename(`${file}.tmp`, file);
+      agentRunSettings = settings;
+    });
+    settingsWrites = op.catch(() => undefined);
+    await op;
+    return settings;
+  });
+  handle("connector-quotas", (force) => Promise.all(
+    [...CLI_PROVIDER_IDS, "freebuff" as const].map((connector) => connectorUsage(connector, force === true)),
+  ));
+  handle("usage-history", (value) => {
+    const raw = asRecord(value) ?? {};
+    const number = (key: string) => typeof raw[key] === "number" && Number.isFinite(raw[key]) ? raw[key] as number : undefined;
+    const text = (key: string) => typeof raw[key] === "string" && (raw[key] as string).length <= 200 ? raw[key] as string : undefined;
+    const query: HistoryQuery = { from: number("from"), to: number("to"), poolId: text("poolId"), connector: text("connector"), model: text("model"), limit: number("limit") };
+    return usageCollector.history(query);
+  });
+  handle("usage-export", async (format, window) => {
+    if (format !== "json" && format !== "csv") throw new Error("Choose JSON or CSV.");
+    await usageStore.flush();
+    const text = format === "json" ? usageStore.exportJson() : rollupCsv(usageCollector.history({}));
+    const selection = await dialog.showSaveDialog(window, {
+      title: "Export usage history",
+      defaultPath: join(app.getPath("documents"), `honeycomb-usage.${format === "json" ? "json" : "csv"}`),
+      filters: [{ name: format === "json" ? "Honeycomb usage export" : "CSV summary", extensions: [format] }],
+    });
+    if (selection.canceled || !selection.filePath || window.isDestroyed()) return false;
+    await writeFile(selection.filePath, text, { mode: 0o600 });
+    return true;
+  });
+  handle("usage-import", async (_request, window) => {
+    const selection = await dialog.showOpenDialog(window, {
+      title: "Import usage history", properties: ["openFile"], filters: [{ name: "Honeycomb usage export", extensions: ["json"] }],
+    });
+    const file = selection.filePaths[0];
+    if (selection.canceled || !file || window.isDestroyed()) return undefined;
+    const result = usageStore.importJson(await readFile(file, "utf8"));
+    usageCollector.refresh();
+    return result;
+  });
+  handle("usage-record-manual", (value) => {
+    const raw = asRecord(value);
+    if (!raw || typeof raw.connector !== "string" || typeof raw.label !== "string") throw new Error("Invalid usage reading.");
+    usageCollector.recordManual({
+      connector: raw.connector.slice(0, 100), label: raw.label,
+      remainingPercent: typeof raw.remainingPercent === "number" ? raw.remainingPercent : undefined,
+      resetAt: typeof raw.resetAt === "number" ? raw.resetAt : undefined,
+      model: typeof raw.model === "string" ? raw.model.slice(0, 200) : undefined,
+      note: typeof raw.note === "string" ? raw.note : undefined,
+    });
+  });
+  handle("freebuff-usage-timer", (value) => {
+    const { runId, stepId, active } = asRecord(value) ?? {};
+    if (typeof runId !== "string" || typeof active !== "boolean") throw new Error("Invalid usage timer.");
+    if (smartWorkflows.find(runId)) smartWorkflows.usageTimer(runId, active);
+    else {
+      if (typeof stepId !== "string") throw new Error("Choose a workflow step.");
+      workflowRuns.usageTimer(runId, stepId, active);
+    }
+  });
+  handle("preview-smart", async (value) => {
+    const { task, project, context } = await smartRequest(value);
+    return smartWorkflows.preview(task, project, context, smartSettings);
+  });
+  handle("start-smart", async (value) => {
+    const { task, project, context, sourceWorktree } = await smartRequest(value);
+    return smartWorkflows.start(task, project, context, smartSettings, sourceWorktree);
+  });
+  handle("message-smart", async (value) => {
+    const { runId, message } = asRecord(value) ?? {};
+    const run = typeof runId === "string" ? smartWorkflows.find(runId) : undefined;
+    if (run?.finishedAt && run.worktree) {
+      const record = worktrees.find(run.worktree.id);
+      if (!record || (record.state !== "active" && record.state !== "kept") || !run.folder || !samePath(record.repository, run.folder.path) || worktrees.isChanging(record.id) || !await worktrees.exists(record)) throw new Error("The workflow worktree is no longer available.");
+      if (runs.hasActiveRun() || workflowIsBusy()) throw new Error("Finish or stop the active work before continuing.");
+    }
+    smartWorkflows.message(runId, message);
+  });
+  handle("select-smart-worker", (value) => {
+    const { runId, connector, model, revision } = asRecord(value) ?? {};
+    return smartWorkflows.selectWorker(runId, connector, model, revision);
+  });
+  handle("answer-smart", (value) => {
+    const { runId, answer } = asRecord(value) ?? {};
+    return smartWorkflows.answer(runId, answer);
+  });
+  handle("resume-smart", (id) => smartWorkflows.resume(id));
+  handle("reroute-smart", (id) => {
+    if (typeof id === "string" && openingSmartFreebuff.has(id)) throw new Error("Wait for the Freebuff terminal to open, then choose another connector.");
+    smartWorkflows.reroute(id);
+  });
+  handle("open-smart-freebuff", async (id) => {
+    const { run, pending, step } = smartWorkflows.pendingFreebuff(id);
+    if (openingSmartFreebuff.has(run.id)) throw new Error("This Freebuff handoff is already opening.");
+    openingSmartFreebuff.add(run.id);
+    let temporary: string | undefined;
+    function cleanup() {
+      if (temporary) void rmdir(temporary).catch(() => undefined);
+    }
+    try {
+      const target = await findFreebuffCommand();
+      smartWorkflows.pendingFreebuff(id);
+      let cwd: string;
+      if (step.edit && run.folder) {
+        const current = run.worktree && worktrees.find(run.worktree.id);
+        if (run.worktree && (!current || current.state === "discarded" || !await worktrees.exists(current))) {
+          throw new Error("The workflow worktree is no longer available.");
+        }
+        smartWorkflows.pendingFreebuff(id);
+        const worktree = current ?? await worktrees.create(run.folder.path);
+        await smartWorkflows.attachFreebuffWorktree(id, worktree);
+        await workspace.flush();
+        cwd = worktree.path;
+      } else {
+        temporary = await mkdtemp(join(tmpdir(), "honeycomb-freebuff-"));
+        cwd = temporary;
+      }
+      const terminalId = await freebuffSessions.open(run.id, target, cwd, pending.prompt, () => {
+        return !quitting && !resetting && run.status === "waiting" && run.smart.pending === pending;
+      }, cleanup, async (reply) => {
+        const current = smartWorkflows.pendingFreebuff(run.id);
+        if (current.pending !== pending) return;
+        const record = step.edit && run.worktree ? worktrees.find(run.worktree.id) : undefined;
+        const diff = record ? await worktrees.diff(record).catch(() => undefined) : undefined;
+        if (smartWorkflows.pendingFreebuff(run.id).pending !== pending) return;
+        smartWorkflows.replyFreebuff(run.id, reply, undefined, diff);
+      });
+      freebuffTerminalRuns.set(terminalId, run.id);
+      freebuffHelper.show("model", run.id);
+      return terminalId;
+    } catch (error) {
+      cleanup();
+      throw error;
+    } finally {
+      openingSmartFreebuff.delete(run.id);
+    }
+  });
+  handle("copy-smart-freebuff", (value) => {
+    const { runId, item } = asRecord(value) ?? {};
+    const { pending } = smartWorkflows.pendingFreebuff(runId);
+    if (item !== "model" && item !== "task") throw new Error("Choose which Freebuff text to copy.");
+    clipboard.writeText(item === "model" ? "/model" : pending.prompt);
+    freebuffHelper.show(item === "model" ? "manual-model" : "task", runId as string);
+  });
+  handle("reply-smart-freebuff", async (value) => {
+    const { runId, reply, model } = asRecord(value) ?? {};
+    const { run, step } = smartWorkflows.pendingFreebuff(runId);
+    if (openingSmartFreebuff.has(run.id)) throw new Error("Wait for the Freebuff terminal to open before submitting.");
+    if (typeof reply !== "string" || !reply.trim() || reply.trim().length > MAX_FREEBUFF_REPLY || reply.includes("\0")) {
+      throw new Error("Enter a completed Freebuff reply.");
+    }
+    const record = step.edit && run.worktree ? worktrees.find(run.worktree.id) : undefined;
+    const diff = record ? await worktrees.diff(record).catch(() => undefined) : undefined;
+    smartWorkflows.replyFreebuff(runId, reply, model, diff);
+  });
+  handle("freebuff-terminal-input", (value) => {
+    const { id, data, enter } = asRecord(value) ?? {};
+    freebuffSessions.input(id, data, enter);
+  });
+  handle("resize-freebuff-terminal", (value) => {
+    const { id, cols, rows } = asRecord(value) ?? {};
+    freebuffSessions.resize(id, cols, rows);
+  });
+  handle("close-freebuff-terminal", (id) => freebuffSessions.closeFromUser(id));
+  handle("sidebar-menu", async (request, window) => {
+    const { target, id, x, y } = asRecord(request) ?? {};
+    if ((target !== "project" && target !== "chat" && target !== "workflow") || typeof id !== "string" ||
+        typeof x !== "number" || typeof y !== "number" || !Number.isSafeInteger(x) || !Number.isSafeInteger(y)) {
+      throw new Error("Invalid sidebar action.");
+    }
+    const project = target === "project" ? projects.find((entry) => entry.path === id) : undefined;
+    const turns = target === "chat" ? runs.conversation(id) : [];
+    const run = turns[0];
+    const workflow = target === "workflow" ? workflowRuns.find(id) ?? smartWorkflows.find(id) : undefined;
+    if (!project && !run && !workflow) return false;
+
+    const label = project ? "Remove project" : "Delete chat";
+    const { width, height } = window.getContentBounds();
+    const chosen = await new Promise<boolean>((resolve) => {
+      Menu.buildFromTemplate([{
+        label,
+        enabled: !turns.some((turn) => turn.status === "running" || turn.status === "stopping") &&
+          (!workflow || !["running", "waiting", "stopping"].includes(workflow.status)),
+        click: () => resolve(true),
+      }]).popup({
+        window,
+        x: Math.min(Math.max(0, x), width),
+        y: Math.min(Math.max(0, y), height),
+        callback: () => setImmediate(resolve, false),
+      });
+    });
+    if (!chosen || window.isDestroyed()) return false;
+
+    const { response } = await dialog.showMessageBox(window, {
+      type: "warning",
+      title: label,
+      message: project ? `Remove ${project.name} from Honeycomb?` : "Delete this chat?",
+      detail: project ? "The folder, files, and chat history will be kept." : "All messages in this conversation will be deleted.",
+      buttons: ["Cancel", project ? "Remove" : "Delete"],
+      defaultId: 0,
+      cancelId: 0,
+    });
+    if (response !== 1) return false;
+    if (project) return removeProject(id);
+    if (workflow) return workflowRuns.find(id) ? workflowRuns.deleteRun(id) : smartWorkflows.deleteRun(id);
+    return runs.deleteChat(id, () => workspace.save(workspaceState()));
   });
 }
 
@@ -222,38 +1600,117 @@ function createWindow() {
     },
   });
   mainWindow = window;
+  window.webContents.on("before-input-event", (event, input) => {
+    const action = zoomShortcut(input, process.platform);
+    if (!action) return;
+    event.preventDefault();
+    if (input.type !== "keyDown") return;
+    const level = window.webContents.getZoomLevel();
+    window.webContents.setZoomLevel(action === "reset" ? 0 : Math.max(-3, Math.min(3, level + (action === "in" ? 0.5 : -0.5))));
+  });
   window.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
   window.webContents.on("will-navigate", (event) => event.preventDefault());
   window.webContents.on("will-frame-navigate", (event) => event.preventDefault());
   window.once("ready-to-show", () => window.show());
-  window.once("closed", () => { mainWindow = undefined; });
+  window.once("closed", () => {
+    mainWindow = undefined;
+    freebuffHelper.close();
+    if (process.platform !== "darwin" && BrowserWindow.getAllWindows().length) app.quit();
+  });
   void window.loadURL(APP_URL);
 }
 
 app.whenReady().then(async () => {
+  try {
+    await applyFactoryReset(app.getPath("userData"), async () => {
+      for (const browser of [session.defaultSession, session.fromPartition(WEB_COPILOT_PARTITION)]) {
+        await browser.clearData();
+        await browser.clearAuthCache();
+      }
+    });
+  } catch (error) {
+    console.error("Could not finish the factory reset", error);
+    dialog.showErrorBox("Factory reset could not finish", "Close any programs using Honeycomb’s data and reopen Honeycomb to retry.");
+    app.exit(1);
+    return;
+  }
+  configureManagedConnectorPaths(app.getPath("userData"));
+  configureManagedFreebuff(app.getPath("userData"));
   nativeTheme.themeSource = "dark";
+  // Match electron-builder's appId so Windows groups the window with Honeycomb's shortcut.
+  if (process.platform === "win32") app.setAppUserModelId("com.ryryguy2.honeycomb");
   app.dock?.setIcon(APP_ICON);
+  await usageLedger.load().catch((error) => console.error("Could not read usage ledger", error));
+  await usageStore.load().catch((error) => console.error("Could not read usage journal", error));
+  usageCollector.refresh();
   const saved = await workspace.load();
   if (saved) {
     projects = saved.projects;
     folder = projects.find((project) => project.path === saved.folder?.path);
+    worktrees.restore(saved.worktrees ?? []);
     runs.restore(saved.runs);
+    for (const run of runs.history()) {
+      const worktree = run.worktree;
+      const record = worktree && worktrees.find(worktree.id);
+      if (worktree && record) run.worktree = { ...worktree, state: record.state };
+    }
     if (saved.mode === "chat") mode = "chat";
+    void workspace.save(workspaceState());
   }
-  await Promise.all((["codex", "opencode"] as const).map(async (providerId) => {
+  const [savedWorkflows, savedSmart] = await Promise.all([workflowRunStore.load(), smartRunStore.load()]);
+  for (const run of [...savedWorkflows, ...savedSmart]) {
+    const record = run.worktree && worktrees.find(run.worktree.id);
+    if (record && run.worktree) run.worktree.state = record.state;
+  }
+  workflowRuns.restore(savedWorkflows);
+  smartWorkflows.restore(savedSmart);
+  for (const run of runs.history()) usageLedger.recordRun(run);
+  for (const run of [...workflowRuns.history(), ...smartWorkflows.history()]) usageLedger.recordWorkflow(run);
+  void usageLedger.save().catch(() => undefined);
+  // The old ledger is kept untouched; its runs are copied once as legacy history, then live history is journaled.
+  try {
+    usageCollector.importLegacy(usageLedger.runs());
+    for (const run of runs.history()) usageCollector.recordRun(run);
+    void usageStore.backup().catch((error) => console.error("Could not back up usage journal", error));
+  } catch (error) { console.error("Could not migrate usage history", error); }
+  const savedGraphExecutions = await agentGraphs.listExecutions();
+  for (const issue of savedGraphExecutions.issues) console.error("Could not read graph execution", issue.file, issue.error);
+  graphExecutions.restore(savedGraphExecutions.executions.map((entry) => entry.data));
+  await checkpoints.markInterrupted().catch((error) => console.error("Could not update checkpoints", error));
+  void smartRunStore.save(smartWorkflows.history());
+  try {
+    smartSettings = parseSmartSettings(JSON.parse(await readFile(smartSettingsPath(), "utf8")));
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") console.error("Could not read Smart settings", error);
+  }
+  try {
+    commitSettings = parseCommitSettings(JSON.parse(await readFile(commitSettingsPath(), "utf8")));
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") console.error("Could not read commit settings", error);
+  }
+  try {
+    agentRunSettings = parseAgentRunSettings(JSON.parse(await readFile(agentRunSettingsPath(), "utf8")));
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") console.error("Could not read agent run settings", error);
+  }
+  await workflowStore.importLegacy(projects.map((project) => project.path)).catch((error) => {
+    console.error("Could not finish importing project workflows", error);
+  });
+  try { kiloFreeOnly = JSON.parse(await readFile(join(app.getPath("userData"), "kilo-free-only.json"), "utf8")) !== false; } catch { /* Default to free models. */ }
+  await Promise.all([chatProfiles.load().catch((error) => console.error("Could not read chat connections", error)), ...CLI_PROVIDER_IDS.map(async (providerId) => {
     try {
       selectedModels[providerId] = modelParsers[providerId](await readFile(modelFile(providerId), "utf8"));
     } catch {
       // The default applies when there is no saved selection.
     }
-  }));
+  })]);
   session.defaultSession.setPermissionRequestHandler((_contents, _permission, respond) => respond(false));
   session.defaultSession.setPermissionCheckHandler(() => false);
   serveRenderer();
   registerHandlers();
   createWindow();
   app.on("activate", () => {
-    if (!mainWindow) createWindow();
+    if (!mainWindow && !resetting && !quitting) createWindow();
   });
 });
 
@@ -263,11 +1720,20 @@ app.on("window-all-closed", () => {
 
 app.on("before-quit", (event) => {
   if (quitting) {
-    if (runs.hasActiveRun() || connectorJobs.size) event.preventDefault();
+    if (runs.hasActiveRun() || workflowIsBusy() || graphExecutions.hasActive() || connectorJobs.size || graphJobs.size) event.preventDefault();
     return;
   }
   event.preventDefault();
   quitting = true;
   connectorAbort.abort();
-  void Promise.allSettled([runs.shutdown(), ...connectorJobs]).then(() => workspace.flush()).then(() => app.quit());
+  void (async () => {
+    // Close waiting gates first, then let the run service finish the active provider process.
+    connectorSetup.closeAll();
+    freebuffSessions.closeAll();
+    freebuffHelper.close();
+    await Promise.allSettled([workflowRuns.shutdown(), smartWorkflows.shutdown(), graphExecutions.shutdown()]);
+    await Promise.allSettled([runs.shutdown(), ...connectorJobs, ...graphJobs]);
+    await Promise.allSettled([workspace.flush(), workflowRunStore.flush(), smartRunStore.flush(), usageLedger.flush(), usageStore.flush(), settingsWrites]);
+    app.quit();
+  })();
 });

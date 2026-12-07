@@ -5,7 +5,9 @@
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>Honeycomb</title>
     <link rel="stylesheet" href="./styles.css">
+    <link rel="stylesheet" href="./xterm.css">
     <script src="./markdown-it.js"></script>
+    <script src="./xterm.js"></script>
     <script type="module" src="./app.js"></script>
   </head>
   <body>
@@ -33,6 +35,15 @@
             <path d="M9 3.5v5m6-5v5m-9 0h12m-11 0v3a5 5 0 0 0 10 0v-3m-5 8v4"/>
           </svg>
         </button>
+        <button type="button" data-view="usage" aria-label="Usage tracker" aria-controls="usage-sidebar usage">
+          <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M4 20h16M6 17v-5m6 5V5m6 12V9"/></svg>
+        </button>
+        <button type="button" data-view="settings" aria-label="Settings" aria-controls="settings-sidebar settings">
+          <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+            <path d="M10.5 3h3l.6 2.7 2 .9 2.4-1.4 2.1 2.1-1.4 2.4.9 2 2.7.6v3l-2.7.6-.9 2 1.4 2.4-2.1 2.1-2.4-1.4-2 .9-.6 2.7h-3l-.6-2.7-2-.9-2.4 1.4-2.1-2.1 1.4-2.4-.9-2-2.7-.6v-3l2.7-.6.9-2-1.4-2.4 2.1-2.1 2.4 1.4 2-.9z" transform="translate(2 0) scale(.82)"/>
+            <circle cx="11.84" cy="11.32" r="3"/>
+          </svg>
+        </button>
       </nav>
     </div>
 
@@ -57,12 +68,29 @@
 
       <aside id="workflows-sidebar" class="sidebar-panel" aria-labelledby="workflows-sidebar-title" hidden>
         <h2 id="workflows-sidebar-title" class="sidebar-title">Workflows</h2>
+        <button type="button" id="plan-workflow" class="button sidebar-action">Plan a workflow</button>
+        <button type="button" id="new-workflow" class="button sidebar-action">
+          <span aria-hidden="true">+</span> New workflow
+        </button>
+        <button type="button" id="new-agent-graph" class="button sidebar-action">
+          <span aria-hidden="true">+</span> New agent graph
+        </button>
         <div class="sidebar-list">
           <button type="button" id="select-solo" class="sidebar-item" aria-current="true" aria-controls="workflows">
             <span class="workflow-marker" aria-hidden="true"></span>
             Solo
           </button>
+          <div id="workflow-list" class="workflow-list"></div>
         </div>
+        <div class="sidebar-section">
+          <h3>Agent graphs</h3>
+          <div id="agent-graph-list" class="workflow-list"></div>
+        </div>
+        <div class="sidebar-section">
+          <h3>Graph runs</h3>
+          <div id="graph-run-list" class="workflow-list"></div>
+        </div>
+        <button type="button" id="refresh-workflows" class="button sidebar-action">Refresh</button>
       </aside>
 
       <aside id="connectors-sidebar" class="sidebar-panel" aria-labelledby="connectors-sidebar-title" hidden>
@@ -71,36 +99,39 @@
           <span aria-hidden="true">+</span> Add connector
         </button>
         <div class="sidebar-list">
-          <button type="button" class="sidebar-item" data-connector="codex" aria-current="true" aria-controls="connector-detail">
-            <span class="connector-monogram" aria-hidden="true">C</span>
-            <span class="connector-row">
-              <span>Codex</span>
-              <span class="connector-row-status">Checking</span>
-            </span>
-          </button>
-          <button type="button" class="sidebar-item" data-connector="opencode" aria-controls="connector-detail">
-            <span class="connector-monogram opencode" aria-hidden="true">O</span>
-            <span class="connector-row">
-              <span>OpenCode</span>
-              <span class="connector-row-status">Checking</span>
-            </span>
-          </button>
+          <div id="cli-connector-list" class="sidebar-list"></div>
+          <div id="chat-connector-list" class="sidebar-list"></div>
+          <p id="connector-empty" class="connector-note" hidden>No connectors configured. Use Add connector to set one up.</p>
         </div>
         <button type="button" id="refresh-connectors" class="button sidebar-action">Refresh</button>
+      </aside>
+      <aside id="settings-sidebar" class="sidebar-panel" aria-labelledby="settings-sidebar-title" hidden>
+        <h2 id="settings-sidebar-title" class="sidebar-title">Settings</h2>
+      </aside>
+      <aside id="usage-sidebar" class="sidebar-panel" aria-labelledby="usage-sidebar-title" hidden>
+        <h2 id="usage-sidebar-title" class="sidebar-title">Usage tracker</h2>
+        <p class="connector-note">Provider limits and your local budgets, by connector and model.</p>
       </aside>
     </div>
 
     <main id="chats" class="workspace">
       <section class="chat-pane" aria-labelledby="chat-title">
         <div class="chat-header">
-          <h1 id="chat-title">New task</h1>
+          <h1 id="chat-title" tabindex="-1">New task</h1>
           <button type="button" id="stop-run" class="button button-small" hidden>Stop run</button>
+          <button type="button" id="toggle-freebuff-terminal" class="button button-small terminal-panel-toggle" title="Show Freebuff terminal panel" aria-label="Toggle Freebuff terminal panel" aria-controls="freebuff-terminal-dialog" aria-expanded="false">
+            <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M15 4v16M6 9l3 3-3 3"/></svg>
+          </button>
         </div>
         <div id="thread" class="thread">
+          <details id="chat-workflow-details" class="chat-workflow-details" hidden>
+            <summary>Workflow details</summary>
+            <section id="chat-workflow-outline" class="chat-workflow-outline" aria-label="Workflow outline" hidden></section>
+          </details>
           <div id="welcome" class="welcome">
             <img class="welcome-mark" src="./honeycomb-logo.svg" alt="" width="76" height="76">
             <h2 id="welcome-title">Start a review run</h2>
-            <p id="welcome-description">Choose a project and ask Codex or OpenCode to investigate.</p>
+            <p id="welcome-description">Choose a project and a connector to investigate.</p>
             <div id="prompt-ideas" class="prompt-ideas" aria-label="Example tasks">
               <button type="button" data-prompt="Summarize the repository layout and point me to the main entry points.">
                 Map the repository <span aria-hidden="true">↗</span>
@@ -111,18 +142,40 @@
             </div>
           </div>
           <div id="feed" class="feed" hidden></div>
+          <div id="freebuff-handoffs" class="feed" hidden></div>
+          <div id="chat-workflow-feed" class="feed" hidden></div>
         </div>
 
-        <div class="composer-area">
+        <div id="composer-area" class="composer-area">
+          <div id="composer-project-bar" class="composer-project-bar" hidden>
+            <span class="folder-icon" aria-hidden="true"></span>
+            <label class="visually-hidden" for="composer-project-picker">Project for this chat</label>
+            <select id="composer-project-picker" class="composer-project-picker"></select>
+            <span id="composer-project" class="composer-project" hidden></span>
+          </div>
           <form id="composer" class="composer">
             <label class="visually-hidden" for="prompt">Task for the agent</label>
-            <textarea id="prompt" rows="3" maxlength="8000" placeholder="Ask about your project…"></textarea>
+            <textarea id="prompt" rows="3" maxlength="8000" aria-describedby="composer-context" placeholder="Ask about your project…"></textarea>
+            <p id="composer-context" class="composer-context">
+              <span id="composer-context-status" title="Earlier prompts, replies, and recorded tool calls may be included in the next message."></span>
+              <span id="composer-freebuff-status" hidden></span>
+              <button id="remove-freebuff-context" type="button" hidden>Remove Freebuff attachment</button>
+              <span>Enter to send · Shift+Enter or Ctrl+Enter for a new line</span>
+            </p>
             <div class="composer-actions">
               <div class="composer-options">
+                <details class="composer-menu" id="composer-model-menu">
+                  <summary id="composer-model-summary">Model</summary>
+                  <div class="composer-menu-panel" aria-label="Model settings">
                 <label class="visually-hidden" for="provider">Connector</label>
                 <select id="provider" class="composer-select">
                   <option value="codex">Codex</option>
                   <option value="opencode">OpenCode</option>
+                  <option value="claude">Claude Code</option>
+                  <option value="antigravity">Google Antigravity CLI</option>
+                  <option value="github-copilot">GitHub Copilot CLI</option>
+                  <option value="freebuff" id="freebuff-provider" hidden>Freebuff</option>
+                  <option value="freecode" id="freecode-provider" hidden>Freecode</option>
                 </select>
                 <span id="chat-model-control">
                   <label class="visually-hidden" for="chat-model">Model</label>
@@ -134,6 +187,31 @@
                 <select id="thinking-level" class="composer-select">
                   <option value="">Thinking: default</option>
                 </select>
+                  </div>
+                </details>
+                <details class="composer-menu" id="composer-settings-menu">
+                  <summary id="composer-settings-summary">Smart · Read-only</summary>
+                  <div class="composer-menu-panel" aria-label="Chat settings">
+                <button type="button" id="smart-mode" class="button button-small" aria-pressed="true">Smart</button>
+                <div id="composer-access" hidden>
+                  <label class="visually-hidden" for="project-access">Project access</label>
+                  <select id="project-access" class="composer-select">
+                    <option value="review">Read-only</option>
+                    <option value="edit" id="project-access-edit">Edit in worktree</option>
+                  </select>
+                </div>
+                <div id="composer-timeout-control">
+                  <label for="run-timeout">Run time limit</label>
+                  <select id="run-timeout" class="composer-select">
+                    <option value="300000">5 minutes</option>
+                    <option value="600000">10 minutes</option>
+                    <option value="1200000">20 minutes</option>
+                    <option value="1800000">30 minutes</option>
+                  </select>
+                  <p class="connector-note">Stops the agent when time is up. Worktree changes stay available for review.</p>
+                </div>
+                  </div>
+                </details>
               </div>
               <button type="submit" id="run-task" class="button button-primary" disabled>
                 <span id="send-label">Run task</span> <span aria-hidden="true">→</span>
@@ -144,13 +222,28 @@
         </div>
       </section>
 
+      <div id="details-resize-handle" class="details-resize-handle" role="separator" aria-orientation="vertical" aria-label="Resize Latest turn panel" aria-valuemin="200" aria-valuenow="232" tabindex="0" title="Drag to resize · Arrow keys to adjust"></div>
+
       <aside class="details" aria-labelledby="details-title">
-        <h2 id="details-title">Run details</h2>
+        <h2 id="details-title">Latest turn</h2>
         <div id="run-details"></div>
+        <section id="chat-workflow-history" class="sidebar-section" aria-labelledby="chat-workflow-history-title" hidden>
+          <h3 id="chat-workflow-history-title">Workflow runs</h3>
+          <div id="chat-workflow-list" class="run-list"></div>
+        </section>
+        <section id="checkpoint-history" class="sidebar-section" aria-labelledby="checkpoint-history-title">
+          <div class="checkpoint-heading">
+            <h3 id="checkpoint-history-title">Recoverable checkpoints</h3>
+            <button type="button" id="import-checkpoint" class="button button-small">Import checkpoint…</button>
+          </div>
+          <div id="checkpoint-list" class="run-list"></div>
+          <p id="checkpoint-status" class="diff-note" role="status"></p>
+        </section>
       </aside>
     </main>
 
     <main id="workflows" class="library" hidden>
+      <div id="workflow-solo">
       <div class="library-header">
         <h1 id="solo-title" tabindex="-1">Solo</h1>
         <p>One agent reviews the selected project and reports in Chats.</p>
@@ -159,7 +252,7 @@
         <div class="workflow-flow" aria-label="Your task, then one agent, then a run report">
           <div class="workflow-step">Your task</div>
           <div class="workflow-link" aria-hidden="true">→</div>
-          <div class="workflow-step workflow-agent">Codex or OpenCode</div>
+          <div class="workflow-step workflow-agent">Selected connector</div>
           <div class="workflow-link" aria-hidden="true">→</div>
           <div class="workflow-step">Run report</div>
         </div>
@@ -167,17 +260,97 @@
           <button type="button" id="use-solo" class="button button-primary">Use Solo <span aria-hidden="true">→</span></button>
         </div>
       </section>
+      <section id="workflow-templates" aria-labelledby="workflow-templates-title" hidden>
+        <h2 id="workflow-templates-title" class="workflow-templates-title">Templates</h2>
+        <p>Add a reviewed, linear workflow to your saved workflows, then run it in a project.</p>
+        <div id="workflow-template-list" class="workflow-template-list"></div>
+      </section>
+      </div>
+      <div id="workflow-panel" class="workflow-panel" hidden></div>
+      <section id="workflow-planner" aria-labelledby="workflow-planner-title" hidden>
+        <div class="library-header">
+          <h1 id="workflow-planner-title">Workflow planner</h1>
+          <p>Describe a goal, then review the subagents and gates in the draft.</p>
+        </div>
+        <div id="workflow-plan-messages" class="feed" aria-live="polite"></div>
+        <form id="workflow-plan-form" class="connector-card">
+          <div class="workflow-field-row">
+            <label class="model-field">
+              <span class="planner-connector-label">Planner connector<span id="workflow-plan-loading" class="loading-icon" aria-hidden="true" hidden></span></span>
+              <select id="workflow-plan-provider" class="connector-input"></select>
+            </label>
+            <label class="model-field">Model<select id="workflow-plan-model" class="connector-input"></select></label>
+          </div>
+          <label class="model-field" for="workflow-plan-goal">Goal or follow-up
+            <textarea id="workflow-plan-goal" class="workflow-input" rows="3" maxlength="2000" required></textarea>
+          </label>
+          <div class="workflow-actions">
+            <button type="submit" id="workflow-plan-send" class="button button-primary">Send</button>
+            <button type="button" id="workflow-plan-stop" class="button" hidden>Stop</button>
+            <button type="button" id="workflow-plan-edit" class="button" hidden>Edit draft</button>
+            <button type="button" id="workflow-plan-new" class="button" hidden>New plan</button>
+          </div>
+          <p id="workflow-plan-status" class="connector-note" role="status"></p>
+        </form>
+      </section>
     </main>
 
     <main id="connectors" class="library" hidden>
       <section id="connector-catalog" aria-labelledby="connector-catalog-title" hidden>
         <div class="library-header">
           <h1 id="connector-catalog-title">Add connector</h1>
-          <p>Find a coding agent to use in Honeycomb.</p>
+          <p>Connect a coding agent, a model API, or the Copilot desktop app.</p>
         </div>
         <label class="visually-hidden" for="connector-search">Search connectors</label>
         <input id="connector-search" class="connector-input" type="search" placeholder="Search connectors" autocomplete="off">
         <div id="connector-results" class="connector-results" aria-live="polite"></div>
+      </section>
+      <section id="chat-connector-settings" aria-labelledby="chat-connector-title" hidden>
+        <div class="library-header">
+          <h1 id="chat-connector-title" tabindex="-1"></h1>
+          <p id="chat-connector-description"></p>
+        </div>
+        <div class="connector-card">
+          <form id="chat-connection-form">
+            <div class="model-field">
+              <label for="chat-connection-name">Connection name</label>
+              <input id="chat-connection-name" class="connector-input" required maxlength="100">
+            </div>
+            <div class="model-field">
+              <label for="chat-connection-url">API base URL</label>
+              <input id="chat-connection-url" class="connector-input" type="url" required maxlength="2048" placeholder="https://example.com/v1">
+            </div>
+            <div class="model-field">
+              <label for="chat-connection-key">API key</label>
+              <input id="chat-connection-key" class="connector-input" type="password" autocomplete="off" maxlength="8192">
+              <label id="chat-connection-clear-label" hidden><input type="checkbox" id="chat-connection-clear"> Clear saved API key</label>
+            </div>
+            <div class="model-field">
+              <label for="chat-connection-manual">Manual model ID (optional)</label>
+              <input id="chat-connection-manual" class="connector-input" maxlength="512" autocomplete="off">
+            </div>
+            <div class="connector-actions">
+              <button type="submit" id="save-chat-connection" class="button button-primary">Save connection</button>
+              <button type="button" id="remove-chat-connection" class="button" hidden>Remove connection</button>
+            </div>
+          </form>
+          <div id="chat-connection-controls" hidden>
+            <div class="model-field">
+              <label for="chat-connection-model">Model</label>
+              <div class="connector-actions">
+                <select id="chat-connection-model" class="connector-input" aria-describedby="chat-connection-status"></select>
+                <button type="button" id="refresh-chat-connection-models" class="button">Refresh models</button>
+                <button type="button" id="test-chat-connection" class="button">Test model</button>
+              </div>
+            </div>
+            <button type="button" id="use-chat-connection" class="button button-primary">Use in Chat</button>
+          </div>
+          <p id="chat-connection-status" class="connector-note" role="status"></p>
+          <div id="copilot-connection-controls" hidden>
+            <button type="button" id="sign-in-copilot-web" class="button" hidden>Sign in to Copilot</button>
+            <button type="button" id="use-copilot" class="button button-primary">Use in Chat</button>
+          </div>
+        </div>
       </section>
       <div id="connector-settings">
       <div class="library-header connector-heading">
@@ -199,10 +372,12 @@
           </div>
         </dl>
         <p id="connector-detail-note" class="connector-note" hidden></p>
+        <div id="connector-install"></div>
         <button type="button" id="use-connector" class="button button-primary" disabled>Use Codex</button>
         <div class="connector-model-settings">
           <div class="model-field">
             <label for="connector-model">Model</label>
+            <label id="kilo-free-filter" hidden><input type="checkbox" id="kilo-free-only" checked> Show free models only</label>
             <div class="connector-actions">
               <select id="connector-model" class="connector-input" aria-describedby="model-status" disabled>
                 <option value="">Codex default</option>
@@ -222,5 +397,173 @@
       <p class="connector-note">Sign in or set a default model in the CLI before running a task.</p>
       </div>
     </main>
+    <main id="usage" class="library" aria-labelledby="usage-page-title" hidden>
+      <div class="library-header">
+        <h1 id="usage-page-title">Usage tracker</h1>
+      </div>
+      <section class="connector-card smart-settings-card" aria-labelledby="usage-title">
+        <h2 id="usage-title">Connector usage</h2>
+        <div class="workflow-actions">
+          <label>Activity <select id="usage-period" class="connector-input">
+            <option value="hour">Hourly · last 24 hours</option>
+            <option value="day" selected>Daily · last 7 days</option>
+            <option value="week">Weekly · last 8 weeks</option>
+          </select></label>
+          <button type="button" id="refresh-quotas" class="button">Refresh quota</button>
+        </div>
+        <p class="connector-note">Reported balances come from the provider. Estimated and manual readings are advisory: they never block a connector. Unknown anchors stay unknown.</p>
+        <p id="quota-status" class="chat-status" role="status"></p>
+        <div id="connector-usage"></div>
+        <div class="workflow-actions">
+          <button type="button" id="export-usage-json" class="button">Export usage history</button>
+          <button type="button" id="export-usage-csv" class="button">Export CSV summary</button>
+          <button type="button" id="import-usage" class="button">Import usage history</button>
+        </div>
+        <p id="usage-export-status" class="chat-status" role="status"></p>
+      </section>
+      <section class="connector-card smart-settings-card" aria-labelledby="manual-reading-title">
+        <h2 id="manual-reading-title">Record a reading</h2>
+        <p class="connector-note">For allowances Honeycomb cannot read, record the balance or reset time the provider showed you. Manual readings are advisory and expire.</p>
+        <form id="manual-reading-form">
+          <div class="workflow-actions">
+            <label>Connector <input id="manual-connector" class="connector-input" required maxlength="100" placeholder="claude"></label>
+            <label>Allowance <input id="manual-label" class="connector-input" required maxlength="120" placeholder="Weekly window"></label>
+            <label>Remaining % <input id="manual-percent" class="connector-input" type="number" min="0" max="100" step="0.1"></label>
+            <label>Next reset <input id="manual-reset" class="connector-input" type="datetime-local"></label>
+          </div>
+          <button type="submit" class="button button-primary">Record reading</button>
+          <p id="manual-reading-status" role="status"></p>
+        </form>
+      </section>
+      <section class="connector-card smart-settings-card" aria-labelledby="usage-budget-title">
+        <h2 id="usage-budget-title">Local usage budgets</h2>
+        <p class="connector-note">Budgets are shared across a provider's models. OpenCode can use separate provider accounts such as opencode, opencode-go or ollama. Enter the known allowance and next reset when available; unknown reset times stay unknown. Existing model-specific budgets are labeled as exceptions and can be converted to a shared provider budget. Copilot request counts are a soft daily pacing estimate, not Microsoft's monthly premium-request meter. Freebuff uses timed task hours. Activity outside Honeycomb is not counted.</p>
+        <p class="connector-note">Token and cost estimates require the connector to report those values; missing reports are not proof of unused allowance. A request budget counts Honeycomb runs, which can each contain multiple model requests.</p>
+        <form id="usage-budget-form">
+          <div id="usage-budget-fields"></div>
+          <button type="submit" class="button button-primary">Save usage budgets</button>
+          <p id="usage-budget-status" role="status"></p>
+        </form>
+      </section>
+    </main>
+    <main id="settings" class="library" aria-labelledby="settings-title" hidden>
+      <div class="library-header"><h1 id="settings-title">Settings</h1></div>
+      <section class="connector-card smart-settings-card" aria-labelledby="smart-settings-title">
+        <h2 id="smart-settings-title">Smart routing</h2>
+        <form id="smart-settings-form">
+          <div id="smart-settings-fields"></div>
+          <button type="submit" class="button button-primary">Save Smart settings</button>
+          <p id="smart-settings-status" class="chat-status" role="status"></p>
+        </form>
+      </section>
+      <section class="connector-card smart-settings-card" aria-labelledby="commit-settings-title">
+        <h2 id="commit-settings-title">Commit attribution</h2>
+        <form id="commit-settings-form">
+          <label class="commit-attribution-option"><input type="checkbox" id="commit-credit-honeycomb" checked> Credit Honeycomb as a co-author</label>
+          <p class="connector-note">Applying reviewed changes commits with your configured Git name and email (<code>git config user.name</code> and <code>user.email</code>). Honeycomb adds a <code>Co-Authored-By</code> trailer unless you turn this off.</p>
+          <button type="submit" class="button button-primary">Save commit settings</button>
+          <p id="commit-settings-status" class="chat-status" role="status"></p>
+        </form>
+      </section>
+      <section class="connector-card smart-settings-card" aria-labelledby="agent-runs-title">
+        <h2 id="agent-runs-title">Agent runs</h2>
+        <form id="agent-run-settings-form">
+          <label class="model-field" for="agent-run-limit">Concurrent agent turns in a graph
+            <select id="agent-run-limit" class="connector-input">
+              <option value="1">1 · one at a time</option>
+              <option value="2">2</option>
+              <option value="3">3</option>
+              <option value="4">4</option>
+            </select>
+          </label>
+          <p class="connector-note">Independent agents in an agent graph can overlap up to the lower of this limit and the graph’s own maximum. Agents wait for a free slot, in order. Code agents and every other chat keep one active turn.</p>
+          <button type="submit" class="button button-primary">Save agent run settings</button>
+          <p id="agent-run-settings-status" class="chat-status" role="status"></p>
+        </form>
+      </section>
+      <section class="connector-card" aria-labelledby="factory-reset-title">
+        <h2 id="factory-reset-title">Factory reset</h2>
+        <p class="connector-note" id="factory-reset-description">Clear Honeycomb’s local history, saved workflows, project list, connectors, and Copilot Web sign-in. Project files and Git worktrees stay on disk.</p>
+        <button type="button" id="factory-reset" class="button button-danger" aria-describedby="factory-reset-description">Factory reset</button>
+        <p id="factory-reset-status" class="chat-status" role="status"></p>
+      </section>
+    </main>
+    <dialog id="continue-dialog" class="apply-dialog continue-dialog" aria-labelledby="continue-title">
+      <h2 id="continue-title">Continue with another connector</h2>
+      <p id="continue-source" class="diff-meta"></p>
+      <div class="workflow-field-row">
+        <label class="model-field">Connector
+          <select id="continue-provider" class="connector-input"></select>
+        </label>
+        <label class="model-field">Model
+          <input id="continue-model" class="connector-input" maxlength="200" placeholder="Connector default">
+        </label>
+        <label class="model-field">Thinking level
+          <input id="continue-effort" class="connector-input" maxlength="40" placeholder="Connector default">
+        </label>
+      </div>
+      <label class="model-field" for="continue-brief">Instructions for the next connector
+        <textarea id="continue-brief" class="workflow-input" rows="3" maxlength="4000"
+          placeholder="Continue the remaining work. Verify the current state before editing."></textarea>
+      </label>
+      <fieldset class="continue-context">
+        <legend>Context to send</legend>
+        <label><input type="checkbox" id="continue-include-result" checked> Previous result</label>
+        <label><input type="checkbox" id="continue-include-files" checked> Changed files</label>
+        <label><input type="checkbox" id="continue-include-tests" checked> Recorded tests</label>
+      </fieldset>
+      <p id="continue-status" class="diff-note" role="status"></p>
+      <details class="tool-activity">
+        <summary>Preview task packet</summary>
+        <pre id="continue-packet" class="diff-patch" tabindex="0" aria-label="Task packet preview"></pre>
+      </details>
+      <div class="workflow-actions">
+        <button type="button" id="continue-close" class="button" autofocus>Cancel</button>
+        <button type="button" id="continue-start" class="button button-primary">Start in this worktree</button>
+      </div>
+    </dialog>
+    <dialog id="apply-dialog" class="apply-dialog" aria-labelledby="apply-title">
+      <h2 id="apply-title">Apply reviewed changes</h2>
+      <p id="apply-target" class="diff-meta"></p>
+      <pre id="apply-patch" class="diff-patch" tabindex="0" aria-label="Proposed changes"></pre>
+      <p id="apply-status" role="status"></p>
+      <div class="workflow-actions">
+        <button type="button" id="apply-close" class="button" autofocus>Cancel</button>
+        <button type="button" id="apply-refresh" class="button">Refresh review</button>
+        <button type="button" id="apply-confirm" class="button button-primary">Apply reviewed changes</button>
+      </div>
+    </dialog>
+    <aside id="freebuff-terminal-dialog" class="freebuff-terminal-dialog" aria-labelledby="freebuff-terminal-title" hidden>
+      <div id="terminal-resize-handle" class="terminal-resize-handle" role="separator" aria-orientation="vertical" aria-label="Resize Freebuff terminal panel" tabindex="0" title="Drag to resize · Arrow keys to adjust"></div>
+      <div class="terminal-panel-header">
+        <h2 id="freebuff-terminal-title">Freebuff sessions</h2>
+        <button type="button" id="terminal-panel-close" class="button button-small" aria-label="Hide Freebuff terminal panel" title="Hide terminal panel">×</button>
+      </div>
+      <div id="freebuff-terminal-tabs" class="freebuff-terminal-tabs" role="tablist" aria-label="Freebuff sessions"></div>
+      <div class="terminal-panel-tools">
+        <label class="visually-hidden" for="terminal-reopen">Reopen a closed session tab</label>
+        <select id="terminal-reopen" class="composer-select" aria-label="Reopen a closed session tab"><option value="">Reopen session…</option></select>
+        <button type="button" id="terminal-font-smaller" class="button button-small" title="Smaller terminal text" aria-label="Smaller terminal text">A−</button>
+        <button type="button" id="terminal-font-larger" class="button button-small" title="Larger terminal text" aria-label="Larger terminal text">A+</button>
+      </div>
+      <p id="freebuff-terminal-instructions" class="connector-note"></p>
+      <details class="terminal-help">
+      <summary>Handoff instructions</summary>
+      <p class="connector-note">Keep active sessions visible. You can minimize Honeycomb.</p>
+      <ol class="handoff-steps" aria-label="Freebuff handoff steps">
+        <li id="terminal-step-model">Paste <code>/model</code> into Freebuff and press Enter.</li>
+        <li id="terminal-step-task">Choose a model. Then paste the copied task and press Enter.</li>
+        <li>Wait for a completed reply. Honeycomb checks saved public replies; paste it manually if needed.</li>
+      </ol>
+      </details>
+      <div id="freebuff-terminal-screens"></div>
+      <p id="freebuff-terminal-status" class="chat-status" role="status"></p>
+      <div class="workflow-actions">
+        <button type="button" class="button" id="terminal-copy-model">Copy /model</button>
+        <button type="button" class="button" id="terminal-copy-task">Copy task</button>
+        <button type="button" class="button" id="terminal-start-timer">Start task timer</button>
+        <button type="button" class="button" id="terminal-pause-timer">Pause task timer</button>
+      </div>
+    </aside>
   </body>
 </html>

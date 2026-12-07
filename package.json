@@ -5,13 +5,20 @@
   "description": "A local desktop workspace for coding agents",
   "private": true,
   "license": "Apache-2.0",
+  "author": "RyRyGuy2",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/RyRyGuy2/Honeycomb.git"
+  },
   "type": "module",
   "main": "dist/main/index.js",
   "scripts": {
     "start": "npm run build && electron .",
     "build": "tsc && node dist/build/copy-renderer-assets.js",
     "typecheck": "tsc --noEmit",
-    "test": "npm run build && node --test"
+    "test": "npm run build && node --test",
+    "pack:win": "npm run build && electron-builder --win --x64 --dir --publish never",
+    "dist:win": "npm run build && electron-builder --win --x64 --publish never"
   },
   "engines": {
     "node": ">=22.12.0"
@@ -19,10 +26,13 @@
   "devDependencies": {
     "@types/node": "24.19.2",
     "electron": "45.5.0",
+    "electron-builder": "26.18.1",
     "typescript": "6.0.3"
   },
   "dependencies": {
+    "@xterm/xterm": "5.5.0",
     "extract-zip": "2.0.1",
-    "markdown-it": "14.1.1"
+    "markdown-it": "14.3.3",
+    "node-pty": "1.1.0"
   }
 }

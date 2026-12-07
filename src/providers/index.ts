@@ -1,15 +1,29 @@
 import { constants } from "node:fs";
-import { access, stat } from "node:fs/promises";
+import { access, readFile, stat } from "node:fs/promises";
+import { homedir } from "node:os";
 import { delimiter, isAbsolute, join } from "node:path";
 import { runProcess } from "../service/process.js";
+import { managedConnectorDirectories, resolveManagedConnectorExecutable } from "../service/connector-setup.js";
 import type { Connector } from "../shared/contracts.js";
+import { antigravity } from "./antigravity.js";
+import { claude } from "./claude.js";
 import { codex } from "./codex.js";
+import { freecode } from "./freecode.js";
+import { githubCopilot } from "./github-copilot.js";
 import { opencode } from "./opencode.js";
+import { freeTierAgents } from "./free-tier-agents.js";
+import { additionalAgents } from "./additional-agents.js";
 import type { ProviderAdapter } from "./types.js";
 
 export const providers = new Map<string, ProviderAdapter>([
   [codex.id, codex],
   [opencode.id, opencode],
+  [claude.id, claude],
+  [antigravity.id, antigravity],
+  [githubCopilot.id, githubCopilot],
+  [freecode.id, freecode],
+  ...freeTierAgents.map((provider): [string, ProviderAdapter] => [provider.id, provider]),
+  ...additionalAgents.map((provider): [string, ProviderAdapter] => [provider.id, provider]),
 ]);
 
 interface Executable {
@@ -23,9 +37,18 @@ interface ProviderCheck {
 }
 
 const WINDOWS = process.platform === "win32";
+let managedConnectorRoot: string | undefined;
+
+/** Point discovery at Honeycomb-owned installs without changing the process-wide PATH. */
+export function configureManagedConnectorPaths(root: string) {
+  if (!isAbsolute(root)) throw new Error("The managed connector root must be an absolute path.");
+  managedConnectorRoot = root;
+}
+
 const COMMON_ENVIRONMENT = [
   "PATH", "PATHEXT", "SystemRoot", "WINDIR", "COMSPEC", "ProgramFiles",
   "ProgramData", "APPDATA", "LOCALAPPDATA", "USERPROFILE", "HOMEDRIVE",
+  "PROCESSOR_ARCHITECTURE", "PROCESSOR_ARCHITEW6432",
   "HOMEPATH", "TEMP", "TMP", "TMPDIR", "HOME", "USER", "USERNAME", "SHELL",
   "LANG", "LC_ALL", "XDG_CACHE_HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME",
   "XDG_STATE_HOME", "XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS",
@@ -38,6 +61,7 @@ export function providerEnvironment(provider?: ProviderAdapter): NodeJS.ProcessE
     const value = process.env[key];
     if (value !== undefined) env[key] = value;
   }
+  if (managedConnectorRoot) env.PATH = [...managedConnectorDirectories(managedConnectorRoot), env.PATH ?? ""].join(delimiter);
   return env;
 }
 
@@ -57,6 +81,18 @@ function pathDirectories() {
     .filter(isAbsolute);
 }
 
+/** Junie's Windows installer uses a batch shim; resolve its current native build without a shell. */
+export async function resolveJunieWindowsBuild(directory: string): Promise<Executable | null> {
+  if (!isAbsolute(directory)) return null;
+  try {
+    const version = (await readFile(join(directory, "current"), "utf8")).trim();
+    if (!/^[a-z0-9][a-z0-9._+-]{0,150}$/i.test(version) || version.includes("..")) return null;
+    const file = join(directory, "versions", version, "junie", "junie.exe");
+    if (await isFile(file, true)) return { file, args: [] };
+  } catch { /* Not installed, or the installer has not committed its current build yet. */ }
+  return null;
+}
+
 export async function resolveExecutable(provider: ProviderAdapter, managedOpenCode?: string): Promise<Executable | null> {
   const override = process.env[provider.override];
   if (override) {
@@ -70,13 +106,22 @@ export async function resolveExecutable(provider: ProviderAdapter, managedOpenCo
   if (provider.id === "opencode" && managedOpenCode && await isFile(managedOpenCode, true)) {
     return { file: managedOpenCode, args: [] };
   }
+  if (managedConnectorRoot) {
+    const managed = await resolveManagedConnectorExecutable(managedConnectorRoot, provider);
+    if (managed) return { file: managed.file, args: [...managed.args] };
+  }
+  if (WINDOWS && provider.id === "junie") {
+    const build = await resolveJunieWindowsBuild(process.env.JUNIE_DATA_DIR || join(homedir(), ".local", "share", "junie"));
+    if (build) return build;
+  }
 
-  const directories = pathDirectories();
+  const directories = [...new Set([...pathDirectories(), ...(provider.installDirectories ?? []).filter(isAbsolute)])];
+  const name = provider.executableName ?? provider.id;
   for (const directory of directories) {
-    const file = join(directory, WINDOWS ? `${provider.id}.exe` : provider.id);
+    const file = join(directory, WINDOWS ? `${name}.exe` : name);
     if (await isFile(file, true)) return { file, args: [] };
 
-    if (WINDOWS && await isFile(join(directory, `${provider.id}.cmd`))) {
+    if (WINDOWS && await isFile(join(directory, `${name}.cmd`))) {
       // Use the npm package's entry point without interpreting the command shim.
       // Packages ship either a native executable or a JS launcher that needs node.
       for (const parts of provider.npmLaunchers) {
@@ -94,7 +139,7 @@ export async function resolveExecutable(provider: ProviderAdapter, managedOpenCo
 }
 
 export async function checkProvider(provider: ProviderAdapter, signal?: AbortSignal, managedOpenCode?: string): Promise<ProviderCheck> {
-  const connector: Connector = { id: provider.id, name: provider.name, status: "missing" };
+  const connector: Connector = { id: provider.id, name: provider.name, status: "missing", ...(provider.editOnly ? { editOnly: true } : {}) };
   try {
     const executable = await resolveExecutable(provider, managedOpenCode);
     if (!executable) return { connector };
@@ -115,6 +160,22 @@ export async function checkProvider(provider: ProviderAdapter, signal?: AbortSig
     const detail = provider.versionIssue?.(version);
     if (detail) {
       return { connector: { ...detected, status: "unavailable", detail } };
+    }
+    if (provider.requiredHelpFlags?.length) {
+      const help = await runProcess({
+        file: executable.file,
+        args: [...executable.args, ...(provider.helpArgs ?? ["--help"])],
+        env: { ...providerEnvironment(), ...provider.probeEnvironment },
+        timeoutMs: 8_000,
+        outputLimit: 256 * 1024,
+        stderrLimit: 256 * 1024,
+        signal,
+      });
+      const helpText = `${help.output}\n${help.stderr}`;
+      if (help.code !== 0 || provider.requiredHelpFlags.some((flag) => !helpText.includes(flag))) {
+        const issue = provider.helpIssue ?? `This ${provider.name} CLI is missing options Honeycomb needs.`;
+        return { connector: { ...detected, status: "unavailable", detail: issue } };
+      }
     }
     return { connector: detected, executable };
   } catch (error) {

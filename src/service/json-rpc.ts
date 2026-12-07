@@ -83,7 +83,7 @@ export async function runJsonRpc(
   for (const request of waiting.values()) request.reject(new Error(result.stderr || result.error || "The provider disconnected."));
   disconnect();
   if (result.stopped === "cancelled") return;
-  if (result.stopped === "timeout") throw new Error("The run reached its five-minute limit.");
+  if (result.stopped === "timeout") throw new Error("The run reached its configured time limit.");
   await session;
   if (sessionError) throw sessionError;
   if (!endedInput) {

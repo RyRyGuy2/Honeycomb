@@ -4,7 +4,7 @@ Honeycomb begins as a local Electron app for directing coding agents. Codex and 
 
 ## Scope and design source
 
-The project request sets the desktop platform and the initial pair of connectors. The *Honeycomb Design Doc* supplies the architecture, the Chats, Workflows, and Connectors layout, the event model, and the Git review workflow. Its Claude Code example and provider sequence are future product ideas, subject to the owner's choices. Claude Code and Gemini CLI can be reconsidered when the owner has access and wants to add them.
+The project request sets the desktop platform and the initial pair of connectors. The *Honeycomb Design Doc* supplies the architecture, the Chats, Workflows, and Connectors layout, the event model, and the Git review workflow. Claude Code is now a review connector. Gemini CLI can be reconsidered when the owner has access and wants to add it.
 
 ## 0. Desktop scaffold and review runs
 
@@ -13,6 +13,7 @@ The project request sets the desktop platform and the initial pair of connectors
 | Connector | First integration | Permission scope |
 | --- | --- | --- |
 | Codex | `codex exec --json` with the prompt on standard input and saved CLI authentication. [Codex non-interactive mode](https://developers.openai.com/codex/noninteractive) | Codex read-only sandbox and no interactive approvals |
+| Claude Code | `claude -p --output-format stream-json --verbose` with the prompt on standard input and saved CLI sign-in. [Claude Code headless mode](https://docs.claude.com/en/docs/claude-code/headless) | Code allows Read, Grep and Glob, with `.env` reads denied. Chat disables tools. Project settings, project hooks and MCP servers are excluded. |
 | OpenCode | OpenCode 1.x `run --format json` with a review agent supplied for the process. The CLI session runs inside its own process. [OpenCode v1 CLI source](https://github.com/anomalyco/opencode/blob/v1.14.20/packages/opencode/src/cli/cmd/run.ts) | OpenCode tool permissions allow project reads and searches |
 
 Run history lives in memory. The app reports provider-supplied token counts and cost when available. An executable check confirms installation. A live run uses the CLI's authentication and default model selection. The task time limit is five minutes.
@@ -30,18 +31,26 @@ Run history lives in memory. The app reports provider-supplied token counts and 
 
 ## 2. Isolated editing and diff review
 
+**Partly implemented.** The Code composer offers **Read-only** review by default and **Edit in worktree** for Codex, OpenCode, Claude Code and GitHub Copilot CLI. Honeycomb reads the project's current commit once, creates a dedicated branch and worktree under its data directory, and reports both in the reply and Run details. Follow-up edits in that conversation reuse the worktree. Chats shows the changed files, a per-file diff (including new files), and available test results. The user can apply the reviewed changes as a local commit, keep the worktree for later, or discard it after confirmation.
+
 - Resolve the base commit once and create a dedicated branch and Git worktree for each editing run. Show both in Run details. Git worktrees isolate changes to the checkout. The connector's execution controls govern filesystem and command access.
 - Enable editing only for providers with verified isolation and approval behavior. Surface requested approvals in Chats for providers that can pause and honor a reply. Keep the run available for review after failure or cancellation.
 - Show the base commit, diff, changed files, and test output. Require the user to approve the reviewed result before a merge. If the base or target changed before approval, refresh the review.
 
-**Done when** a real task produces a reviewable diff in its own worktree, and accepting or rejecting that diff leads to the expected state of the project branch.
+**Apply reviewed changes** shows the diff against the project’s checked-out branch. Approval binds to the worktree snapshot, its base, and the target branch and commit. If any of them change, the user reviews the new diff. Conflicts leave the worktree available for revision.
+
+A finished run offers **Continue with…** so another Codex, OpenCode, Claude Code or GitHub Copilot CLI run can continue the same worktree. The handoff is a bounded task packet, not a transcript dump, and rejects stale, applied or cross-project worktrees. Freebuff stays a manual handoff in its own worktree.
 
 ## 3. Saved workflows and manual handoffs
+
+See [`workflow-builder-design.md`](./workflow-builder-design.md), [`workflow-builder-implementation-plan.md`](./workflow-builder-implementation-plan.md), and [`workflow-builder-implementation-prompt.md`](./workflow-builder-implementation-prompt.md).
 
 - Build on Solo with a small, versioned workflow format in `.honeycomb/workflows/`. Start with a Codex planning step followed by OpenCode implementation, with a human review gate. Let the user select either connector for each eligible step.
 - Pass a short result and the relevant files to the next step. Validate dependencies, connector capabilities, and time limits before starting. Add parallel branches only after a linear workflow works end to end.
 
 **Done when** a saved workflow can be reopened and run in a chosen project, with visible status and a user decision at the review gate.
+
+**Templates.** Workflows offers built-in **Build Honeycomb** templates using the same schema: plan read-only with Codex, implement with OpenCode, an optional manual Freebuff contribution (or a separate template without it), read-only review, at most two revisions, then human approval. A template is copied into the saved workflow list only when the owner adds it.
 
 ## 4. Delegation and shared limits
 
@@ -53,3 +62,5 @@ Run history lives in memory. The app reports provider-supplied token counts and 
 ## 5. Project context and more providers
 
 Add historical usage and policy-aware cost limits as provider data becomes reliable. Evaluate Graphify against a representative local project before adding it as a context source. Add more connectors through the same run contract based on access and demand. Grow the workflow editor once the saved format is stable.
+
+**Idea — switch providers mid-chat.** Let users choose a different provider for the next reply in a saved conversation. Show which recent turns will be sent to the new provider before submitting, and label each reply with the provider that produced it.
