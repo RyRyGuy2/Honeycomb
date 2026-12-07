@@ -516,6 +516,24 @@ export function createAgentGraphView(options: AgentGraphViewOptions) {
     render();
   }
 
+  /** Authoring only: a copy is a new agent in the same draft, never a runtime change. */
+  function duplicateAgent(configId: string) {
+    if (!definition || !editable() || execution || definition.agents.length >= MAX_GRAPH_AGENTS) return;
+    const agent = definitionAgent(definition, configId);
+    if (!agent) return;
+    const copy: GraphAgent = { ...agent, id: randomId("agent"), name: `${agent.name} copy`.slice(0, 80) };
+    undoStack.push(clone(definition));
+    redoStack.length = 0;
+    const index = definition.agents.findIndex((entry) => entry.id === configId);
+    const agents = [...definition.agents];
+    agents.splice(index + 1, 0, copy);
+    definition = { ...definition, agents };
+    selected = { kind: "agent", id: copy.id };
+    dirty = true;
+    setNote(`Duplicated ${agent.name}.`);
+    render();
+  }
+
   function editUndo(key: string) {
     if (!definition || editedFieldKey === key) return;
     undoStack.push(clone(definition));
@@ -1128,6 +1146,7 @@ export function createAgentGraphView(options: AgentGraphViewOptions) {
       if (!executionActive(execution)) {
         children.push(button("Delete this run record", () => void deleteExecution()));
       }
+      children.push(outlineSection());
       return children;
     }
     const name = textInput(definition.name, { "graph-field": "name" }, 80);
@@ -1160,7 +1179,36 @@ export function createAgentGraphView(options: AgentGraphViewOptions) {
     } else {
       children.push(element("p", "agent-graph-note", "Graphs save separately from workflows. Adding a relationship never starts work by itself."));
     }
+    children.push(outlineSection());
     return children;
+  }
+
+  /** A list alternative to the canvas, so every agent and relationship stays reachable by keyboard. */
+  function outlineSection() {
+    const section = element("section", "agent-graph-inspector-section");
+    section.append(element("h3", "", "Outline"));
+    const agents = element("ol", "agent-graph-outline");
+    for (const agent of definition?.agents ?? []) {
+      const runtime = runtimeOf(execution, agent.id);
+      const item = element("li");
+      item.append(button(agent.name, () => selectAgent(agent.id), "button button-small"),
+        element("span", "agent-graph-note", runtime ? statusLabel(runtime.status) : displayStatus(agent.id)));
+      agents.append(item);
+    }
+    section.append(agents);
+    if (definition?.edges.length) {
+      const relationships = element("ul", "agent-graph-outline");
+      for (const edge of definition.edges) {
+        const source = definitionAgent(definition, edge.from)?.name ?? edge.from;
+        const target = definitionAgent(definition, edge.to)?.name ?? edge.to;
+        const item = element("li");
+        item.append(button(`${source} → ${target}`, () => selectEdge(edge.id), "button button-small"),
+          element("span", "agent-graph-note", edgeLabel(edge.kind)));
+        relationships.append(item);
+      }
+      section.append(element("h3", "", "Relationships"), relationships);
+    }
+    return section;
   }
 
   function renderInspector(force = false) {
@@ -1185,7 +1233,8 @@ export function createAgentGraphView(options: AgentGraphViewOptions) {
       if (agent) children.push(...(execution ? executionAgentInspector(selectedId) : [
         element("h2", "", agent.name),
         ...agentForm(agent, selectedId, false),
-        ...(editable() ? [button("Remove agent", () => removeAgent(selectedId))] : []),
+        ...(editable() ? [button("Duplicate agent", () => duplicateAgent(selectedId)),
+          button("Remove agent", () => removeAgent(selectedId))] : []),
       ]));
     } else if (selected?.kind === "edge") {
       const edge = definition.edges.find((entry) => entry.id === selected?.id);
