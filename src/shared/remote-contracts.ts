@@ -241,9 +241,9 @@ export interface RemoteConversationSummary {
   projectId?: string;
   mode: "code" | "chat";
   title: string;
-  providerId: ProviderId;
+  providerId: RemoteProviderId;
   providerName: string;
-  status: RunStatus;
+  status: RemoteRunStatus;
   turns: number;
   startedAt: string;
   updatedAt: string;
