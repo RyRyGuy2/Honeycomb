@@ -1,6 +1,6 @@
 # Agent Graph: implementation plan
 
-**Status:** Direction reviewed; execution-foundation work is in progress. Graph redesign implementation remains phased as described below.  
+**Status:** Direction reviewed; execution-foundation work is in progress. Phases 0–3 are implemented, and phases 4–6 cover authoring, coordination, live changes, delegation and capability reporting that are in use. Phase 7 (graph-native gates, parity, cutover) and the optional phase 8 remain. Graph redesign implementation remains phased as described below.  
 **Scope:** Replace the Workflows experience gradually with one agent graph builder and viewer, while preserving existing workflows, Smart, standalone chats, and their history. This plan describes the repository as inspected on 3 December 2026; recheck provider capabilities and library versions when implementing.
 
 ## Decisions and assumptions
@@ -160,11 +160,13 @@ Each numbered phase is independently reviewable and leaves the app functional. S
 
 - **Commits:** (a) add/move/duplicate/delete agent, drag/keyboard connections and inspector; (b) validation, undo/redo, deterministic auto-layout and persisted viewport; (c) reusable graph templates.
 - **Acceptance:** a user can create, save, reopen and edit a graph with clear edge types, keyboard equivalents and correct validation; auto-layout is opt-in; undo does not reverse runtime actions; compatibility graphs remain safely executable by the old runner and cannot be silently altered into different behavior. Unsupported graph execution is disabled with a reason.
+- **Progress:** Add, duplicate, move, connect, disconnect and delete agents with keyboard equivalents (`C` to connect, Alt+arrows to move) and a validation-checked inspector. Undo/redo covers local definition edits only and is unavailable during an execution. Auto-layout is an explicit action and the viewport and positions persist per graph with revision checks. `builtinGraphs()` offers two schema-valid templates (parallel review pair; plan, build, review) over the read-only `graph-templates` channel; a template is copied with a fresh id only when the owner adds it. An outline section lists every agent and relationship for keyboard-only use. Graph-native gates remain in phase 7.
 
 ### 5. Graph-native execution and sessions
 
 - **Commits:** (a) session bindings and navigation using the shared conversation locks; (b) coordinator using the shared scheduler, task attempts, dependency/forwarding semantics and durable snapshot/event protocol; (c) provider capabilities and bounded context; (d) failure/recovery UI and verified concurrency controls.
 - **Acceptance:** two configured agents with different supported connectors execute a dependency and explicit bounded result handoff, each opening the correct independent Honeycomb conversation; independent eligible tasks execute in parallel when a verified user-configured limit permits, otherwise queue visibly. A standalone chat still works; failed prerequisites block dependents; duplicate dispatch/restart does not repeat work; graph changes affect only future turns. Default concurrency remains one until the parallel verification gate in phase 1 is satisfied.
+- **Progress:** The coordinator schedules normal runs through the shared run service, records dependency, result-forwarding and communication delivered as bounded messages, binds each agent to its Honeycomb conversation, and retries, blocks and restores as described above. A graph execution now creates one worktree for its Code agents and passes its id in their requests, so one review applies every change; writers stay serialized by the existing worktree leases, and without a worktree service the first editing run's worktree is adopted. A capability matrix (`src/shared/graph-capabilities.ts`) describes what each connector can do and explains every control Honeycomb cannot offer; the inspector shows it for the selected agent. Graph agent turns are opened from the inspector and are kept out of the chat list. Native resume, live steering and provider child events remain unavailable rather than promised.
 
 ### 6. Live management and managed delegation
 
@@ -175,6 +177,7 @@ Each numbered phase is independently reviewable and leaves the app functional. S
 
 - **Commits:** (a) bounded lifecycle/transfer history and read-only replay where recorded; (b) graph-native gates, bounded revisions and manual handoff parity, if proven equivalent; (c) migrate built-ins/planner and route existing commands to graph UI; (d) remove old editor only after parity and recovery checks.
 - **Acceptance:** old saved definitions and history remain accessible, both Build Honeycomb variants and Freebuff retain behavior, human/judge gate and revision outcomes match legacy fixtures, `/workflow` resolves as before, usage remains correctly attributed, and replay labels missing history. Legacy execution remains available for cases not representable without loss.
+- **Progress:** Recorded executions can be replayed by revision: `graphReplay()` returns the events, messages, approvals and attempts recorded up to a cutoff and names the facts the history never stored per revision, so no status or definition is invented, and the inspector's slider never starts or re-sends anything. A finished run record can be deleted without touching its worktree. Graph-native gates, bounded revisions and the cutover from the workflow editor remain open, as does migrating historical workflow run records.
 
 ### 8. Provider-specific extensions (optional, individually gated)
 
