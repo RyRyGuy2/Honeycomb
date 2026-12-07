@@ -441,6 +441,11 @@ function workflowIsBusy() {
   return workflowRuns.hasActiveRun() || smartWorkflows.busy() || graphExecutions.hasActive();
 }
 
+/** Saved and Smart workflows start each step exclusively, so a chat waits while one runs. */
+function workflowRunIsActive() {
+  return workflowRuns.hasActiveRun() || smartWorkflows.busy();
+}
+
 async function workflowGraphScope(value: unknown): Promise<{ scope: WorkflowGraphScope; agentIds: string[] }> {
   const raw = asRecord(value);
   if (!raw || Object.keys(raw).some((key) => key !== "kind" && key !== "id") ||
@@ -930,6 +935,7 @@ function registerHandlers() {
     return project;
   });
   handle("start-run", async (request) => {
+    if (workflowRunIsActive()) throw new Error("Finish or stop the running workflow first.");
     const payload = asRecord(request) ?? {};
     const workspaceMode = mode;
     const project = workspaceMode === "code" ? folder : undefined;
@@ -949,8 +955,9 @@ function registerHandlers() {
       await worktrees.inspect(project.path);
     }
     // The launch keeps the workspace it captured; the run service decides whether it fits alongside
-    // other chats, graph agents and workflows.
+    // the other chats and graph agents that are already working.
     if (mode !== workspaceMode || (project && folder?.path !== project.path)) throw new Error("The selected project changed. Try again.");
+    if (workflowRunIsActive()) throw new Error("Finish or stop the running workflow first.");
     const { providerId, prompt, conversationId, effort, model, edit } = payload;
     return runs.start(project, { providerId, prompt, conversationId, effort, model, edit, mode: workspaceMode, timeoutMs: payload.timeoutMs }, freebuffContext);
   });

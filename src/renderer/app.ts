@@ -386,8 +386,8 @@ function renderControls() {
   // Navigation stays available while other chats work; only this chat's own turn blocks its composer.
   const busy = Boolean(active) || starting || switchingMode || worktreeBusy;
   const navigating = choosing || starting || switchingMode;
-  const smartBlocked = smartSelected && workflowsBusy();
-  // Smart keeps its own queue, so only a direct run has to wait for a slot.
+  const smartBlocked = smartSelected && (workflowsBusy() || Boolean(activeRun()));
+  // A Smart send starts a workflow, so only a Solo turn waits on a free run slot.
   const capacityFull = !active && !smartSelected && capacity !== undefined && capacity.active >= capacity.limit;
   const stop = get("stop-run", HTMLButtonElement);
   const providerId = chatProviderId();
@@ -473,6 +473,9 @@ function renderControls() {
   if (!message && active) {
     message = workflowActive ? "A workflow step is running. Choose its run in the sidebar to follow it."
       : `${active.providerName} is ${statusLabels[active.status].toLowerCase()}.`;
+  }
+  if (!message && smartSelected && activeRun()) {
+    message = "Smart needs the free run slots. Switch to Solo to work alongside another chat.";
   }
   if (!message && smartSelected && workflowsBusy()) message = "A workflow is running.";
   if (!message && freebuff) message = worktreeBusy ? `Opening ${handoffName} and copying your prompt…`
