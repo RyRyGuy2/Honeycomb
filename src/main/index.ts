@@ -47,6 +47,7 @@ import { createWorkflowStore } from "../service/workflows.js";
 import { createWorkspaceStore } from "../service/workspace.js";
 import { createWorktreeManager, samePath } from "../service/worktree.js";
 import { parseAgentRunSettings, validateAgentRunSettings } from "../shared/agent-runs.js";
+import { builtinGraphs } from "../shared/agent-graph.js";
 import { parseCommitSettings } from "../shared/commit-attribution.js";
 import type { CliProviderId, FreebuffContext, GraphChange, IpcCalls, ProjectFolder, Run, SmartRunRequest, SmartSettings, WorkflowChange, WorkflowDefinition, WorkspaceMode } from "../shared/contracts.js";
 import { CLI_PROVIDER_IDS } from "../shared/contracts.js";
@@ -115,7 +116,7 @@ let pendingMutations = 0;
 const readOnlyCalls = new Set<keyof IpcCalls>([
   "state", "inspect-providers", "chat-profiles", "list-models", "list-opencode-efforts",
   "review-freebuff", "list-workflows", "workflow-templates", "list-workflow-runs", "list-checkpoints",
-  "list-agent-graphs", "read-agent-graph", "read-agent-graph-layout",
+  "list-agent-graphs", "read-agent-graph", "read-agent-graph-layout", "graph-templates",
   "read-workflow-graph-layout", "list-graph-executions", "read-graph-execution",
   "smart-settings", "commit-settings", "agent-run-settings", "connector-quotas", "connector-setup-info", "usage-history",
 ]);
@@ -290,6 +291,7 @@ function trackGraphJob<T>(job: Promise<T>) {
 const graphExecutions = createAgentGraphExecutions({
   runs,
   graphs: agentGraphs,
+  worktrees: { create: (repository) => worktrees.create(repository) },
   save: (execution) => trackGraphJob(agentGraphs.saveExecution(execution)).then(() => undefined),
   publish: (execution) => send("honeycomb:graph-changed", { type: "execution", execution } satisfies GraphChange),
   currentFolder: () => folder,
@@ -1191,6 +1193,7 @@ function registerHandlers() {
     })());
   });
   handle("migrate-agent-graphs", () => trackGraphJob(migrateSavedWorkflows(agentGraphs, workflowStore)));
+  handle("graph-templates", () => builtinGraphs());
   handle("read-workflow-graph-layout", async (value) => {
     const { scope } = await workflowGraphScope(value);
     return agentGraphs.readViewLayout(scope);
@@ -1205,6 +1208,7 @@ function registerHandlers() {
     if (typeof id !== "string") throw new Error("Invalid graph execution id.");
     return agentGraphs.readExecution(id);
   });
+  handle("delete-graph-execution", (request) => graphExecutions.removeExecution(request));
   handle("start-graph-execution", (request) => {
     const value = asRecord(request);
     if (!value) throw new Error("Invalid graph execution request.");

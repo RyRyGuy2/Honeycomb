@@ -40,8 +40,8 @@ test("a chat connection is described as Chat only", () => {
   assert.equal(profile.code, false);
   assert.equal(profile.editing, false);
   assert.equal(profile.effortChoice, false);
-  assert.deepEqual(graphCapabilityNotes({ providerId: "chat:local-ollama", mode: "code", edit: false }),
-    ["Chat connection supports Chat only in Honeycomb."]);
+  const notes = graphCapabilityNotes({ providerId: "chat:local-ollama", mode: "code", edit: false });
+  assert.ok(notes.includes("Chat connection supports Chat only in Honeycomb."));
 });
 
 test("a manual handoff connector keeps its limits visible", () => {

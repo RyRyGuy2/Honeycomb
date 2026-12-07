@@ -31,6 +31,7 @@ export interface AgentGraphViewOptions {
   onBack: () => void;
   onSaved: (graphId: string) => void;
   onExecutionStarted: (execution: GraphExecution) => void;
+  onDeleted?: (executionId: string) => void;
   onOpenConversation: (conversationId: string, runId?: string) => void;
 }
 
@@ -1114,9 +1115,19 @@ export function createAgentGraphView(options: AgentGraphViewOptions) {
         ["Definition revision", String(execution.definitionRevision)],
         ["Queued agents", String(queued)],
         ["Project", execution.folder?.name ?? "Chat only"],
+        ["Worktree", execution.worktree
+          ? `${execution.worktree.branch} from ${execution.worktree.baseCommit.slice(0, 10)}`
+          : "None yet. The first editing agent creates one."],
       ]));
+      if (execution.worktree) {
+        children.push(element("p", "agent-graph-note",
+          "Every Code agent works in this worktree. A running writer keeps the others waiting, and you review and apply its changes in Chats."));
+      }
       if (execution.error) children.push(element("p", "workflow-error", execution.error));
       children.push(element("p", "agent-graph-note", "Select an agent to inspect its session, retry a failure, or delegate a task. The canvas shows the immutable definition snapshot plus versioned live changes."));
+      if (!executionActive(execution)) {
+        children.push(button("Delete this run record", () => void deleteExecution()));
+      }
       return children;
     }
     const name = textInput(definition.name, { "graph-field": "name" }, 80);
@@ -1157,6 +1168,7 @@ export function createAgentGraphView(options: AgentGraphViewOptions) {
     const selectionKey = selected ? `${selected.kind}:${selected.id}` : "none";
     const signature = JSON.stringify([
       selectionKey, execution?.id ?? "", execution?.status ?? "", execution?.definitionRevision ?? "",
+      execution?.worktree?.id ?? "", execution?.worktree?.state ?? "",
       definition.agents.map((agent) => [agent.id, agent.name, agent.providerId, agent.model, agent.mode, agent.edit, agent.instructions]),
       definition.edges, definition.policies,
       execution?.agents.map((agent) => [agent.configId, agent.status, agent.attempts.length, agent.currentRunId,
@@ -1300,6 +1312,19 @@ export function createAgentGraphView(options: AgentGraphViewOptions) {
     try {
       await options.api.stopGraphExecution({ executionId: execution.id });
       setNote("Stopping this graph’s owned runs. Other graphs and chats are unaffected.");
+    } catch (error) {
+      setError(messageOf(error));
+    }
+  }
+
+  /** Deleting a record never stops work and never deletes the worktree it used. */
+  async function deleteExecution() {
+    if (!execution || executionActive(execution)) return;
+    if (!confirm(`Delete this recorded run of ${execution.definition.name}? Its worktree stays on disk.`)) return;
+    const id = execution.id;
+    try {
+      await options.api.deleteGraphExecution({ executionId: id });
+      options.onDeleted?.(id);
     } catch (error) {
       setError(messageOf(error));
     }

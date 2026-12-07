@@ -23,6 +23,7 @@ import { createGraphLayoutPersistence } from "./graph-layout-persistence.js";
 import { createAgentGraphView } from "./agent-graph-view.js";
 import { workflowGraph } from "../shared/workflow-graph.js";
 import type { WorkflowGraphNode } from "../shared/workflow-graph.js";
+import { graphTemplate } from "../shared/agent-graph.js";
 import type { GraphDefinition, GraphExecution, StoredGraph } from "../shared/agent-graph.js";
 import type { FreebuffAttachment, FreebuffContext, FreebuffReview, WorktreeRecord } from "../shared/contracts.js";
 import {
@@ -227,6 +228,7 @@ let workflowView: WorkflowView = { kind: "solo" };
 let graphViewer: { key: string; view: ReturnType<typeof createWorkflowGraphView>; persistence: ReturnType<typeof createGraphLayoutPersistence> } | undefined;
 let agentGraphViewer: { key: string; view: ReturnType<typeof createAgentGraphView> } | undefined;
 let agentGraphs: StoredGraph<GraphDefinition>[] = [];
+let graphTemplates: GraphDefinition[] = [];
 let agentGraphIssues: Array<{ file: string; error: string }> = [];
 const graphExecutions = new Map<string, GraphExecution>();
 let graphExecutionIssues: Array<{ file: string; error: string }> = [];
@@ -2931,14 +2933,19 @@ async function loadWorkflowTemplates() {
   renderWorkflowTemplates();
 }
 
+async function loadGraphTemplates() {
+  try {
+    graphTemplates = await api.graphTemplates();
+  } catch {
+    graphTemplates = [];
+  }
+  renderWorkflowTemplates();
+}
+
 function renderWorkflowTemplates() {
   const section = get("workflow-templates");
   const list = get("workflow-template-list");
-  section.hidden = !workflowTemplates.length;
-  if (!workflowTemplates.length) {
-    list.replaceChildren();
-    return;
-  }
+  section.hidden = !workflowTemplates.length && !graphTemplates.length;
   list.replaceChildren(...workflowTemplates.map((template) => {
     const added = workflows.some((workflow) => workflow.id === template.id);
     const card = element("div", "workflow-template");
@@ -2953,6 +2960,39 @@ function renderWorkflowTemplates() {
     card.append(button);
     return card;
   }));
+  get("graph-templates-title").hidden = !graphTemplates.length;
+  get("graph-template-list").replaceChildren(...graphTemplates.map((template) => {
+    const card = element("div", "workflow-template");
+    card.append(
+      element("h3", "", template.name),
+      element("p", "workflow-note", template.description),
+      element("p", "diff-meta", template.agents.map((agent) => agent.name).join(" → ")),
+    );
+    const button = element("button", "button button-small", "Add to my graphs");
+    button.type = "button";
+    button.addEventListener("click", () => void addGraphTemplate(template));
+    card.append(button);
+    return card;
+  }));
+}
+
+/** A template is copied with a fresh id, so adding it twice never overwrites a saved graph. */
+async function addGraphTemplate(template: GraphDefinition) {
+  workflowError = "";
+  workflowNote = "";
+  try {
+    const stored = await api.saveAgentGraph({
+      definition: graphTemplate(template, `graph-${crypto.randomUUID().slice(0, 8)}`),
+      expectedRevision: 0,
+    });
+    workflowNote = `Added ${stored.data.name}. Give its agents a task, then run it in a project.`;
+    await loadAgentGraphs();
+    workflowView = { kind: "agent-graph", graphId: stored.data.id };
+    renderWorkflows();
+  } catch (error) {
+    workflowError = workflowErrorText(error);
+    renderWorkflows();
+  }
 }
 
 async function addWorkflowTemplate(template: WorkflowDefinition, added: boolean) {
@@ -2981,8 +3021,7 @@ async function refreshWorkflows() {
   try {
     workflows = await api.listWorkflows();
     await loadWorkflowRuns();
-    await Promise.all([loadAgentGraphs(), loadGraphExecutions()]);
-    renderWorkflowTemplates();
+    await Promise.all([loadAgentGraphs(), loadGraphExecutions(), loadGraphTemplates()]);
     workflowNote = "Saved workflows and graphs reloaded.";
   } catch (error) {
     workflowError = workflowErrorText(error);
@@ -3231,6 +3270,11 @@ function renderAgentGraphPanel() {
       onExecutionStarted: (execution) => {
         rememberGraphExecution(execution);
         workflowView = { kind: "agent-execution", executionId: execution.id };
+        renderWorkflows();
+      },
+      onDeleted: (executionId) => {
+        graphExecutions.delete(executionId);
+        workflowView = { kind: "solo" };
         renderWorkflows();
       },
       onOpenConversation: (conversationId) => openGraphConversation(conversationId),
@@ -4864,5 +4908,6 @@ api.getState().then((state) => {
   void loadWorkflowRuns();
   void loadAgentGraphs();
   void loadGraphExecutions();
+  void loadGraphTemplates();
   void refreshCheckpoints();
 }).catch(showError);

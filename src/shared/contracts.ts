@@ -707,10 +707,12 @@ export interface IpcCalls {
   "save-agent-graph-layout": (request: { layout: import("./agent-graph.js").GraphLayout; expectedRevision: number }) => import("./agent-graph.js").StoredGraph<import("./agent-graph.js").GraphLayout>;
   "delete-agent-graph": (request: { id: string; expectedRevision: number }) => boolean;
   "migrate-agent-graphs": () => import("./agent-graph.js").GraphMigrationReport;
+  "graph-templates": () => import("./agent-graph.js").GraphDefinition[];
   "read-workflow-graph-layout": (scope: import("./workflow-graph.js").WorkflowGraphScope) => import("./agent-graph.js").StoredGraph<import("./agent-graph.js").GraphLayout> | undefined;
   "save-workflow-graph-layout": (request: { scope: import("./workflow-graph.js").WorkflowGraphScope; layout: import("./workflow-graph.js").WorkflowGraphLayout; expectedRevision: number }) => import("./agent-graph.js").StoredGraph<import("./agent-graph.js").GraphLayout>;
   "list-graph-executions": () => { executions: import("./agent-graph.js").StoredGraph<import("./agent-graph.js").GraphExecution>[]; issues: Array<{ file: string; error: string }> };
   "read-graph-execution": (id: string) => import("./agent-graph.js").StoredGraph<import("./agent-graph.js").GraphExecution> | undefined;
+  "delete-graph-execution": (request: { executionId: string }) => boolean;
   "start-graph-execution": (request: import("./agent-graph.js").StartGraphExecutionRequest) => import("./agent-graph.js").GraphExecution;
   "stop-graph-execution": (request: { executionId: string }) => void;
   "retry-graph-agent": (request: { executionId: string; agentId: string }) => import("./agent-graph.js").GraphExecution;
@@ -820,10 +822,12 @@ export interface HoneycombApi {
   saveAgentGraphLayout: Invoke<"save-agent-graph-layout">;
   deleteAgentGraph: Invoke<"delete-agent-graph">;
   migrateAgentGraphs: Invoke<"migrate-agent-graphs">;
+  graphTemplates: Invoke<"graph-templates">;
   readWorkflowGraphLayout: Invoke<"read-workflow-graph-layout">;
   saveWorkflowGraphLayout: Invoke<"save-workflow-graph-layout">;
   listGraphExecutions: Invoke<"list-graph-executions">;
   readGraphExecution: Invoke<"read-graph-execution">;
+  deleteGraphExecution: Invoke<"delete-graph-execution">;
   startGraphExecution: Invoke<"start-graph-execution">;
   stopGraphExecution: Invoke<"stop-graph-execution">;
   retryGraphAgent: Invoke<"retry-graph-agent">;
