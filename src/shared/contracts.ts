@@ -630,12 +630,21 @@ export type GraphChange =
   | { type: "execution"; execution: import("./agent-graph.js").GraphExecution }
   | { type: "definitions" };
 
+/** The run scheduler's admission state, so a composer can explain why sending waits. */
+export interface RunCapacity {
+  /** Turns that are running or stopping. */
+  active: number;
+  /** Turns the owner's limit admits at once across chats, graph agents and workflows. */
+  limit: number;
+}
+
 export interface AppState {
   folder: ProjectFolder | undefined;
   projects: ProjectFolder[];
   runs: Run[];
   mode?: WorkspaceMode;
   worktrees?: WorktreeRecord[];
+  capacity?: RunCapacity;
 }
 
 export interface SidebarMenuRequest {
@@ -658,6 +667,7 @@ export interface IpcCalls {
   "copy-freebuff-model": () => void;
   "copy-freebuff-export": () => void;
   state: () => AppState;
+  "run-capacity": () => RunCapacity;
   "factory-reset": () => boolean;
   "inspect-providers": () => Connector[];
   "chat-profiles": () => ChatProfile[];
@@ -768,6 +778,7 @@ export interface HoneycombApi {
   copyFreebuffModel: Invoke<"copy-freebuff-model">;
   copyFreebuffExport: Invoke<"copy-freebuff-export">;
   getState: Invoke<"state">;
+  runCapacity: Invoke<"run-capacity">;
   factoryReset: Invoke<"factory-reset">;
   inspectProviders: Invoke<"inspect-providers">;
   chatProfiles: Invoke<"chat-profiles">;

@@ -280,6 +280,8 @@ main { grid-column: 3; }
 
 .history-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 610; }
 .history-meta { font-size: 11px; color: var(--muted); }
+.history-meta[data-state="running"] { color: var(--accent); }
+.history-meta[data-state="unread"] { color: var(--accent); font-weight: 610; }
 
 .project-heading {
   display: grid;

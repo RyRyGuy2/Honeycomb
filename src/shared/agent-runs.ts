@@ -1,9 +1,10 @@
 /**
- * Honeycomb runs one agent turn at a time unless the owner raises this limit.
- * The graph's own policy can lower it for one graph, but never raises it.
+ * Honeycomb runs one turn at a time unless the owner raises this limit, which chats,
+ * graph agents and workflow steps share. The graph's own policy can lower it for one
+ * graph, but never raises it.
  */
 export interface AgentRunSettings {
-  /** Agent graph turns that may overlap across Honeycomb. One keeps the single-run default. */
+  /** Turns that may overlap across Honeycomb, in separate chats, graphs and workflows. */
   maxConcurrentRuns: number;
 }
 
@@ -24,6 +25,6 @@ export function parseAgentRunSettings(value: unknown): AgentRunSettings {
 /** An explicit save is strict, so an invalid value never overwrites a working setting. */
 export function validateAgentRunSettings(value: unknown): AgentRunSettings {
   const limit = value && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>).maxConcurrentRuns : undefined;
-  if (!isConcurrencyLimit(limit)) throw new Error("Enter a whole number of 1 or more for concurrent agent turns.");
+  if (!isConcurrencyLimit(limit)) throw new Error("Enter a whole number of 1 or more for concurrent turns.");
   return { maxConcurrentRuns: limit };
 }

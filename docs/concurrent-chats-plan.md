@@ -56,3 +56,11 @@ A running agent does not prevent creating or browsing another chat. Independent 
 ## Implementation guidance
 
 Inspect the current renderer, main-process handlers, run service, connector state, and worktree manager before changing behavior. Other workflow work may be in progress. Implement and verify each section in its own small commit; preserve unrelated changes. This document is a plan, not authorization to remove all busy checks indiscriminately.
+
+
+## Implemented
+
+- Navigation and drafts: New chat, project selection, mode switches and conversation switching stay available while a run or workflow continues. Each conversation keeps its draft, attachment, edit setting and time limit by key, and a full scheduler disables Send with an explanation instead of blocking the draft.
+- Scoped activity: streamed messages, tool activity, errors and completion stay keyed by their own run, Stop targets the selected conversation's turn, the sidebar marks a running chat or a new reply, and a new empty chat reports how many other chats are working.
+- Concurrent execution: ordinary chats, graph agents and workflow steps share the run service's limit from Settings. Editing runs each create or lease their own worktree, worktree creation is queued per repository so Git commands cannot race, and Copilot connectors stay serialized.
+- Audits and coverage: mode, project, continuation, checkpoint, planning and Smart continuation no longer wait for an unrelated active run, while worktree actions, workflow starts and quitting stay exclusive. A failed launch releases only its own capacity and lease, and restore still marks interrupted runs as failed. `test/run-service.test.mjs` covers shared capacity, serialized connectors and Code runs without a leased worktree.

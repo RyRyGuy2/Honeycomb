@@ -1,5 +1,5 @@
 import type {
-  ChatPresetId, ChatProfile, CliProviderId, Connector, ConnectorStatus, ConversationContextSummary, DiffFile, HoneycombApi, ModelCatalog, ModelSelection, ProjectFolder, ProviderId, Run, RunStatus,
+  ChatPresetId, ChatProfile, CliProviderId, Connector, ConnectorStatus, ConversationContextSummary, DiffFile, HoneycombApi, ModelCatalog, ModelSelection, ProjectFolder, ProviderId, Run, RunCapacity, RunStatus,
   RunUsage, RunWorktree, SavedWorkflow, SidebarMenuRequest, WorkflowAgentStep, WorkflowDefinition, WorkflowGateStep, WorkflowRun, WorkflowRunStatus,
   SmartOrchestrator, SmartRunRequest, WorkflowPlanReply, WorkflowPlanRequest, WorkflowProviderId, WorkflowStep, WorkflowStepStatus, WorkspaceMode,
 } from "../shared/contracts.js";
@@ -200,6 +200,11 @@ let connectors: Connector[] = [
 ];
 const runs = new Map<string, Run>();
 const openActivity = new Set<string>();
+/** Chats whose background turn finished while another chat was selected. */
+const unreadChats = new Set<string>();
+/** The scheduler's limit, so a draft can explain why sending has to wait. */
+let capacity: RunCapacity | undefined;
+let capacityRequest: Promise<void> | undefined;
 
 type WorkflowView =
   | { kind: "solo" }
@@ -323,6 +328,30 @@ function activeRun() {
   return [...runs.values()].find((run) => run.status === "running" || run.status === "stopping");
 }
 
+/** The selected chat's own turn, so another chat's run never blocks or redirects this composer. */
+function selectedChatRun() {
+  return chatTurns().find((run) => run.status === "running" || run.status === "stopping");
+}
+
+/** Turns in other conversations, which keep working while this chat is selected. */
+function backgroundRuns() {
+  return [...runs.values()].filter((run) => (run.status === "running" || run.status === "stopping") &&
+    !run.workflowRunId && !run.workflowPlanner && conversationId(run) !== selectedChatId);
+}
+
+/** A chat's own running turn, for the sidebar's status. */
+function chatRun(id: string) {
+  return [...runs.values()].find((run) => conversationId(run) === id && (run.status === "running" || run.status === "stopping"));
+}
+
+function refreshCapacity() {
+  if (capacityRequest) return;
+  capacityRequest = api.runCapacity().then((value) => {
+    capacity = value;
+    renderControls();
+  }, () => undefined).finally(() => { capacityRequest = undefined; });
+}
+
 function projectChats(path = folder?.path, chats = chatHistory()) {
   return path ? chats.filter(({ first }) => runMode(first) === "code" && first.folder?.path === path) : [];
 }
@@ -349,11 +378,17 @@ function showError(error: unknown) {
 }
 
 function renderControls() {
-  const active = activeRun();
+  const active = selectedChatRun();
   const workflowActive = Boolean(active?.workflowRunId);
   const chatActive = workflowActive || active?.workflowPlanner ? undefined : active;
   const workflow = selectedChatWorkflow();
-  const busy = Boolean(active) || workflowsBusy() || starting || switchingMode || worktreeBusy;
+  const background = backgroundRuns();
+  // Navigation stays available while other chats work; only this chat's own turn blocks its composer.
+  const busy = Boolean(active) || starting || switchingMode || worktreeBusy;
+  const navigating = choosing || starting || switchingMode;
+  const smartBlocked = smartSelected && workflowsBusy();
+  // Smart keeps its own queue, so only a direct run has to wait for a slot.
+  const capacityFull = !active && !smartSelected && capacity !== undefined && capacity.active >= capacity.limit;
   const stop = get("stop-run", HTMLButtonElement);
   const providerId = chatProviderId();
   const provider = connectors.find((connector) => connector.id === providerId);
@@ -390,17 +425,18 @@ function renderControls() {
   smartMode.setAttribute("aria-pressed", String(smartSelected));
   smartMode.disabled = busy;
   providerField.disabled = (!smartSelected && Boolean(selectedChatId)) || busy;
-  projectPicker.disabled = choosing || busy;
+  projectPicker.disabled = navigating;
   for (const button of document.querySelectorAll<HTMLButtonElement>(".project-new-chat")) {
-    button.disabled = choosing || busy;
+    button.disabled = navigating;
   }
-  get("choose-folder", HTMLButtonElement).disabled = choosing || busy;
-  get("new-task", HTMLButtonElement).disabled = choosing || busy;
-  for (const button of modeButtons) button.disabled = choosing || busy;
+  get("choose-folder", HTMLButtonElement).disabled = navigating;
+  get("new-task", HTMLButtonElement).disabled = navigating;
+  for (const button of modeButtons) button.disabled = navigating;
   stop.hidden = workflow ? !isWorkflowInProgress(workflow) : !chatActive;
   stop.disabled = workflow ? workflowBusy || workflow.status === "stopping" : chatActive?.status === "stopping";
   stop.textContent = (workflow ?? chatActive)?.status === "stopping" ? "Stopping…" : workflow ? "Stop workflow" : "Stop run";
-  runButton.disabled = workflowInvocation ? busy || workflowBusy || choosing : needsProject || busy || choosing || !promptField.value.trim() ||
+  runButton.disabled = workflowInvocation ? busy || workflowBusy || navigating : needsProject || busy || navigating || smartBlocked || capacityFull ||
+    !promptField.value.trim() ||
     (smartSelected ? !isCliProvider(providerField.value) || modelPending || provider?.status !== "detected" || (modelRequired && !chatModelField.value)
       : webSigningIn || (!freebuff && (modelPending || provider?.status !== "detected" || (modelRequired && !chatModelField.value))));
   const freshFreebuff = document.querySelector<HTMLButtonElement>("[data-freebuff-fresh]");
@@ -408,12 +444,12 @@ function renderControls() {
   const canEdit = mode === "code" && (smartSelected || supportsWorktreeEditing(providerId));
   const editing = canEdit && draftKey !== undefined && editAccess.has(draftKey);
   get("composer-access").hidden = mode !== "code" || freebuff;
-  accessPicker.disabled = busy || choosing;
+  accessPicker.disabled = busy;
   accessPicker.title = canEdit ? "Choose whether to review or edit in a separate Git worktree." : "This connector supports read-only review in Honeycomb.";
   editAccessOption.disabled = !canEdit;
   accessPicker.value = editing ? "edit" : "review";
   get("composer-timeout-control").hidden = smartSelected || freebuff || Boolean(workflow) || !isCliProvider(providerId);
-  timeoutPicker.disabled = busy || choosing;
+  timeoutPicker.disabled = busy;
   get("composer-continuous-control").hidden = !smartSelected || freebuff || Boolean(workflow);
   continuousToggle.disabled = busy;
   continuousAcceptance.disabled = busy;
@@ -446,6 +482,12 @@ function renderControls() {
   if (!message && modelPending) message = saving ? `Saving ${provider?.name} model…` : `Loading ${provider?.name} models…`;
   if (!message && webSigningIn) message = "Finish signing in in the Copilot window.";
   if (!message && modelRequired && !chatModelField.value) message = providerId === "kilo" ? "Choose a verified free Kilo model in Connectors." : "Choose a model or enter a model ID in Connectors.";
+  if (!message && !smartSelected && capacity && capacity.active >= capacity.limit) {
+    message = `All ${capacity.limit} run ${capacity.limit === 1 ? "slot is" : "slots are"} in use. Your draft is kept; send it when a run finishes.`;
+  }
+  if (!message && !selectedChatId && background.length) {
+    message = `${countLabel(background.length, "other chat")} ${background.length === 1 ? "is" : "are"} still working in the background.`;
+  }
   if (!message && smartSelected) message = "Smart answers directly or proposes agents to save paid usage.";
   if (workflow?.smart) {
     const accepting = workflow.status === "running" || workflow.status === "waiting";
@@ -535,6 +577,7 @@ async function selectWorkspaceProject(
     folder = selection;
     if (!keepChat || startNew) selectedChatWorkflowId = undefined;
     if (!keepChat) selectedChatId = startNew ? undefined : chatId && chatTurns(chatId).length ? chatId : projectChats()[0]?.id;
+    if (selectedChatId) unreadChats.delete(selectedChatId);
     newProjectPath = selectedChatId ? undefined : selection.path;
     return true;
   } catch (error) {
@@ -622,10 +665,15 @@ function historyButton({ id, first, latest, count }: ChatSummary, select: () => 
   button.type = "button";
   button.title = first.prompt;
   if (id === selectedChatId && !selectedChatWorkflowId) button.setAttribute("aria-current", "true");
-  button.append(
-    element("span", "history-name", name),
-    element("span", "history-meta", `${first.providerName} · ${count} ${count === 1 ? "turn" : "turns"} · ${statusLabels[latest.status]}`),
-  );
+  const running = chatRun(id);
+  const unread = !running && unreadChats.has(id);
+  if (running) button.dataset.state = "running";
+  else if (unread) button.dataset.state = "unread";
+  const meta = element("span", "history-meta", `${first.providerName} · ${count} ${count === 1 ? "turn" : "turns"} · ${
+    running ? statusLabels[running.status] : unread ? "New reply" : statusLabels[latest.status]}`);
+  if (running) meta.dataset.state = "running";
+  else if (unread) meta.dataset.state = "unread";
+  button.append(element("span", "history-name", name), meta);
   button.addEventListener("click", select);
   bindSidebarMenu(button, "chat", id);
   return button;
@@ -1689,6 +1737,7 @@ function selectChat(id: string | undefined) {
   selectedChatWorkflowId = undefined;
   viewedFreebuffId = undefined;
   selectedChatId = id;
+  if (id) unreadChats.delete(id);
   renderChats();
 }
 
@@ -1706,7 +1755,7 @@ function renderWorkspaceMode() {
 }
 
 async function switchMode(next: WorkspaceMode) {
-  if (mode === next || switchingMode || choosing || starting || activeRun()) return;
+  if (mode === next || switchingMode || choosing || starting) return;
   switchingMode = true;
   renderControls();
   try {
@@ -1869,7 +1918,7 @@ function renderCatalog() {
       use.type = "button";
       use.addEventListener("click", async () => {
         if (mode !== "code") await switchMode("code");
-        if (mode !== "code" || starting || activeRun()) return;
+        if (mode !== "code" || starting) return;
         selectChat(undefined);
         providerField.value = "freecode";
         showView("chats");
@@ -1906,7 +1955,7 @@ function renderCatalog() {
     use.type = "button";
     use.addEventListener("click", async () => {
       if (mode !== "code") await switchMode("code");
-      if (mode !== "code" || starting || activeRun()) return;
+      if (mode !== "code" || starting) return;
       selectChat(undefined);
       providerField.value = "freebuff";
       showView("chats");
@@ -2258,7 +2307,7 @@ function saveChatConnection(event: SubmitEvent) {
 
 async function useInChat(id: ProviderId) {
   if (mode !== "chat") await switchMode("chat");
-  if (mode !== "chat" || activeRun() || starting) return;
+  if (mode !== "chat" || starting) return;
   selectChat(undefined);
   providerField.value = id;
   actionError = "";
@@ -2360,7 +2409,7 @@ function renderPlannerModels() {
 }
 
 function renderPlannerControls() {
-  const active = activeRun();
+  const active = [...runs.values()].find((run) => run.workflowPlanner && (run.status === "running" || run.status === "stopping"));
   const provider = plannerProvider.value;
   const loading = isPlannerProvider(provider) && Boolean(modelRequests[provider]);
   const stop = get("workflow-plan-stop", HTMLButtonElement);
@@ -2370,7 +2419,7 @@ function renderPlannerControls() {
   plannerModel.disabled = plannerBusy || loading || !provider;
   get("workflow-plan-send", HTMLButtonElement).disabled = plannerBusy || Boolean(active) ||
     loading || !provider || !plannerGoal.value.trim();
-  stop.hidden = !active?.workflowPlanner || Boolean(active.workflowRunId);
+  stop.hidden = !active;
   stop.disabled = active?.status === "stopping";
   const edit = get("workflow-plan-edit", HTMLButtonElement);
   edit.hidden = !plannerDraft;
@@ -2379,7 +2428,7 @@ function renderPlannerControls() {
   fresh.hidden = !plannerTurns.length;
   fresh.disabled = plannerBusy;
   status.textContent = plannerBusy ? "Planning your workflow…"
-    : active ? "Finish or stop the current run before planning."
+    : active ? "Finish or stop the planner before planning again."
     : !provider ? "Set up a connector to plan a workflow."
     : loading ? `Loading ${plannerProvider.selectedOptions[0]?.textContent ?? "connector"} models…`
     : isPlannerProvider(provider) ? modelCatalogs[provider]?.localError ?? "" : "";
@@ -2420,7 +2469,7 @@ function openWorkflowPlanner() {
 async function submitWorkflowPlan() {
   const providerId = plannerProvider.value;
   const prompt = plannerGoal.value.trim();
-  if (plannerBusy || activeRun() || !isPlannerProvider(providerId) || modelRequests[providerId] || !prompt) return;
+  if (plannerBusy || !isPlannerProvider(providerId) || modelRequests[providerId] || !prompt) return;
   if (prompt.length > plannerGoal.maxLength) {
     get("workflow-plan-status").textContent = `Keep the goal to ${plannerGoal.maxLength.toLocaleString()} characters.`;
     return;
@@ -2786,8 +2835,8 @@ async function openChatWorkflow(runId: string) {
   const record = workflowRuns.get(runId);
   const targetMode: WorkspaceMode = record?.folder ? "code" : "chat";
   if (mode !== targetMode) {
-    if (activeRun() || starting || switchingMode) {
-      showError(new Error("Stop the current run before opening this workflow."));
+    if (starting || switchingMode) {
+      showError(new Error("Wait for the current action before opening this workflow."));
       return;
     }
     await switchMode(targetMode);
@@ -3218,8 +3267,8 @@ function openGraphConversation(id: string) {
     showView("chats");
   };
   if (mode !== targetMode) {
-    if (activeRun() || starting || switchingMode) {
-      showError(new Error("Stop the current run before opening this graph session."));
+    if (starting || switchingMode) {
+      showError(new Error("Wait for the current action before opening this graph session."));
       return;
     }
     void switchMode(targetMode).then(() => { if (mode === targetMode) open(); });
@@ -4184,9 +4233,10 @@ get("agent-run-settings-form", HTMLFormElement).addEventListener("submit", (even
   status.dataset.error = "false";
   void api.saveAgentRunSettings({ maxConcurrentRuns: limit }).then((saved) => {
     showAgentRunSettings(saved);
+    refreshCapacity();
     status.textContent = saved.maxConcurrentRuns === 1
-      ? "Agent run settings saved. Agents run one at a time."
-      : `Agent run settings saved. Up to ${saved.maxConcurrentRuns} graph turns can run at once.`;
+      ? "Agent run settings saved. Turns run one at a time."
+      : `Agent run settings saved. Up to ${saved.maxConcurrentRuns} turns can run at once across chats and agents.`;
   }).catch((error) => {
     // A failed write leaves the effective limit unchanged; the field keeps the typed value for correction.
     status.textContent = actionMessage(error, "Could not save agent run settings.");
@@ -4417,7 +4467,7 @@ get("stop-run").addEventListener("click", async () => {
     await stopWorkflowRun(workflow);
     return;
   }
-  const run = activeRun();
+  const run = selectedChatRun();
   if (!run) return;
   try {
     await api.stopRun(run.id);
@@ -4566,6 +4616,7 @@ async function startTask() {
     showError(error);
   } finally {
     starting = false;
+    refreshCapacity();
     renderChats();
   }
 }
@@ -4757,6 +4808,12 @@ api.onRunChanged((run) => {
   const previous = runs.get(run.id);
   if (!previous?.finishedAt && run.finishedAt) void refreshCheckpoints();
   if (!remember(run)) return;
+  if (!previous || previous.status !== run.status) refreshCapacity();
+  // A turn that finishes in a chat the owner is not looking at leaves a mark in the sidebar.
+  if (!previous?.finishedAt && run.finishedAt && !run.workflowRunId && !run.workflowPlanner &&
+      conversationId(run) !== selectedChatId) {
+    unreadChats.add(conversationId(run));
+  }
   if (run.workflowRunId) scheduleGraphUpdate(run.workflowRunId);
   const inspected = currentWorkflowRun();
   if (previous?.status !== run.status && inspected?.status === "waiting" && inspected.smart && !inspected.smart.pending) renderWorkflowPanel();
@@ -4793,6 +4850,7 @@ api.getState().then((state) => {
   folder = state.folder;
   projects = state.projects;
   mode = state.mode === "chat" ? "chat" : "code";
+  capacity = state.capacity;
   refreshLatestFreebuff();
   for (const run of state.runs) remember(run);
   if (!get("settings").hidden) smartUi.renderUsage();
