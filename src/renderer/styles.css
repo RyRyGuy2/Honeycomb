@@ -914,6 +914,7 @@ body.resizing-details { cursor: col-resize; user-select: none; }
 .agent-graph-facts dd, .agent-graph-detail, .agent-graph-activity, .agent-graph-instructions { overflow-wrap: anywhere; }
 .agent-graph-capabilities summary { color: var(--muted); font-size: 12px; cursor: pointer; }
 .agent-graph-capabilities[open] summary { margin-bottom: 7px; }
+.agent-graph-replay { width: 100%; }
 .agent-graph-activity, .agent-graph-instructions { color: var(--muted); font-size: 12px; line-height: 1.5; white-space: pre-wrap; }
 .agent-graph-outline { display: grid; gap: 6px; }
 .agent-graph-outline button { text-align: left; }

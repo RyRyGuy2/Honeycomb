@@ -10,6 +10,7 @@ import type {
 import { placeGraphNodes } from "./workflow-graph.js";
 import { createAgentGraphLayoutPersistence } from "./graph-layout-persistence.js";
 import { CAPABILITY_PROVENANCE, graphCapabilityFacts, graphCapabilities, graphCapabilityNotes } from "../shared/graph-capabilities.js";
+import { graphReplay } from "../shared/graph-replay.js";
 
 const SVG = "http://www.w3.org/2000/svg";
 const CARD_WIDTH = 220;
@@ -199,6 +200,8 @@ export function createAgentGraphView(options: AgentGraphViewOptions) {
   let savedAgentIds: Set<string> | undefined;
   let layoutPersistence: ReturnType<typeof createAgentGraphLayoutPersistence> | undefined;
   let selected: { kind: "agent" | "edge"; id: string } | undefined;
+  /** Set while the record is being replayed instead of shown at its latest revision. */
+  let replayRevision: number | undefined;
   let connectionSource: string | undefined;
   let scale = 1;
   let x = 40;
@@ -1146,6 +1149,8 @@ export function createAgentGraphView(options: AgentGraphViewOptions) {
       if (!executionActive(execution)) {
         children.push(button("Delete this run record", () => void deleteExecution()));
       }
+      const replay = replaySection();
+      if (replay) children.push(replay);
       children.push(outlineSection());
       return children;
     }
@@ -1181,6 +1186,46 @@ export function createAgentGraphView(options: AgentGraphViewOptions) {
     }
     children.push(outlineSection());
     return children;
+  }
+
+  /** A recording only. Moving the slider never starts, resumes, or re-sends anything. */
+  function replaySection() {
+    if (!execution || execution.revision < 2) return undefined;
+    const section = element("section", "agent-graph-inspector-section");
+    section.append(element("h3", "", "Recorded replay"));
+    const range = element("input", "agent-graph-replay");
+    range.type = "range";
+    range.min = "1";
+    range.max = String(execution.revision);
+    range.step = "1";
+    range.value = String(replayRevision ?? execution.revision);
+    range.setAttribute("aria-label", "Replay revision");
+    const summary = element("p", "agent-graph-note");
+    const entries = element("ol", "agent-graph-events");
+    const missing = element("p", "agent-graph-note");
+    function paint(revision: number | undefined) {
+      if (!execution) return;
+      const frame = graphReplay(execution, revision);
+      range.value = String(frame.revision);
+      summary.textContent = `Revision ${frame.revision} of ${execution.revision}. Recorded: ${frame.attempts.length} `
+        + `${frame.attempts.length === 1 ? "attempt" : "attempts"}, ${frame.messages.length} `
+        + `${frame.messages.length === 1 ? "message" : "messages"}, ${frame.approvals.length} `
+        + `${frame.approvals.length === 1 ? "approval" : "approvals"}. Nothing is started by replaying.`;
+      entries.replaceChildren(...frame.events.slice(-MAX_EVENTS).reverse().map((entry) =>
+        element("li", "", `${new Date(entry.at).toLocaleTimeString()} · ${entry.text}`)));
+      missing.textContent = `Not replayed: ${frame.missing.join("; ")}.`;
+    }
+    range.addEventListener("input", () => {
+      replayRevision = Number(range.value);
+      paint(replayRevision);
+    });
+    const latest = button("Show latest", () => {
+      replayRevision = undefined;
+      paint(undefined);
+    });
+    paint(replayRevision);
+    section.append(range, latest, summary, entries, missing);
+    return section;
   }
 
   /** A list alternative to the canvas, so every agent and relationship stays reachable by keyboard. */
@@ -1447,6 +1492,7 @@ export function createAgentGraphView(options: AgentGraphViewOptions) {
 
   function resetViewState() {
     selected = undefined;
+    replayRevision = undefined;
     connectionSource = undefined;
     connectHint.textContent = "";
     undoStack.length = 0;
