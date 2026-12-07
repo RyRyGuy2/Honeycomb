@@ -9,7 +9,7 @@ import { checkProvider, providerEnvironment, providers } from "../providers/inde
 import { parseEffort, streamCodexChat, streamCodexEdit, streamHeadlessCli, streamOpenCodeChat, streamOpenCodeEdit, streamProvider } from "../providers/stream.js";
 import type { StreamEvent } from "../providers/stream.js";
 import type { ProviderAdapter, ProviderUsageEvent } from "../providers/types.js";
-import { MAX_PARALLEL_AGENT_RUNS } from "../shared/agent-runs.js";
+import { isConcurrencyLimit } from "../shared/agent-runs.js";
 import type {
   CliProviderId, FinishedRunStatus, FreebuffContext, ProjectFolder, Run, RunEventData, RunUsage, WorktreeState,
 } from "../shared/contracts.js";
@@ -102,19 +102,24 @@ export function createRunService(
   let dispatching = false;
   let closing = false;
 
-  /** The owner's limit counts only when it is a whole number inside the supported range. */
+  /** The owner's limit counts only when it is a positive safe integer; anything else keeps one turn. */
   function parallelLimit() {
     const configured = options.parallelRuns?.() ?? 1;
-    return Number.isSafeInteger(configured) && configured >= 1 ? Math.min(configured, MAX_PARALLEL_AGENT_RUNS) : 1;
+    return isConcurrencyLimit(configured) ? configured : 1;
   }
 
-  /** Only graph agents may use the raised limit; every other caller keeps the existing one. */
+  /** Only graph agents may use the owner's limit; every other caller keeps the existing one. */
   function limitFor(payload: Record<string, unknown> | undefined) {
     return typeof payload?.graphExecutionId === "string" ? Math.max(maxActiveRuns, parallelLimit()) : maxActiveRuns;
   }
 
+  /**
+   * An explicit per-connector limit is a provider restriction, so the owner's limit never raises it.
+   * Graph agents without one share the owner's limit.
+   */
   function providerLimitFor(payload: Record<string, unknown> | undefined) {
-    return typeof payload?.graphExecutionId === "string" ? Math.max(maxRunsPerProvider, limitFor(payload)) : maxRunsPerProvider;
+    if (typeof payload?.graphExecutionId === "string" && options.maxRunsPerProvider === undefined) return limitFor(payload);
+    return maxRunsPerProvider;
   }
 
   function canShareActiveRuns(payload: Record<string, unknown> | undefined) {
@@ -591,6 +596,10 @@ export function createRunService(
     },
     hasActiveRun() {
       return active.size > 0;
+    },
+    /** Admits queued requests that now fit, for example after the owner raises the agent run limit. */
+    wake() {
+      drain();
     },
     /** Internal admission queue; a resolved ID has started, while an aborted request never starts. */
     schedule(folder: ProjectFolder | undefined, request: unknown, signal?: AbortSignal, attachedFreebuff?: FreebuffContext): Promise<string> {

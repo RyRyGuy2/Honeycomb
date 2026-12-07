@@ -1115,7 +1115,7 @@ export function createAgentGraphView(options: AgentGraphViewOptions) {
     }
     const name = textInput(definition.name, { "graph-field": "name" }, 80);
     const description = textInput(definition.description, { "graph-field": "description" }, 400);
-    const concurrency = numberInput(definition.policies.maxConcurrentAgents, { "graph-field": "maxConcurrentAgents" }, 1, 100);
+    const concurrency = numberInput(definition.policies.maxConcurrentAgents, { "graph-field": "maxConcurrentAgents" }, 1, Number.MAX_SAFE_INTEGER);
     const tasks = numberInput(definition.policies.maxTasks, { "graph-field": "maxTasks" }, 1, 1000);
     const messages = numberInput(definition.policies.maxMessages, { "graph-field": "maxMessages" }, 1, 1000);
     const approve = element("input");
@@ -1524,7 +1524,7 @@ export function createAgentGraphView(options: AgentGraphViewOptions) {
       } else if (fieldName === "maxConcurrentAgents" || fieldName === "maxTasks" || fieldName === "maxMessages") {
         const value = Number.parseInt(target.value, 10);
         if (!Number.isFinite(value)) return;
-        const limits = { maxConcurrentAgents: [1, 100], maxTasks: [1, 1000], maxMessages: [1, 1000] } as const;
+        const limits = { maxConcurrentAgents: [1, Number.MAX_SAFE_INTEGER], maxTasks: [1, 1000], maxMessages: [1, 1000] } as const;
         const [min, max] = limits[fieldName];
         editUndo(`graph:${fieldName}`);
         definition = {
