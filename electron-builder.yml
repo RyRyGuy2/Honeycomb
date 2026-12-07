@@ -5,8 +5,6 @@ directories:
 files:
   - dist/**/*
   - '!dist/build/**/*'
-  # The PWA's intermediate TypeScript output is not shipped; dist/remote-web is.
-  - '!dist/pwa/**/*'
   - package.json
 asar: true
 asarUnpack:

@@ -477,58 +477,6 @@
           <p id="agent-run-settings-status" class="chat-status" role="status"></p>
         </form>
       </section>
-      <section class="connector-card" aria-labelledby="remote-title">
-        <h2 id="remote-title">Remote access</h2>
-        <p class="connector-note" id="remote-description">Control this computer’s agents from a phone. The computer stays the execution host: it must be on, awake, online and running Honeycomb. Providers, credentials, repositories and worktrees never leave it.</p>
-        <form id="remote-settings-form">
-          <label class="model-field" for="remote-origin">Phone app address
-            <input id="remote-origin" class="connector-input" maxlength="500" placeholder="https://owner.github.io" aria-describedby="remote-origin-help">
-          </label>
-          <p id="remote-origin-help" class="connector-note">The address the phone app is served from. It is the only browser origin allowed to reach this computer.</p>
-          <label class="model-field" for="remote-endpoint">Address phones should use
-            <input id="remote-endpoint" class="connector-input" maxlength="500" placeholder="https://my-pc.tailnet.ts.net" aria-describedby="remote-endpoint-help">
-          </label>
-          <p id="remote-endpoint-help" class="connector-note">A Tailscale Serve name or a named Cloudflare Tunnel address. Without one, this computer is only reachable on the local network.</p>
-          <label class="model-field" for="remote-port">Local port
-            <input id="remote-port" class="connector-input" type="number" min="1024" max="65535" step="1" value="47823" inputmode="numeric" aria-describedby="remote-port-help">
-          </label>
-          <p id="remote-port-help" class="connector-note">Honeycomb listens on 127.0.0.1 only, and the forwarding path reaches that port. Change the port here only if it is already in use.</p>
-          <button type="submit" class="button button-primary">Save Remote access settings</button>
-          <p id="remote-settings-status" class="chat-status" role="status"></p>
-        </form>
-        <div class="workflow-actions">
-          <button type="button" id="remote-enable" class="button button-primary">Enable Remote access</button>
-          <button type="button" id="remote-disable" class="button button-danger" hidden>Disable Remote access</button>
-        </div>
-        <p id="remote-status-line" class="chat-status" role="status"></p>
-        <dl id="remote-status-details" class="connector-note"></dl>
-        <div id="remote-pairing" hidden>
-          <h3 class="connector-note">Pair a phone</h3>
-          <button type="button" id="remote-create-offer" class="button">Create a pairing link</button>
-          <p id="remote-offer-status" class="chat-status" role="status"></p>
-          <div id="remote-offer-result" hidden>
-            <label class="model-field" for="remote-offer-url">Open this link on the phone
-              <input id="remote-offer-url" class="connector-input" readonly>
-            </label>
-            <p class="connector-note">The link contains a one-time secret. Compare this code on both screens before approving:
-              <strong id="remote-offer-code"></strong></p>
-            <button type="button" id="remote-copy-offer" class="button">Copy link</button>
-          </div>
-        </div>
-        <div id="remote-claims" hidden>
-          <h3 class="connector-note">Waiting for approval</h3>
-          <div id="remote-claim-list"></div>
-        </div>
-        <div id="remote-devices" hidden>
-          <h3 class="connector-note">Paired phones</h3>
-          <div id="remote-device-list"></div>
-        </div>
-        <div id="remote-actions" hidden>
-          <h3 class="connector-note">Recent remote activity</h3>
-          <ul id="remote-action-list" class="connector-note"></ul>
-        </div>
-        <p class="connector-note">A phone that is granted access approves its own routine actions. Disabling Remote access stops the listener and closes phones without cancelling work this computer already accepted.</p>
-      </section>
       <section class="connector-card" aria-labelledby="factory-reset-title">
         <h2 id="factory-reset-title">Factory reset</h2>
         <p class="connector-note" id="factory-reset-description">Clear Honeycomb’s local history, saved workflows, project list, connectors, and Copilot Web sign-in. Project files and Git worktrees stay on disk.</p>

@@ -685,16 +685,6 @@ export interface IpcCalls {
   "freebuff-terminal-input": (request: { id: string; data: string; enter: boolean }) => void;
   "resize-freebuff-terminal": (request: { id: string; cols: number; rows: number }) => void;
   "close-freebuff-terminal": (id: string) => void;
-  "remote-settings": () => import("./remote-contracts.js").RemoteAccessSettings;
-  "save-remote-settings": (settings: unknown) => import("./remote-contracts.js").RemoteAccessSettings;
-  "remote-status": () => import("./remote-contracts.js").RemoteAccessStatus;
-  "enable-remote": () => import("./remote-contracts.js").RemoteAccessStatus;
-  "disable-remote": () => import("./remote-contracts.js").RemoteAccessStatus;
-  "remote-pairing-offer": () => import("./remote-contracts.js").RemotePairingOffer;
-  "remote-approve-claim": (request: { claimId: string; grants: import("./remote-contracts.js").RemoteGrants }) => import("./remote-contracts.js").RemoteDeviceSummary;
-  "remote-reject-claim": (claimId: string) => boolean;
-  "remote-revoke": (deviceId: string) => boolean;
-  "remote-set-grants": (request: { deviceId: string; grants: import("./remote-contracts.js").RemoteGrants }) => import("./remote-contracts.js").RemoteDeviceSummary;
 }
 
 type Invoke<Channel extends keyof IpcCalls> =
@@ -807,16 +797,6 @@ export interface HoneycombApi {
   freebuffTerminalInput: Invoke<"freebuff-terminal-input">;
   resizeFreebuffTerminal: Invoke<"resize-freebuff-terminal">;
   closeFreebuffTerminal: Invoke<"close-freebuff-terminal">;
-  remoteSettings: Invoke<"remote-settings">;
-  saveRemoteSettings: Invoke<"save-remote-settings">;
-  remoteStatus: Invoke<"remote-status">;
-  enableRemote: Invoke<"enable-remote">;
-  disableRemote: Invoke<"disable-remote">;
-  remotePairingOffer: Invoke<"remote-pairing-offer">;
-  remoteApproveClaim: Invoke<"remote-approve-claim">;
-  remoteRejectClaim: Invoke<"remote-reject-claim">;
-  remoteRevoke: Invoke<"remote-revoke">;
-  remoteSetGrants: Invoke<"remote-set-grants">;
   onFreebuffTerminal(callback: (event: FreebuffTerminalEvent) => void): () => void;
   onRunChanged(callback: (run: Run) => void): () => void;
   onWorkflowChanged(callback: (change: WorkflowChange) => void): () => void;

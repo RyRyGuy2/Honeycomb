@@ -14,10 +14,8 @@
   "main": "dist/main/index.js",
   "scripts": {
     "start": "npm run build && electron .",
-    "build": "tsc && node dist/build/copy-renderer-assets.js && npm run build:pwa",
+    "build": "tsc && node dist/build/copy-renderer-assets.js",
     "typecheck": "tsc --noEmit",
-    "typecheck:pwa": "tsc -p pwa/tsconfig.json --noEmit",
-    "build:pwa": "node scripts/build-pwa.mjs",
     "test": "npm run build && node --test",
     "pack:win": "npm run build && electron-builder --win --x64 --dir --publish never",
     "dist:win": "npm run build && electron-builder --win --x64 --publish never"
