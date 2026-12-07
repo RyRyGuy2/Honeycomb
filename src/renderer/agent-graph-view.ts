@@ -9,6 +9,7 @@ import type {
 } from "../shared/agent-graph.js";
 import { placeGraphNodes } from "./workflow-graph.js";
 import { createAgentGraphLayoutPersistence } from "./graph-layout-persistence.js";
+import { CAPABILITY_PROVENANCE, graphCapabilityFacts, graphCapabilities, graphCapabilityNotes } from "../shared/graph-capabilities.js";
 
 const SVG = "http://www.w3.org/2000/svg";
 const CARD_WIDTH = 220;
@@ -918,8 +919,13 @@ export function createAgentGraphView(options: AgentGraphViewOptions) {
       editLabel,
       field("Instructions", instructions, `Up to 4,000 characters. Task text is added when this agent runs.`),
     ];
-    if (agent.providerId === "freebuff") {
-      children.push(element("p", "workflow-note", "Freebuff remains a manual handoff. Graph-native execution cannot run this agent."));
+    if (agent.providerId) {
+      for (const note of graphCapabilityNotes(agent)) children.push(element("p", "workflow-note", note));
+      const details = element("details", "agent-graph-capabilities");
+      details.append(element("summary", "", "What this connector can do"));
+      details.append(factList(graphCapabilityFacts(graphCapabilities(agent.providerId))));
+      details.append(element("p", "agent-graph-note", CAPABILITY_PROVENANCE));
+      children.push(details);
     }
     if (live) {
       children.push(element("p", "workflow-note", "Changes apply to future turns. A running turn keeps its prompt and permissions."));

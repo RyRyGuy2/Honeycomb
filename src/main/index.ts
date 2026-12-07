@@ -86,6 +86,7 @@ const RENDERER_ASSETS = new Map<string, readonly [filename: string, contentType:
   ["/shared/workflows.js", ["../shared/workflows.js", "text/javascript"]],
   ["/shared/workflow-graph.js", ["../shared/workflow-graph.js", "text/javascript"]],
   ["/shared/agent-graph.js", ["../shared/agent-graph.js", "text/javascript"]],
+  ["/shared/graph-capabilities.js", ["../shared/graph-capabilities.js", "text/javascript"]],
   ["/shared/agent-runs.js", ["../shared/agent-runs.js", "text/javascript"]],
   ["/shared/provider-usage.js", ["../shared/provider-usage.js", "text/javascript"]],
   ["/shared/free-agents.js", ["../shared/free-agents.js", "text/javascript"]],
