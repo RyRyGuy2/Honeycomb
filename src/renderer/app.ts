@@ -4138,9 +4138,16 @@ get("commit-settings-form", HTMLFormElement).addEventListener("submit", (event) 
 });
 let agentRunSettings: AgentRunSettings | undefined;
 let agentRunSettingsBusy = false;
+function showAgentRunLimitError(message: string) {
+  const error = get("agent-run-limit-error");
+  error.textContent = message;
+  error.hidden = !message;
+  get("agent-run-limit", HTMLInputElement).setAttribute("aria-invalid", message ? "true" : "false");
+}
 function showAgentRunSettings(saved: AgentRunSettings) {
   agentRunSettings = saved;
-  get("agent-run-limit", HTMLSelectElement).value = String(saved.maxConcurrentRuns);
+  get("agent-run-limit", HTMLInputElement).value = String(saved.maxConcurrentRuns);
+  showAgentRunLimitError("");
 }
 function loadAgentRunSettings() {
   if (agentRunSettings || agentRunSettingsBusy) return;
@@ -4152,17 +4159,26 @@ function loadAgentRunSettings() {
 get("agent-run-settings-form", HTMLFormElement).addEventListener("submit", (event) => {
   event.preventDefault();
   if (agentRunSettingsBusy) return;
-  agentRunSettingsBusy = true;
   const status = get("agent-run-settings-status");
+  const input = get("agent-run-limit", HTMLInputElement);
+  const raw = input.value.trim();
+  const limit = Number(raw);
+  if (!/^\d+$/.test(raw) || !Number.isSafeInteger(limit) || limit < 1) {
+    showAgentRunLimitError("Enter a whole number of 1 or more.");
+    input.focus();
+    return;
+  }
+  showAgentRunLimitError("");
+  agentRunSettingsBusy = true;
   status.textContent = "Saving…";
   status.dataset.error = "false";
-  const limit = Number(get("agent-run-limit", HTMLSelectElement).value);
   void api.saveAgentRunSettings({ maxConcurrentRuns: limit }).then((saved) => {
     showAgentRunSettings(saved);
     status.textContent = saved.maxConcurrentRuns === 1
       ? "Agent run settings saved. Agents run one at a time."
-      : `Agent run settings saved. Up to ${saved.maxConcurrentRuns} graph agents can overlap.`;
+      : `Agent run settings saved. Up to ${saved.maxConcurrentRuns} graph turns can run at once.`;
   }).catch((error) => {
+    // A failed write leaves the effective limit unchanged; the field keeps the typed value for correction.
     status.textContent = actionMessage(error, "Could not save agent run settings.");
     status.dataset.error = "true";
   }).finally(() => { agentRunSettingsBusy = false; });

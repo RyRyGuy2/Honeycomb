@@ -1,3 +1,4 @@
+import { isConcurrencyLimit } from "./agent-runs.js";
 import type { ProjectFolder, ProviderId, Run, RunUsage, WorkflowDefinition, WorkflowProviderId, WorkspaceMode } from "./contracts.js";
 import { CLI_PROVIDER_IDS } from "./contracts.js";
 import { supportsWorktreeEditing } from "./editing.js";
@@ -202,6 +203,11 @@ function id(value: unknown, label: string) {
   return value;
 }
 
+function concurrencyLimit(value: unknown, label: string) {
+  if (!isConcurrencyLimit(value)) throw new Error(`${label} must be a whole number of 1 or more.`);
+  return value;
+}
+
 function integer(value: unknown, label: string, min: number, max: number) {
   if (typeof value !== "number" || !Number.isInteger(value) || value < min || value > max) {
     throw new Error(`${label} must be between ${min} and ${max}.`);
@@ -293,7 +299,7 @@ export function validateGraph(value: unknown): GraphDefinition {
   }
   return { version: GRAPH_VERSION, id: id(root.id, "Graph id"), name: text(root.name, "Graph name", 80, true),
     description: text(root.description, "Graph description", 400), agents, edges,
-    policies: { maxConcurrentAgents: integer(policy.maxConcurrentAgents, "Concurrency limit", 1, 100),
+    policies: { maxConcurrentAgents: concurrencyLimit(policy.maxConcurrentAgents, "Concurrency limit"),
       maxTasks: integer(policy.maxTasks, "Task limit", 1, 1_000), maxMessages, approveDelegations },
     ...(legacy ? { legacy } : {}) };
 }

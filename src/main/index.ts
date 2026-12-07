@@ -45,7 +45,7 @@ import { createWorkflowRunStore } from "../service/workflow-runs.js";
 import { createWorkflowStore } from "../service/workflows.js";
 import { createWorkspaceStore } from "../service/workspace.js";
 import { createWorktreeManager, samePath } from "../service/worktree.js";
-import { parseAgentRunSettings } from "../shared/agent-runs.js";
+import { parseAgentRunSettings, validateAgentRunSettings } from "../shared/agent-runs.js";
 import { parseCommitSettings } from "../shared/commit-attribution.js";
 import type { CliProviderId, FreebuffContext, GraphChange, IpcCalls, ProjectFolder, Run, SmartRunRequest, SmartSettings, WorkflowChange, WorkflowDefinition, WorkspaceMode } from "../shared/contracts.js";
 import { CLI_PROVIDER_IDS } from "../shared/contracts.js";
@@ -1367,7 +1367,7 @@ function registerHandlers() {
   });
   handle("agent-run-settings", () => agentRunSettings);
   handle("save-agent-run-settings", async (value) => {
-    const settings = parseAgentRunSettings(value);
+    const settings = validateAgentRunSettings(value);
     const file = agentRunSettingsPath();
     const op = settingsWrites.then(async () => {
       await mkdir(app.getPath("userData"), { recursive: true });
@@ -1377,6 +1377,8 @@ function registerHandlers() {
     });
     settingsWrites = op.catch(() => undefined);
     await op;
+    // Only a persisted limit is published; raising it admits queued turns that now fit.
+    runs.wake();
     return settings;
   });
   handle("connector-quotas", (force) => Promise.all(
