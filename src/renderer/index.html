@@ -488,7 +488,7 @@
           <label class="model-field" for="remote-endpoint">Address phones should use
             <input id="remote-endpoint" class="connector-input" maxlength="500" placeholder="https://my-pc.tailnet.ts.net" aria-describedby="remote-endpoint-help">
           </label>
-          <p id="remote-endpoint-help" class="connector-note">A Tailscale Serve name or a named Cloudflare Tunnel address. Without one, this computer is only reachable on the local network.</p>
+          <p id="remote-endpoint-help" class="connector-note">A Tailscale Serve name or a named Cloudflare Tunnel address. Without forwarding, only a browser on this computer can connect.</p>
           <label class="model-field" for="remote-port">Local port
             <input id="remote-port" class="connector-input" type="number" min="1024" max="65535" step="1" value="47823" inputmode="numeric" aria-describedby="remote-port-help">
           </label>
@@ -497,9 +497,12 @@
           <p id="remote-settings-status" class="chat-status" role="status"></p>
         </form>
         <div class="workflow-actions">
+          <button type="button" id="remote-local-test" class="button">Test on this computer</button>
+          <button type="button" id="remote-refresh" class="button">Refresh connections</button>
           <button type="button" id="remote-enable" class="button button-primary">Enable Remote access</button>
           <button type="button" id="remote-disable" class="button button-danger" hidden>Disable Remote access</button>
         </div>
+        <p class="connector-note">Test on this computer opens the phone app in your browser at 127.0.0.1. No tunnel or app address is needed. Compare the pairing code and approve this browser below. This uses your real agents and projects; saved connection settings stay unchanged.</p>
         <p id="remote-status-line" class="chat-status" role="status"></p>
         <dl id="remote-status-details" class="connector-note"></dl>
         <div id="remote-pairing" hidden>

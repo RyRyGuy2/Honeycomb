@@ -33,6 +33,22 @@ This document describes what is implemented in this repository and what is not.
 
 ## Connection modes
 
+### Test in a browser on the PC
+
+1. Run `npm start` from the updated checkout.
+2. Open **Settings → Remote access → Test on this computer**. No app address or tunnel is required. Honeycomb enables its real loopback gateway and opens a local pairing link in your default browser.
+3. In the browser, choose a device name and pair. Return to Honeycomb, compare the code, select projects/access level, and approve the browser.
+4. Use the browser as the remote client to start tasks, follow replies, and review changes. These are real agents and repositories, not simulated data; normal provider usage applies.
+5. Keep Honeycomb running. Use **Disable Remote access** when finished; accepted work is not cancelled.
+
+The URL is `http://127.0.0.1:<port>` (default 47823), which supports the browser's localhost secure-context APIs. The pairing link selects the actual listening port and uses the local app even if a Pages address or tunnel is already saved. Saved app/tunnel settings are preserved. If the port is occupied, choose a free local port and save before starting.
+
+If a new pairing request is not visible when you return to Honeycomb, click **Refresh connections**. To repeat the automated localhost checks without running any provider tasks, run `npm run test:remote:local`.
+
+This checks the PWA, pairing and real PC services on one machine. It does not test phone networking: a phone's localhost points to the phone itself. Use a supported HTTPS forwarding path for an actual phone test. Existing configured tunnels may still forward to the gateway while it is enabled; the local test does not manage or stop those tunnels.
+
+### Connect from a phone
+
 The gateway always listens on loopback. Reaching it from a phone needs a forwarding path, which the owner configures; Honeycomb never changes router or firewall rules.
 
 | Mode | What it needs | Stability |
@@ -76,10 +92,11 @@ The phone takes an authorized snapshot first and subscribes from its watermark, 
 
 ## Verification status
 
-Checked in this repository:
+Available automated checks:
 
 - `npm run typecheck`, `npm run typecheck:pwa`
 - `npm test`, including `test/remote-devices.test.mjs`, `test/remote-protocol.test.mjs` and `test/remote-gateway.test.mjs`, which pair a real key over the real HTTP routes, then check grant enforcement, revocation, idempotent retry, internal-field refusal, stale apply tokens and the pairing-link shape.
+- `npm run test:remote:local` checks bundled local assets, pairing-field prefill and preservation during submission, approval/authentication, view-only grants, revocation, saved-setting preservation, actual listening-port selection and missing-build errors. These local-path checks pass; the broader remote suite still has outstanding fixture/protocol-test failures, so this is not a release-wide pass.
 
 Not verified, and required before calling this release complete:
 

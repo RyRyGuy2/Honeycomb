@@ -33,7 +33,7 @@ interface AppState {
 
 type Route =
   | { name: "tabs" }
-  | { name: "pair"; computerId?: string; endpoint?: string; secret?: string }
+  | { name: "pair"; computerId?: string; endpoint?: string; secret?: string; deviceName?: string }
   | { name: "chat"; conversationId: string }
   | { name: "execution"; id: string }
   | { name: "review"; worktreeId: string };
@@ -204,6 +204,7 @@ async function withBusy<T>(key: string, run: () => Promise<T>, fallback: string)
 /* ------------------------------------------------------------------ pairing */
 
 function pairScreen() {
+  const pairing = state.route.name === "pair" ? state.route : undefined;
   const container = node("div", "section");
   container.append(
     node("h2", "section-title", "Pair this phone"),
@@ -211,7 +212,7 @@ function pairScreen() {
       { textContent: "On your computer, open Honeycomb and choose Settings, then Remote access. Enable it and create a pairing link, then scan it with this phone." }),
   );
   const form = node("form", "card");
-  const fields: Array<[string, string, string]> = [
+  const fields: Array<["endpoint" | "secret" | "deviceName", string, string]> = [
     ["endpoint", "Computer address", identity ? "" : "https://my-pc.tailnet.ts.net"],
     ["secret", "Pairing secret", ""],
     ["deviceName", "Name for this phone", ""],
@@ -225,38 +226,42 @@ function pairScreen() {
     input.placeholder = placeholder;
     input.autocomplete = "off";
     input.spellcheck = false;
-    if (name === "deviceName") input.value = "My phone";
+    input.value = pairing?.[name] ?? (name === "deviceName" ? "My phone" : "");
+    input.disabled = state.busy.has("pair");
+    input.addEventListener("input", () => {
+      if (state.route.name === "pair") state.route[name] = input.value;
+    });
     inputs.set(name, input);
     field.append(input);
     form.append(field);
   }
-  const status = node("p", "notice");
+  const status = node("p", "notice", state.busy.has("pair") ? "Requesting pairing..." : "");
   const submit = node("button", "button button-primary button-block", "Pair with this computer");
   submit.type = "submit";
+  submit.disabled = state.busy.has("pair");
   form.append(submit, status);
   form.addEventListener("submit", (event) => {
     event.preventDefault();
+    const endpoint = inputs.get("endpoint")!.value.trim();
+    const secret = inputs.get("secret")!.value.trim();
+    const deviceName = inputs.get("deviceName")!.value.trim();
+    if (!/^https:\/\//.test(endpoint) && !/^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(endpoint)) {
+      status.textContent = "Enter the https:// address of the computer running Honeycomb.";
+      status.classList.add("notice-error");
+      return;
+    }
+    if (!secret) {
+      status.textContent = "Paste the pairing secret from the QR link.";
+      status.classList.add("notice-error");
+      return;
+    }
+    if (!deviceName) {
+      status.textContent = "Give this phone a name so the computer can recognize it.";
+      status.classList.add("notice-error");
+      return;
+    }
+    status.classList.remove("notice-error");
     void withBusy("pair", async () => {
-      const endpoint = inputs.get("endpoint")!.value.trim();
-      const secret = inputs.get("secret")!.value.trim();
-      const deviceName = inputs.get("deviceName")!.value.trim();
-      if (!/^https:\/\//.test(endpoint) && !/^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(endpoint)) {
-        status.textContent = "Enter the https:// address of the computer running Honeycomb.";
-        status.classList.add("notice-error");
-        return;
-      }
-      if (!secret) {
-        status.textContent = "Paste the pairing secret from the QR link.";
-        status.classList.add("notice-error");
-        return;
-      }
-      if (!deviceName) {
-        status.textContent = "Give this phone a name so the computer can recognize it.";
-        status.classList.add("notice-error");
-        return;
-      }
-      status.classList.remove("notice-error");
-      status.textContent = "Creating a device key…";
       const key = await createDeviceKey();
       const claimed = await fetch(`${endpoint.replace(/\/+$/, "")}/remote/v1/pair/claim`, {
         method: "POST",
@@ -280,6 +285,7 @@ function pairScreen() {
       };
       identity = stored;
       await saveIdentity(stored);
+      if (state.route.name === "pair") state.route.secret = undefined;
       // The comparison screen is rendered from state, so a re-render keeps it.
       state.pendingClaim = {
         claimId: claimed.claimId, receipt: claimed.receipt,
@@ -1290,6 +1296,12 @@ function parseHash(): { route: Route } {
 }
 
 async function boot() {
+  const parsed = parseHash();
+  if (parsed.route.name === "pair") {
+    state.route = parsed.route;
+    // Keep fields only in memory; clear the secret before awaiting browser storage.
+    history.replaceState(null, "", `${location.pathname}${location.search}`);
+  }
   for (const tab of document.querySelectorAll<HTMLElement>(".tab")) {
     tab.addEventListener("click", () => {
       state.tab = tab.dataset.tab as Tab;
@@ -1302,15 +1314,8 @@ async function boot() {
   const drafts = await loadDrafts();
   for (const draft of drafts) state.drafts.set(draft.id, draft.text);
   identity = await loadIdentity();
-  const parsed = parseHash();
   if (parsed.route.name === "pair") {
-    state.route = parsed.route;
     render();
-    // The secret is cleared from the address bar at once; it is never logged.
-    history.replaceState(null, "", location.pathname);
-    const endpoint = parsed.route.endpoint;
-    const field = document.querySelector<HTMLInputElement>('input[name="endpoint"]');
-    if (field && endpoint) field.value = endpoint;
     return;
   }
   render();

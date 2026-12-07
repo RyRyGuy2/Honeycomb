@@ -41,7 +41,7 @@ export function pairingChallengeBytes(fields: {
 }) {
   // ASCII-only by construction; each field is length-prefixed so a value cannot
   // spill into the next field.
-  const parts = [
+  const parts: Array<[string, string]> = [
     ["honeycomb-remote", "1"],
     ["purpose", fields.purpose],
     ["protocol", String(fields.protocolVersion)],
@@ -89,7 +89,7 @@ interface Session {
 }
 
 export interface RemoteDeviceAuthority {
-  computerId(): string;
+  computerId(): Promise<string>;
   /** Opens a one-time invitation. Returns the secret the QR carries; it is never stored. */
   createInvitation(): { secret: string; code: string; expiresAt: string };
   invitationStatus(): { open: boolean; code?: string; expiresAt?: string };

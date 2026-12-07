@@ -691,6 +691,7 @@ export interface IpcCalls {
   "enable-remote": () => import("./remote-contracts.js").RemoteAccessStatus;
   "disable-remote": () => import("./remote-contracts.js").RemoteAccessStatus;
   "remote-pairing-offer": () => import("./remote-contracts.js").RemotePairingOffer;
+  "remote-local-pairing-offer": () => import("./remote-contracts.js").RemotePairingOffer;
   "remote-approve-claim": (request: { claimId: string; grants: import("./remote-contracts.js").RemoteGrants }) => import("./remote-contracts.js").RemoteDeviceSummary;
   "remote-reject-claim": (claimId: string) => boolean;
   "remote-revoke": (deviceId: string) => boolean;
@@ -813,6 +814,7 @@ export interface HoneycombApi {
   enableRemote: Invoke<"enable-remote">;
   disableRemote: Invoke<"disable-remote">;
   remotePairingOffer: Invoke<"remote-pairing-offer">;
+  remoteLocalPairingOffer: Invoke<"remote-local-pairing-offer">;
   remoteApproveClaim: Invoke<"remote-approve-claim">;
   remoteRejectClaim: Invoke<"remote-reject-claim">;
   remoteRevoke: Invoke<"remote-revoke">;

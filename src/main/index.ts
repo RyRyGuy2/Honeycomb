@@ -1570,6 +1570,7 @@ function registerHandlers() {
   handle("enable-remote", () => remoteAccess().enable());
   handle("disable-remote", () => remoteAccess().disable());
   handle("remote-pairing-offer", () => remoteAccess().createPairingOffer());
+  handle("remote-local-pairing-offer", () => remoteAccess().createLocalPairingOffer());
   handle("remote-approve-claim", (value) => {
     const { claimId, grants } = asRecord(value) ?? {};
     if (typeof claimId !== "string") throw new Error("Choose a device to approve.");

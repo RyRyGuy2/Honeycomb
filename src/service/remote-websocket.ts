@@ -53,7 +53,7 @@ export function encodeClose(code = 1000, reason = "") {
   return encodeFrame(0x8, payload);
 }
 
-export function encodeControl(opcode: 0x9 | 0xa, payload = Buffer.alloc(0)) {
+export function encodeControl(opcode: 0x9 | 0xa, payload: Buffer = Buffer.alloc(0)) {
   return encodeFrame(opcode, payload.subarray(0, 125));
 }
 
@@ -67,7 +67,7 @@ export interface FrameParser {
  */
 export function createFrameParser(options: { maxMessageBytes?: number } = {}): FrameParser {
   const limit = options.maxMessageBytes ?? MAX_MESSAGE_BYTES;
-  let buffer = Buffer.alloc(0);
+  let buffer: Buffer = Buffer.alloc(0);
   let fragmentOpcode: number | undefined;
   let fragments: Buffer[] = [];
   let fragmentBytes = 0;

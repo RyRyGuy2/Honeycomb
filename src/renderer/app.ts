@@ -4223,7 +4223,7 @@ function renderRemoteStatus(status: RemoteAccessStatus) {
   const details = get("remote-status-details", HTMLDListElement);
   details.replaceChildren();
   const rows: Array<[string, string]> = [
-    ["External address", status.publicEndpoint ?? "None configured (local network only)"],
+    ["External address", status.publicEndpoint ?? "None configured (this computer only)"],
     ["Last connection", status.lastConnectionAt ? `${status.lastConnectionAt} from ${status.lastConnectionOrigin ?? "unknown"}` : "None yet"],
   ];
   for (const [label, value] of rows) {
@@ -4400,6 +4400,33 @@ get("remote-create-offer", HTMLButtonElement).addEventListener("click", () => {
   });
 });
 
+get("remote-local-test", HTMLButtonElement).addEventListener("click", () => {
+  if (remoteBusy) return;
+  remoteBusy = true;
+  const button = get("remote-local-test", HTMLButtonElement);
+  const status = get("remote-status-line");
+  button.disabled = true;
+  status.textContent = "Starting the local browser test.";
+  void (async () => {
+    const offer = await api.remoteLocalPairingOffer();
+    get("remote-offer-result").hidden = false;
+    get("remote-offer-url", HTMLInputElement).value = offer.url;
+    get("remote-offer-code").textContent = offer.comparisonCode;
+    await refreshRemote();
+    get("remote-offer-status").textContent = "Compare the code in your browser, then approve it below. This link expires in two minutes.";
+    try {
+      await api.openReplyLink(offer.url);
+    } catch {
+      get("remote-offer-status").textContent = "Copy the pairing link into a browser on this computer, then approve it below.";
+    }
+  })().catch((error) => {
+    status.textContent = actionMessage(error, "Could not start the local browser test.");
+  }).finally(() => {
+    remoteBusy = false;
+    button.disabled = false;
+  });
+});
+
 get("remote-copy-offer", HTMLButtonElement).addEventListener("click", () => {
   const url = get("remote-offer-url", HTMLInputElement);
   url.select();
@@ -4408,6 +4435,11 @@ get("remote-copy-offer", HTMLButtonElement).addEventListener("click", () => {
   }).catch(() => {
     get("remote-offer-status").textContent = "Select the link and copy it manually.";
   });
+});
+
+get("remote-refresh").addEventListener("click", () => { void refreshRemote(); });
+window.addEventListener("focus", () => {
+  if (!get("settings").hidden && !remoteBusy) void refreshRemote();
 });
 
 for (const button of modeButtons) {

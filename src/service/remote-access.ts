@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rename, stat, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import type { GraphDefinition, GraphExecution, StoredGraph } from "../shared/agent-graph.js";
 import type { Connector, ProjectFolder, Run, RunDiff, WorkflowRun } from "../shared/contracts.js";
@@ -77,6 +77,8 @@ export interface RemoteAccess {
   enable(): Promise<RemoteAccessStatus>;
   disable(reason?: string): Promise<RemoteAccessStatus>;
   createPairingOffer(): Promise<RemotePairingOffer>;
+  /** Starts the real gateway and pairs its same-origin app on this computer only. */
+  createLocalPairingOffer(): Promise<RemotePairingOffer>;
   approveClaim(claimId: unknown, grants: unknown): Promise<RemoteDeviceSummary>;
   rejectClaim(claimId: unknown): Promise<boolean>;
   revoke(id: unknown): Promise<boolean>;
@@ -437,6 +439,32 @@ export function createRemoteAccess(host: RemoteAccessHost): RemoteAccess {
       .catch((error) => console.error("Could not save the computer identity", error));
   }
 
+  async function requireLocalWebApp() {
+    try {
+      const directory = host.webAppDirectory;
+      if (!directory) throw new Error("No local web app configured.");
+      const files = await Promise.all(["index.html", "app.js"].map((file) => stat(join(directory, file))));
+      if (files.some((file) => !file.isFile())) throw new Error("The local web app is incomplete.");
+    } catch {
+      throw new RemoteRequestError("not_found", "The local phone app is missing. Run npm run build, then restart Honeycomb.");
+    }
+  }
+
+  function pairingOffer(address: string, endpoint: string): RemotePairingOffer {
+    if (!authority || !running) throw new RemoteRequestError("no_access", "Turn on Remote access before pairing a phone.");
+    const app = new URL(address);
+    const invitation = authority.createInvitation();
+    // The secret stays in the fragment; app subpaths remain intact.
+    const query = new URLSearchParams({ c: computerId, e: endpoint, s: invitation.secret });
+    return {
+      url: `${app.origin}${app.pathname}#/pair?${query.toString()}`,
+      origin: app.origin,
+      comparisonCode: invitation.code,
+      expiresAt: invitation.expiresAt,
+      computerName: host.computerName(),
+    };
+  }
+
   const access: RemoteAccess = {
     async load() {
       await loadIdentity();
@@ -526,7 +554,8 @@ export function createRemoteAccess(host: RemoteAccessHost): RemoteAccess {
     async enable() {
       if (running) return access.status();
       if (!settings.allowedOrigins.length) {
-        throw new RemoteRequestError("invalid_input", "Add the address your phone app is served from before enabling Remote access.");
+        // The bundled app already has a loopback origin; no external setup is needed.
+        await requireLocalWebApp();
       }
       if (!authority) {
         authority = createRemoteDeviceAuthority({
@@ -573,21 +602,15 @@ export function createRemoteAccess(host: RemoteAccessHost): RemoteAccess {
     },
     async createPairingOffer() {
       if (!authority || !running) throw new RemoteRequestError("no_access", "Turn on Remote access before pairing a phone.");
-      const address = settings.allowedOrigins[0];
-      if (!address) throw new RemoteRequestError("invalid_input", "Add the address your phone app is served from first.");
-      const app = new URL(address);
-      const invitation = authority.createInvitation();
       const endpoint = settings.publicEndpoint || (listening ? `http://${listening.host}:${listening.port}` : "");
-      // The secret travels only in the fragment, which a browser never sends to a server.
-      const query = new URLSearchParams({ c: computerId, e: endpoint, s: invitation.secret });
-      return {
-        // The app's own path is preserved, so a /Honeycomb/ deployment still pairs.
-        url: `${app.origin}${app.pathname}#/pair?${query.toString()}`,
-        origin: app.origin,
-        comparisonCode: invitation.code,
-        expiresAt: invitation.expiresAt,
-        computerName: host.computerName(),
-      };
+      return pairingOffer(settings.allowedOrigins[0] || endpoint, endpoint);
+    },
+    async createLocalPairingOffer() {
+      await requireLocalWebApp();
+      await access.enable();
+      if (!listening) throw new RemoteRequestError("no_access", "Remote access stopped before the local test opened. Try again.");
+      const endpoint = `http://${listening.host}:${listening.port}`;
+      return pairingOffer(endpoint, endpoint);
     },
     async approveClaim(claimId, grants) {
       if (!authority) throw new RemoteRequestError("no_access", "Turn on Remote access first.");

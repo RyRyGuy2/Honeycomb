@@ -128,6 +128,7 @@ const api: HoneycombApi = {
   enableRemote: () => invoke("enable-remote"),
   disableRemote: () => invoke("disable-remote"),
   remotePairingOffer: () => invoke("remote-pairing-offer"),
+  remoteLocalPairingOffer: () => invoke("remote-local-pairing-offer"),
   remoteApproveClaim: (request) => invoke("remote-approve-claim", request),
   remoteRejectClaim: (claimId) => invoke("remote-reject-claim", claimId),
   remoteRevoke: (deviceId) => invoke("remote-revoke", deviceId),

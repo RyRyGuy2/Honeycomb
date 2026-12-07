@@ -19,6 +19,7 @@
     "typecheck:pwa": "tsc -p pwa/tsconfig.json --noEmit",
     "build:pwa": "node scripts/build-pwa.mjs",
     "test": "npm run build && node --test",
+    "test:remote:local": "npm run build && node --test test/remote-local.test.mjs test/remote-pairing-ui.test.mjs",
     "pack:win": "npm run build && electron-builder --win --x64 --dir --publish never",
     "dist:win": "npm run build && electron-builder --win --x64 --publish never"
   },
