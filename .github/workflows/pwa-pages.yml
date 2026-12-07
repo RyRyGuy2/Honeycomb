@@ -1,0 +1,64 @@
+name: Remote PWA
+
+# Publishes only the browser app. The desktop gateway serves the same artifact,
+# so a paired phone works from either origin.
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [dev]
+    paths:
+      - 'pwa/**'
+      - 'src/shared/remote-contracts.ts'
+      - 'scripts/build-pwa.mjs'
+      - '.github/workflows/pwa-pages.yml'
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+      - run: npm ci
+      - run: npm run typecheck:pwa
+      # The contract compiles with the desktop build; the PWA bundle reads it from there.
+      - run: npx tsc --noEmit
+      - run: npm run build:pwa
+      - name: Check the published bundle holds no private data
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Nothing in the bundle may name a local path, a credential or a device key.
+          if grep -rInE '(C:\\\\Users|/Users/|BEGIN [A-Z ]*PRIVATE KEY|api[_-]?key\s*[:=])' dist/remote-web; then
+            echo "The published bundle appears to contain private data." >&2
+            exit 1
+          fi
+          test -f dist/remote-web/index.html
+          test -f dist/remote-web/sw.js
+          test -f dist/remote-web/manifest.webmanifest
+          test -f dist/remote-web/app.js
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: dist/remote-web
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4

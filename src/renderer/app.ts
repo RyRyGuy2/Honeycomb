@@ -11,6 +11,7 @@ import { buildContinuationPacket, continuationSource } from "../shared/continuat
 import type { ContinuationOptions } from "../shared/continuation.js";
 import type { AgentRunSettings } from "../shared/agent-runs.js";
 import type { CommitSettings } from "../shared/commit-attribution.js";
+import type { RemoteAccessSettings, RemoteAccessStatus, RemoteGrants } from "../shared/remote-contracts.js";
 import { isCliProvider, supportsWorktreeEditing } from "../shared/editing.js";
 import { chatPresets, isChatPreset } from "../shared/chat-presets.js";
 import { freeAgentCatalog, freeAgentNames, isFreeAgentId } from "../shared/free-agents.js";
@@ -283,6 +284,7 @@ function showView(name: string) {
     smartUi.openSettings();
     loadCommitSettings();
     loadAgentRunSettings();
+    loadRemoteAccess();
   }
 }
 
@@ -4200,6 +4202,214 @@ get("factory-reset", HTMLButtonElement).addEventListener("click", async (event) 
   }
   button.disabled = false;
 });
+
+/* ------------------------------------------------------------- remote access */
+
+let remoteAccess: RemoteAccessSettings | undefined;
+let remoteBusy = false;
+
+/** Shows the real state, including when the computer cannot be reached from a phone. */
+function renderRemoteStatus(status: RemoteAccessStatus) {
+  get("remote-status-line").textContent = status.enabled
+    ? `Listening on ${status.host}:${status.port}. ${status.activeSessions} active ${status.activeSessions === 1 ? "connection" : "connections"}.`
+    : "Remote access is off. No listener, no pairing, no remote commands.";
+  get("remote-enable").hidden = status.enabled;
+  get("remote-disable").hidden = !status.enabled;
+  get("remote-pairing").hidden = !status.enabled;
+  get("remote-claims").hidden = !status.enabled || !status.pendingClaims.length;
+  get("remote-devices").hidden = !status.devices.length;
+  get("remote-actions").hidden = !status.recentActions.length;
+
+  const details = get("remote-status-details", HTMLDListElement);
+  details.replaceChildren();
+  const rows: Array<[string, string]> = [
+    ["External address", status.publicEndpoint ?? "None configured (local network only)"],
+    ["Last connection", status.lastConnectionAt ? `${status.lastConnectionAt} from ${status.lastConnectionOrigin ?? "unknown"}` : "None yet"],
+  ];
+  for (const [label, value] of rows) {
+    const term = element("dt", "connector-note", label);
+    details.append(term, element("dd", "connector-note", value));
+  }
+
+  const claims = get("remote-claim-list");
+  claims.replaceChildren();
+  for (const claim of status.pendingClaims) {
+    const card = element("div", "connector-card");
+    card.append(element("p", "connector-note", `${claim.deviceName} wants to connect. Compare this code on the phone: ${claim.comparisonCode}`));
+    const projectList = element("div", "workflow-actions");
+    for (const project of status.projects) {
+      const label = document.createElement("label");
+      label.className = "commit-attribution-option";
+      const box = document.createElement("input");
+      box.type = "checkbox";
+      // The value is the opaque id the phone knows, never a filesystem path.
+      box.value = project.id;
+      label.append(box, document.createTextNode(` ${project.name}`));
+      projectList.append(label);
+    }
+    const tier = document.createElement("select");
+    tier.className = "connector-input";
+    for (const [value, text] of [["view", "View only"], ["operate", "Operate agents"], ["review", "Review and apply"]] as const) {
+      const option = document.createElement("option");
+      option.value = value;
+      option.textContent = text;
+      tier.append(option);
+    }
+    card.append(tier, projectList);
+    const actions = element("div", "workflow-actions");
+    actions.append(
+      remoteAction("Approve phone", "button button-primary", async () => {
+        const ids = [...projectList.querySelectorAll("input:checked")].map((box) => (box as HTMLInputElement).value);
+        if (!ids.length) {
+          get("remote-offer-status").textContent = "Choose at least one project for a phone that can act.";
+          return;
+        }
+        await api.remoteApproveClaim({ claimId: claim.id, grants: { tier: tier.value as RemoteGrants["tier"], projectIds: ids } });
+      }),
+      remoteAction("Reject", "button", async () => { await api.remoteRejectClaim(claim.id); }),
+    );
+    card.append(actions);
+    claims.append(card);
+  }
+
+  const devices = get("remote-device-list");
+  devices.replaceChildren();
+  for (const device of status.devices) {
+    const granted = device.grants.projectIds
+      .map((id) => status.projects.find((project) => project.id === id)?.name ?? "Unknown project")
+      .join(", ") || "no projects";
+    const card = element("div", "connector-card");
+    card.append(
+      element("p", "connector-note", `${device.name} · ${device.grants.tier} · ${granted}`),
+      element("p", "connector-note", `Paired ${device.createdAt.slice(0, 10)}${device.lastSeenAt ? ` · last seen ${device.lastSeenAt}` : ""}`),
+    );
+    card.append(remoteAction("Revoke", "button button-danger", async () => { await api.remoteRevoke(device.id); }));
+    devices.append(card);
+  }
+
+  const actions = get("remote-action-list");
+  actions.replaceChildren();
+  for (const action of status.recentActions) {
+    actions.append(element("li", undefined, `${action.at.slice(11, 19)} · ${action.deviceName} · ${action.action} · ${action.outcome}`));
+  }
+}
+
+function remoteAction(label: string, className: string, run: () => Promise<unknown>) {
+  const created = document.createElement("button");
+  created.type = "button";
+  created.className = className;
+  created.textContent = label;
+  created.addEventListener("click", () => {
+    if (remoteBusy) return;
+    remoteBusy = true;
+    created.disabled = true;
+    void run()
+      .catch((error) => { get("remote-offer-status").textContent = actionMessage(error, "That action did not finish."); })
+      .finally(() => { remoteBusy = false; created.disabled = false; void refreshRemote(); });
+  });
+  return created;
+}
+
+async function refreshRemote() {
+  try {
+    renderRemoteStatus(await api.remoteStatus());
+  } catch (error) {
+    get("remote-status-line").textContent = actionMessage(error, "Could not read Remote access status.");
+  }
+}
+
+function showRemoteSettings(saved: RemoteAccessSettings) {
+  remoteAccess = saved;
+  get("remote-origin", HTMLInputElement).value = saved.allowedOrigins[0] ?? "";
+  get("remote-endpoint", HTMLInputElement).value = saved.publicEndpoint;
+  get("remote-port", HTMLInputElement).value = String(saved.port);
+}
+
+async function loadRemoteAccess() {
+  if (!remoteAccess) {
+    try {
+      showRemoteSettings(await api.remoteSettings());
+    } catch (error) {
+      get("remote-settings-status").textContent = actionMessage(error, "Could not read Remote access settings.");
+    }
+  }
+  await refreshRemote();
+}
+
+get("remote-settings-form", HTMLFormElement).addEventListener("submit", (event) => {
+  event.preventDefault();
+  const status = get("remote-settings-status");
+  const origin = get("remote-origin", HTMLInputElement).value.trim();
+  const endpoint = get("remote-endpoint", HTMLInputElement).value.trim();
+  const port = Number(get("remote-port", HTMLInputElement).value);
+  if (!Number.isSafeInteger(port) || port < 1024 || port > 65535) {
+    status.textContent = "Choose a port between 1024 and 65535.";
+    status.dataset.error = "true";
+    return;
+  }
+  status.textContent = "Saving…";
+  status.dataset.error = "false";
+  void api.saveRemoteSettings({
+    enabled: remoteAccess?.enabled ?? false,
+    port,
+    publicEndpoint: endpoint,
+    allowedOrigins: origin ? [origin] : [],
+  }).then((saved) => {
+    showRemoteSettings(saved);
+    status.textContent = "Remote access settings saved.";
+    // The opaque project ids are learned from a status read, which also lists grants.
+    return refreshRemote();
+  }).catch((error) => {
+    status.textContent = actionMessage(error, "Could not save Remote access settings.");
+    status.dataset.error = "true";
+  });
+});
+
+get("remote-enable", HTMLButtonElement).addEventListener("click", () => {
+  const status = get("remote-status-line");
+  status.textContent = "Starting the local listener…";
+  void api.enableRemote().then((value) => {
+    renderRemoteStatus(value);
+    status.textContent = `Listening on ${value.host}:${value.port}. Create a pairing link for your phone.`;
+  }).catch((error) => {
+    status.textContent = actionMessage(error, "Remote access did not start.");
+  });
+});
+
+get("remote-disable", HTMLButtonElement).addEventListener("click", () => {
+  const status = get("remote-status-line");
+  void api.disableRemote().then((value) => {
+    renderRemoteStatus(value);
+    status.textContent = "Remote access is off. Work this computer already accepted keeps running.";
+  }).catch((error) => {
+    status.textContent = actionMessage(error, "Remote access did not stop.");
+  });
+});
+
+get("remote-create-offer", HTMLButtonElement).addEventListener("click", () => {
+  const status = get("remote-offer-status");
+  status.textContent = "Creating a one-time link…";
+  void api.remotePairingOffer().then((offer) => {
+    get("remote-offer-result").hidden = false;
+    get("remote-offer-url", HTMLInputElement).value = offer.url;
+    get("remote-offer-code").textContent = offer.comparisonCode;
+    status.textContent = `This link works once and expires at ${offer.expiresAt.slice(11, 16)} UTC.`;
+    void refreshRemote();
+  }).catch((error) => {
+    status.textContent = actionMessage(error, "Could not create a pairing link.");
+  });
+});
+
+get("remote-copy-offer", HTMLButtonElement).addEventListener("click", () => {
+  const url = get("remote-offer-url", HTMLInputElement);
+  url.select();
+  void navigator.clipboard.writeText(url.value).then(() => {
+    get("remote-offer-status").textContent = "Pairing link copied.";
+  }).catch(() => {
+    get("remote-offer-status").textContent = "Select the link and copy it manually.";
+  });
+});
+
 for (const button of modeButtons) {
   button.addEventListener("click", () => {
     const next = button.dataset.mode;

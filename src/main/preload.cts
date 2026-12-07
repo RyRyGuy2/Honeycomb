@@ -122,6 +122,16 @@ const api: HoneycombApi = {
   freebuffTerminalInput: (request) => invoke("freebuff-terminal-input", request),
   resizeFreebuffTerminal: (request) => invoke("resize-freebuff-terminal", request),
   closeFreebuffTerminal: (id) => invoke("close-freebuff-terminal", id),
+  remoteSettings: () => invoke("remote-settings"),
+  saveRemoteSettings: (settings) => invoke("save-remote-settings", settings),
+  remoteStatus: () => invoke("remote-status"),
+  enableRemote: () => invoke("enable-remote"),
+  disableRemote: () => invoke("disable-remote"),
+  remotePairingOffer: () => invoke("remote-pairing-offer"),
+  remoteApproveClaim: (request) => invoke("remote-approve-claim", request),
+  remoteRejectClaim: (claimId) => invoke("remote-reject-claim", claimId),
+  remoteRevoke: (deviceId) => invoke("remote-revoke", deviceId),
+  remoteSetGrants: (request) => invoke("remote-set-grants", request),
   onFreebuffTerminal(callback) {
     const listener = (_event: IpcRendererEvent, event: FreebuffTerminalEvent) => callback(event);
     ipcRenderer.on("honeycomb:freebuff-terminal", listener);

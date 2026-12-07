@@ -1,6 +1,6 @@
 import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, nativeTheme, Notification, protocol, safeStorage, session, shell } from "electron";
 import { mkdir, mkdtemp, readFile, rename, rmdir, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { hostname, tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { claude, claudeModelCatalog, parseClaudeModel } from "../providers/claude.js";
@@ -45,6 +45,7 @@ import { createWorkflowRunStore } from "../service/workflow-runs.js";
 import { createWorkflowStore } from "../service/workflows.js";
 import { createWorkspaceStore } from "../service/workspace.js";
 import { createWorktreeManager, samePath } from "../service/worktree.js";
+import { createRemoteIntegration } from "./remote-host.js";
 import { parseAgentRunSettings, validateAgentRunSettings } from "../shared/agent-runs.js";
 import { parseCommitSettings } from "../shared/commit-attribution.js";
 import type { CliProviderId, FreebuffContext, GraphChange, IpcCalls, ProjectFolder, Run, SmartRunRequest, SmartSettings, WorkflowChange, WorkflowDefinition, WorkspaceMode } from "../shared/contracts.js";
@@ -89,6 +90,7 @@ const RENDERER_ASSETS = new Map<string, readonly [filename: string, contentType:
   ["/shared/provider-usage.js", ["../shared/provider-usage.js", "text/javascript"]],
   ["/shared/free-agents.js", ["../shared/free-agents.js", "text/javascript"]],
   ["/shared/junie-output.js", ["../shared/junie-output.js", "text/javascript"]],
+  ["/shared/remote-contracts.js", ["../shared/remote-contracts.js", "text/javascript"]],
   ["/markdown-it.js", ["markdown-it.js", "text/javascript"]],
   ["/honeycomb-logo.svg", ["honeycomb-logo.svg", "image/svg+xml"]],
 ]);
@@ -116,6 +118,7 @@ const readOnlyCalls = new Set<keyof IpcCalls>([
   "list-agent-graphs", "read-agent-graph", "read-agent-graph-layout",
   "read-workflow-graph-layout", "list-graph-executions", "read-graph-execution",
   "smart-settings", "commit-settings", "agent-run-settings", "connector-quotas", "connector-setup-info", "usage-history",
+  "remote-settings", "remote-status",
 ]);
 let kiloFreeOnly = true;
 const selectedModels = Object.fromEntries(CLI_PROVIDER_IDS.map((id) => [id, ""])) as Record<CliProviderId, string>;
@@ -192,6 +195,19 @@ const worktrees = createWorktreeManager(
   () => { void workspace.save(workspaceState()); },
   () => commitSettings,
 );
+/**
+ * Remote access is constructed early, so a publish can arrive before the desktop
+ * services that answer its commands exist. Nothing is published until then.
+ */
+const remote = createRemoteIntegration({ webAppDirectory: fileURLToPath(new URL("../remote-web/", import.meta.url)) });
+const remoteAccess = () => remote.ready();
+function remoteAccessIfReady() {
+  try {
+    return remote.ready();
+  } catch {
+    return undefined;
+  }
+}
 function send(channel: string, value: unknown) {
   if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send(channel, value);
 }
@@ -205,6 +221,8 @@ const runs = createRunService((run) => {
   try { usageCollector.recordRun(run); } catch (error) { console.error("Could not journal usage", error); }
   if (run.revision === 1 || run.finishedAt) void usageLedger.save().catch(() => undefined);
   send("honeycomb:run-changed", run);
+  // A paired phone sees the same run the desktop does, through the same record.
+  remoteAccessIfReady()?.publishRun(run);
   if (run.revision === 1 || run.finishedAt) void workspace.save(workspaceState());
   if (run.revision === 1 || run.finishedAt) saveCheckpoint(run);
   else scheduleCheckpoint(run);
@@ -286,7 +304,10 @@ const graphExecutions = createAgentGraphExecutions({
   runs,
   graphs: agentGraphs,
   save: (execution) => trackGraphJob(agentGraphs.saveExecution(execution)).then(() => undefined),
-  publish: (execution) => send("honeycomb:graph-changed", { type: "execution", execution } satisfies GraphChange),
+  publish: (execution) => {
+    send("honeycomb:graph-changed", { type: "execution", execution } satisfies GraphChange);
+    remoteAccessIfReady()?.publishExecution(execution);
+  },
   currentFolder: () => folder,
 });
 const workflowRunStore = createWorkflowRunStore(() => join(app.getPath("userData"), "workflow-runs.json"));
@@ -350,6 +371,7 @@ const workflowRuns = createWorkflowRunner({
       freebuffHelper.close(run.id);
     }
     send("honeycomb:workflow-changed", { type: "run", run } satisfies WorkflowChange);
+    remoteAccessIfReady()?.publishWorkflow(run);
   },
   onFreebuffHandoff(prompt, runId) {
     let copied = false;
@@ -392,6 +414,7 @@ const smartWorkflows = createSmartWorkflows({
       freebuffHelper.close(run.id);
     }
     send("honeycomb:workflow-changed", { type: "run", run } satisfies WorkflowChange);
+    remoteAccessIfReady()?.publishWorkflow(run);
   },
   notify(run) {
     try {
@@ -463,6 +486,7 @@ async function publishWorktreeState(id: string) {
   runs.setWorktreeState(id, state);
   workflowRuns.setWorktreeState(id, state);
   smartWorkflows.setWorktreeState(id, state);
+  remoteAccessIfReady()?.publishWorktree(id);
   await workspace.save(workspaceState());
 }
 
@@ -1539,6 +1563,31 @@ function registerHandlers() {
     freebuffSessions.resize(id, cols, rows);
   });
   handle("close-freebuff-terminal", (id) => freebuffSessions.closeFromUser(id));
+  // Remote access is off until the owner enables it, and disabling never stops accepted work.
+  handle("remote-settings", () => remoteAccess().settings());
+  handle("save-remote-settings", (value) => remoteAccess().saveSettings(value));
+  handle("remote-status", () => remoteAccess().status());
+  handle("enable-remote", () => remoteAccess().enable());
+  handle("disable-remote", () => remoteAccess().disable());
+  handle("remote-pairing-offer", () => remoteAccess().createPairingOffer());
+  handle("remote-approve-claim", (value) => {
+    const { claimId, grants } = asRecord(value) ?? {};
+    if (typeof claimId !== "string") throw new Error("Choose a device to approve.");
+    return remoteAccess().approveClaim(claimId, grants);
+  });
+  handle("remote-reject-claim", (claimId) => {
+    if (typeof claimId !== "string") throw new Error("Choose a device to reject.");
+    return remoteAccess().rejectClaim(claimId);
+  });
+  handle("remote-revoke", (deviceId) => {
+    if (typeof deviceId !== "string") throw new Error("Choose a device to revoke.");
+    return remoteAccess().revoke(deviceId);
+  });
+  handle("remote-set-grants", (value) => {
+    const { deviceId, grants } = asRecord(value) ?? {};
+    if (typeof deviceId !== "string") throw new Error("Choose a device to change.");
+    return remoteAccess().setGrants(deviceId, grants);
+  });
   handle("sidebar-menu", async (request, window) => {
     const { target, id, x, y } = asRecord(request) ?? {};
     if ((target !== "project" && target !== "chat" && target !== "workflow") || typeof id !== "string" ||
@@ -1711,6 +1760,44 @@ app.whenReady().then(async () => {
   session.defaultSession.setPermissionCheckHandler(() => false);
   serveRenderer();
   registerHandlers();
+  // Remote access reads the same services the IPC handlers do; it never runs its own.
+  remote.register({
+    userData: app.getPath("userData"),
+    computerName: `Honeycomb on ${hostname()}`,
+    projects: () => projects,
+    inspectConnectors: async () => {
+      const [connectors, windowsCopilot] = await Promise.all([inspectProviders(getOpenCodePath()), copilot.inspect(connectorAbort.signal)]);
+      return [...connectors, windowsCopilot,
+        { id: WEB_COPILOT_ID, name: WEB_COPILOT_NAME, status: "detected", chatOnly: true },
+        ...chatProfiles.list().map(({ id, name }) => ({ id, name, status: "detected" as const, chatOnly: true }))];
+    },
+    runs: () => runs.history(),
+    runById: (runId) => runs.runById(runId),
+    startRun: (project, request) => runs.start(project, request),
+    stopRun: (runId) => runs.stop(runId),
+    worktrees: () => worktrees,
+    graphs: async () => (await agentGraphs.list()).graphs,
+    executions: () => graphExecutions.history(),
+    executionService: () => graphExecutions,
+    workflows: () => [...workflowRuns.history(), ...smartWorkflows.history()],
+    workflowService: () => workflowRuns,
+    // Smart needs the owner's routing settings, which stay on the desktop.
+    smartService: () => ({
+      find: (id: string) => smartWorkflows.find(id),
+      start: (request: SmartRunRequest, project: ProjectFolder | undefined, context: string) =>
+        smartWorkflows.start(request, project, context, smartSettings),
+      message: (id: unknown, value: unknown) => smartWorkflows.message(id, value),
+      answer: (id: unknown, value: unknown) => smartWorkflows.answer(id, value),
+      resume: (id: unknown) => smartWorkflows.resume(id),
+      reroute: (id: unknown) => smartWorkflows.reroute(id),
+    }),
+    workflowBusy: () => workflowIsBusy(),
+    selectedModel: (providerId) => isCliProvider(providerId) ? selectedModels[providerId] : "",
+    publishWorktreeState: (id) => publishWorktreeState(id),
+    quotas: () => Promise.all([...CLI_PROVIDER_IDS, "freebuff" as const].map((connector) => connectorUsage(connector))),
+    log: (message) => console.log(`Remote: ${message}`),
+  });
+  await remoteAccess().load();
   createWindow();
   app.on("activate", () => {
     if (!mainWindow && !resetting && !quitting) createWindow();
@@ -1734,6 +1821,9 @@ app.on("before-quit", (event) => {
     connectorSetup.closeAll();
     freebuffSessions.closeAll();
     freebuffHelper.close();
+    // Remote access closes its listener and sockets; accepted work keeps its own shutdown.
+    const remoteService = remoteAccessIfReady();
+    if (remoteService) await remoteService.shutdown().catch((error) => console.error("Could not close Remote access", error));
     await Promise.allSettled([workflowRuns.shutdown(), smartWorkflows.shutdown(), graphExecutions.shutdown()]);
     await Promise.allSettled([runs.shutdown(), ...connectorJobs, ...graphJobs]);
     await Promise.allSettled([workspace.flush(), workflowRunStore.flush(), smartRunStore.flush(), usageLedger.flush(), usageStore.flush(), settingsWrites]);

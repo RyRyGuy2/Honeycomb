@@ -23,4 +23,6 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npm run typecheck
+      # The phone app has its own browser-only TypeScript configuration.
+      - run: npm run typecheck:pwa
       - run: npm test

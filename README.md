@@ -130,6 +130,12 @@ Run `npm test` to verify release selection, download integrity, model discovery,
 
 When you switch connectors after a Freebuff handoff, Honeycomb attaches the latest completed Freebuff exchange to your next message. The receiving chat keeps the prompt and reply as context for follow-ups, including model changes. Click **Use reply** on a worktree card to attach its exchange to the current draft, or **Remove Freebuff attachment** to send without it. For a full transcript, use **Copy export command** in the worktree card, run the command in Freebuff, then attach the export from Honeycomb.
 
+## Honeycomb Remote
+
+**Settings → Remote access** lets a paired phone start, follow and finish work on this computer. The computer stays the execution host: providers, credentials, repositories, worktrees and usage stay on it, and it must be on, awake, online and running Honeycomb. Remote access is off until you enable it, listens on `127.0.0.1` only, and needs a forwarding path you configure (Tailscale Serve, or a named Cloudflare Tunnel for a public address). Pairing is a one-time link whose six-character code you compare on both screens, and each phone gets its own projects and access level.
+
+Build the phone app with `npm run build:pwa`, check it with `npm run typecheck:pwa`, and publish it with the **Remote PWA** workflow. The same bundle is served by the gateway itself. See [Remote access](docs/remote-access.md) for the security model, connection modes and what still needs live verification.
+
 ## Build a Windows release
 
 On Windows, run `npm ci` and `npm run dist:win`. The `release/` folder contains an installer (`Honeycomb-Setup-0.1.0-x64.exe`) and a ZIP of the app. To use the ZIP, extract the entire archive and open `Honeycomb.exe`. Node.js is bundled with the app; coding connectors and Git still need to be installed separately.
