@@ -4,7 +4,7 @@ import type {
   WorkflowAgentStep, WorkflowRun, WorkflowStepRun,
 } from "../shared/contracts.js";
 import {
-  completeMilestone, continuousBudget, continuousFinishRepair, createContinuousJob, normalizeContinuousJob, updateContinuousHandoff,
+  completeMilestone, continuousBudget, continuousElapsed, continuousFinishRepair, createContinuousJob, normalizeContinuousJob, updateContinuousHandoff,
 } from "../shared/continuous.js";
 import { addRunUsage, boundedText, MAX_FREEBUFF_REPLY, MAX_STEP_PROMPT, runSummary, workflowStepPrompt } from "../shared/workflows.js";
 import { asRecord } from "../shared/records.js";
@@ -163,6 +163,21 @@ export function createSmartWorkflows(options: {
     run.status = "waiting";
     refreshHandoff(run, reason);
     if (await touch(run)) options.notify(run);
+  }
+
+  /** A deliberate owner reply extends a bounded budget without resetting recorded progress. */
+  function extendBudget(job: ContinuousJob) {
+    if (job.status !== "budget-exhausted") return;
+    if (job.budget.maxWorkerAttempts !== undefined) job.budget.maxWorkerAttempts = Math.min(200, job.attempts + 5);
+    if (job.budget.maxElapsedMs !== undefined) job.budget.maxElapsedMs = Math.min(7 * 24 * 60 * 60_000,
+      Math.max(job.budget.maxElapsedMs + 30 * 60_000, continuousElapsed(job) + 30 * 60_000));
+    if (job.budget.maxTokens !== undefined) job.budget.maxTokens = Math.round(job.budget.maxTokens * 1.5);
+    if (job.budget.maxUsd !== undefined) job.budget.maxUsd = Math.round(job.budget.maxUsd * 150) / 100;
+    // An owner who chooses to continue accepts a best-effort guard for usage that was not reported.
+    job.unknownCost = false;
+    job.unknownTokens = false;
+    job.status = "active";
+    job.updatedAt = new Date().toISOString();
   }
 
   function budgetPause(run: WorkflowRun) {
@@ -450,6 +465,8 @@ export function createSmartWorkflows(options: {
           await park(activity, "blocked", `Continuous job paused after ${job.consecutiveFailures} consecutive worker failures. Last error: ${boundedText(detail || "none", 400)}`);
           return "waiting";
         }
+        // In a continuous job the coordinator decides whether to revise, retry or ask; never silently swap routes.
+        return "continue";
       }
       if (limited || timedOut) {
         const refreshed = await options.available(smart.settings, true);
@@ -502,6 +519,10 @@ export function createSmartWorkflows(options: {
             const job = continuousOf(run);
             if (job && action.action === "delegate") {
               const target = action.milestone ? job.milestones.find((milestone) => milestone.id === action.milestone) : openMilestone(job);
+              if (action.milestone && !target) {
+                repair = `Milestone ${action.milestone} is not part of this job. Choose one of: ${job.milestones.map((milestone) => milestone.id).join(", ")}.`;
+                continue;
+              }
               if (!target) {
                 repair = "Every milestone is complete. Finish with the reviewed evidence.";
                 continue;
@@ -776,6 +797,8 @@ export function createSmartWorkflows(options: {
         continuation.task = drive(continuation);
       } else if (run.smart.pending?.kind === "question") {
         delete run.smart.proposedTask;
+        const job = run.smart.continuous;
+        if (job) extendBudget(job);
         delete run.smart.pending;
         advanceWhenIdle(run);
       } else void touch(run);
@@ -816,6 +839,8 @@ export function createSmartWorkflows(options: {
       }
       if (directive !== "default" && run.smart.freebuffDirective !== "exclude") run.smart.freebuffDirective = directive;
       run.smart.answer = boundedText(`${run.smart.answer ?? ""}\nQuestion: ${run.smart.pending.question}\nAnswer: ${answer}`, 4_000);
+      const job = run.smart.continuous;
+      if (job) extendBudget(job);
       delete run.smart.pending;
       advanceWhenIdle(run);
     },

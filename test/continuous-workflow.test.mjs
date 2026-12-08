@@ -192,10 +192,11 @@ test("interrupts on restart, preserves completed work, and resumes deliberately 
   assert.equal(second.smart.find(id).smart.reply, "Recovered and reviewed.");
 });
 
-test("stops at an exhausted attempt budget with a clear reason", async () => {
+test("stops at an exhausted attempt budget and continues only on a deliberate reply", async () => {
   const { smart, requests } = service([
     task({ mode: "code", edit: true, milestone: "m1" }), "Implemented",
-    task({ mode: "code", edit: false, milestone: "m1", inputs: ["step-1"] }),
+    task({ mode: "code", edit: false, milestone: "m1", inputs: ["step-1"] }), "Reviewed",
+    { action: "finish", reply: "Completed after the budget extension." },
   ]);
   const id = smart.start({ ...request, access: "edit", continuous: continuous({ milestones: [{ title: "Only milestone" }], budget: { maxWorkerAttempts: 1 } }) },
     project, "[]", parseSmartSettings({ agentControl: 2 }));
@@ -205,6 +206,31 @@ test("stops at an exhausted attempt budget with a clear reason", async () => {
   assert.match(run.smart.pending.question, /worker attempt budget spent/);
   assert.equal(run.smart.continuous.milestones[0].state, "implemented");
   assert.equal(requests.length, 2);
+
+  await smart.answer(id, "Continue with a small extension.");
+  await waitFor(() => smart.find(id)?.status === "completed" && !smart.busy());
+  assert.equal(smart.find(id).smart.continuous.status, "completed");
+  assert.equal(requests.length, 5);
+});
+
+test("reviews, revises after a failed review, then accepts the milestone", async () => {
+  const { smart, requests } = service([
+    task({ mode: "code", edit: true, milestone: "m1", title: "Implement" }), "Implemented",
+    task({ mode: "code", edit: false, milestone: "m1", title: "Review", inputs: ["step-1"] }),
+    { run: { status: "failed", events: [{ type: "error", text: "Two assertions failed." }] } },
+    task({ mode: "code", edit: true, milestone: "m1", title: "Revise", inputs: ["step-2"] }), "Fixed the assertions",
+    task({ mode: "code", edit: false, milestone: "m1", title: "Re-review", inputs: ["step-3"] }), "All assertions pass",
+    { action: "finish", reply: "Reviewed after revision." },
+  ]);
+  const id = smart.start({ ...request, access: "edit", continuous: continuous({ milestones: [{ title: "Only milestone" }] }) },
+    project, "[]", parseSmartSettings({ agentControl: 2 }));
+  await waitFor(() => smart.find(id)?.status === "completed" && !smart.busy());
+  const milestone = smart.find(id).smart.continuous.milestones[0];
+  assert.equal(milestone.state, "completed");
+  assert.match(milestone.evidence, /Two assertions failed/);
+  assert.match(milestone.evidence, /All assertions pass/);
+  assert.equal(smart.find(id).smart.continuous.consecutiveFailures, 0);
+  assert.equal(requests.length, 9);
 });
 
 test("does not treat unknown cost as zero when a cost budget is configured", async () => {
