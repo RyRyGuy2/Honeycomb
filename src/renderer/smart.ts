@@ -6,6 +6,7 @@ import { addRunUsage } from "../shared/workflows.js";
 import { isCliProvider } from "../shared/editing.js";
 import { groupWorkerOptions, quotaApplies } from "../shared/provider-usage.js";
 import { freeAgentNames, freeAgentCatalog, isFreeAgentId } from "../shared/free-agents.js";
+import { continuousBudgetText } from "../shared/continuous.js";
 
 interface TerminalInstance {
   options: { fontSize?: number };
@@ -86,6 +87,34 @@ function timeBucket(at: number, period: string) {
   date.setHours(0, 0, 0, 0);
   if (period === "week") date.setDate(date.getDate() - (date.getDay() + 6) % 7);
   return date;
+}
+
+/** Compact read-only summary of a continuous job, shared by the outline and the waiting controls. */
+export function continuousSummary(run: WorkflowRun) {
+  const job = run.smart?.continuous;
+  if (!job) return undefined;
+  const section = node("section", undefined, "continuous-job");
+  section.append(node("h4", `Continuous job · ${job.status.replace("-", " ")}`));
+  section.append(node("p", job.goal, "workflow-note"));
+  section.append(node("p", `Acceptance: ${job.acceptance}`, "workflow-note"));
+  const list = node("ol", undefined, "continuous-milestones");
+  for (const milestone of job.milestones) {
+    const item = node("li");
+    item.append(node("strong", `${milestone.id} · ${milestone.title}`),
+      node("span", ` — ${milestone.state} · ${milestone.attempts} ${milestone.attempts === 1 ? "attempt" : "attempts"}`, "workflow-note"));
+    if (milestone.evidence) {
+      const details = node("details");
+      details.append(node("summary", "Evidence"), node("p", milestone.evidence, "workflow-note"));
+      item.append(details);
+    }
+    list.append(item);
+  }
+  section.append(list, node("p", continuousBudgetText(job), "workflow-note"));
+  const current = run.definition.steps[run.currentIndex];
+  if (current) section.append(node("p", `Current step: ${current.title}`, "workflow-note"));
+  if (job.waitingReason) section.append(node("p", `Waiting: ${job.waitingReason}`, "workflow-note"));
+  if (job.stopReason) section.append(node("p", job.stopReason, "workflow-note"));
+  return section;
 }
 
 export function createSmartUi(api: HoneycombApi, sources: {
@@ -666,6 +695,8 @@ export function createSmartUi(api: HoneycombApi, sources: {
     const draft = drafts.get(run.id) ?? { reply: "", model: "", error: "", notice: "" };
     drafts.set(run.id, draft);
     const section = node("section", undefined, "gate-controls");
+    const continuous = continuousSummary(run);
+    if (continuous) section.append(continuous);
     const actions = node("div", undefined, "workflow-actions");
     const error = node("p", draft.error, "workflow-error");
     error.setAttribute("role", "status");

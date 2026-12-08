@@ -1,9 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { createRunService } from "../dist/service/runs.js";
-import { MAX_PARALLEL_AGENT_RUNS } from "../dist/shared/agent-runs.js";
 
-function controlledService(maxActiveRuns, maxRunsPerProvider, parallelRuns) {
+function controlledService(maxActiveRuns, maxRunsPerProvider, parallelRuns, extra = {}) {
   const pending = new Map();
   const service = createRunService(() => {}, undefined, undefined, (id) => ["copilot-web", "windows-copilot"].includes(id) ? {
     id, name: "Test chat",
@@ -17,6 +16,7 @@ function controlledService(maxActiveRuns, maxRunsPerProvider, parallelRuns) {
   } : undefined, {
     ...(maxActiveRuns === undefined ? {} : { maxActiveRuns, maxRunsPerProvider }),
     ...(parallelRuns === undefined ? {} : { parallelRuns }),
+    ...extra,
   });
   return { service, pending };
 }
@@ -186,20 +186,83 @@ test("graph agents wait their turn until the owner raises the limit", async () =
   assert.equal(service.runById(first).status, "cancelled");
 });
 
-test("an unsupported agent run limit keeps one active turn and a large one is capped", async () => {
-  for (const limit of [0, 1.5, Number.NaN]) {
+test("an unsupported agent run limit keeps one active turn and a configured one is honored", async () => {
+  for (const limit of [0, 1.5, Number.NaN, 2 ** 53]) {
     const { service } = controlledService(undefined, undefined, () => limit);
     const first = service.start(undefined, { ...request, graphExecutionId: "graph-1" });
     assert.throws(() => service.start(undefined, { ...request, graphExecutionId: "graph-1", prompt: "Other" }), /active run/);
     await service.shutdown();
     assert.equal(service.runById(first).status, "cancelled");
   }
-  const { service } = controlledService(undefined, undefined, () => MAX_PARALLEL_AGENT_RUNS + 5);
+  const { service } = controlledService(undefined, undefined, () => 12);
   const graph = { ...request, graphExecutionId: "graph-1" };
-  for (let index = 0; index < MAX_PARALLEL_AGENT_RUNS; index++) {
+  for (let index = 0; index < 12; index++) {
     service.start(undefined, { ...graph, prompt: `Agent ${index + 1}` });
   }
   assert.throws(() => service.start(undefined, { ...graph, prompt: "Extra agent" }), /active run/);
+  await service.shutdown();
+});
+
+test("the owner limit admits turns above four and a raised limit wakes the queue", async () => {
+  let limit = 2;
+  const { service, pending } = controlledService(undefined, undefined, () => limit);
+  const graph = { ...request, graphExecutionId: "graph-1" };
+  const first = service.start(undefined, { ...graph, prompt: "Agent 1" });
+  service.start(undefined, { ...graph, prompt: "Agent 2" });
+  const queued = service.schedule(undefined, { ...graph, prompt: "Agent 3" });
+  assert.equal(service.history().length, 2, "a third turn waits while the limit is two");
+  limit = 8;
+  service.wake();
+  const third = await queued;
+  assert.equal(service.runById(third).status, "running");
+  assert.equal(service.history().filter((run) => run.status === "running").length, 3);
+  pending.get(first)();
+  await service.waitForRun(first);
+  await service.shutdown();
+});
+
+test("an owner limit of eight is shared by graphs and admits one replacement per finished turn", async () => {
+  const { service, pending } = controlledService(undefined, undefined, () => 8);
+  const active = [];
+  for (let index = 0; index < 8; index++) {
+    active.push(service.start(undefined, { ...request, graphExecutionId: index < 5 ? "graph-1" : "graph-2", prompt: `Agent ${index}` }));
+  }
+  const queued = [1, 2].map((index) => service.schedule(undefined, { ...request, graphExecutionId: "graph-2", prompt: `Queued ${index}` }));
+  assert.equal(service.history().filter((run) => run.status === "running").length, 8, "eight turns run across both graphs");
+  pending.get(active[0])();
+  await service.waitForRun(active[0]);
+  const replacement = await queued[0];
+  assert.equal(service.runById(replacement).status, "running");
+  assert.equal(service.history().filter((run) => run.status === "running").length, 8);
+  const waitingCheck = assert.rejects(queued[1], /closing/);
+  await service.shutdown();
+  await waitingCheck;
+});
+
+test("lowering the owner limit lets active turns finish before queued turns start", async () => {
+  let limit = 8;
+  const { service, pending } = controlledService(undefined, undefined, () => limit);
+  const graph = { ...request, graphExecutionId: "graph-1" };
+  const active = [];
+  for (let index = 0; index < 5; index++) active.push(service.start(undefined, { ...graph, prompt: `Agent ${index}` }));
+  limit = 2;
+  const queued = service.schedule(undefined, { ...graph, prompt: "Waiting" });
+  for (const id of active.slice(0, 3)) {
+    pending.get(id)();
+    await service.waitForRun(id);
+  }
+  assert.equal(service.history().filter((run) => run.status === "running").length, 2);
+  pending.get(active[3])();
+  await service.waitForRun(active[3]);
+  assert.equal(service.runById(await queued).status, "running");
+  await service.shutdown();
+});
+
+test("an explicit provider restriction stays below the owner limit", async () => {
+  const { service } = controlledService(2, 1, () => 8);
+  const graph = { ...request, graphExecutionId: "graph-1" };
+  service.start(undefined, graph);
+  assert.throws(() => service.start(undefined, { ...graph, prompt: "Same connector" }), /connector/);
   await service.shutdown();
 });
 
@@ -226,5 +289,48 @@ test("a queued graph agent starts in order once a slot frees up", async () => {
   const thirdId = await third;
   assert.equal(service.runById(thirdId).status, "running");
   assert.equal(service.runById(second).status, "running");
+  await service.shutdown();
+});
+
+test("ordinary chats share the owner's limit and report capacity", async () => {
+  const { service, pending } = controlledService(undefined, undefined, () => 2);
+  const first = service.start(undefined, { ...request, prompt: "First chat" });
+  assert.deepEqual(service.capacity(), { active: 1, limit: 2 });
+  const second = service.start(undefined, { ...request, prompt: "Second chat" });
+  assert.equal(service.runById(second).status, "running");
+  assert.throws(() => service.start(undefined, { ...request, prompt: "Third chat" }), /active run/);
+  service.stop(first);
+  assert.equal((await service.waitForRun(first)).status, "cancelled");
+  assert.deepEqual(service.capacity(), { active: 1, limit: 2 });
+  pending.get(second)();
+  assert.equal((await service.waitForRun(second)).status, "completed");
+  assert.deepEqual(service.capacity(), { active: 0, limit: 2 });
+  await service.shutdown();
+});
+
+test("a blocked launch leaves the scheduler's capacity untouched", async () => {
+  const { service } = controlledService(2);
+  assert.throws(() => service.start(undefined, { ...request, mode: "code" }), /project folder/);
+  assert.deepEqual(service.capacity(), { active: 0, limit: 2 });
+  await service.shutdown();
+});
+
+test("a connector that shares one session runs one turn at a time", async () => {
+  const { service } = controlledService(undefined, undefined, () => 3, { serialProviders: ["windows-copilot"] });
+  service.start(undefined, { ...request, providerId: "windows-copilot" });
+  assert.throws(() => service.start(undefined, { ...request, providerId: "windows-copilot", prompt: "Same session" }), /connector/);
+  await service.shutdown();
+});
+
+test("a Code run without a leased worktree stays exclusive", async () => {
+  const project = { name: "Example", path: process.cwd() };
+  const code = { providerId: "codex", mode: "code", prompt: "Inspect the project" };
+  // A missing executable keeps the review from starting a real connector in this checkout.
+  const service = createRunService(() => {}, () => ({ executable: "/nonexistent/honeycomb-test-codex" }), undefined, undefined, {
+    maxActiveRuns: 2, parallelCode: true,
+  });
+  const first = service.start(project, code);
+  assert.equal(service.runById(first).status, "running");
+  assert.throws(() => service.start(project, { ...code, prompt: "Also inspect the project" }), /active run/);
   await service.shutdown();
 });

@@ -1,5 +1,5 @@
 import type {
-  ChatPresetId, ChatProfile, CliProviderId, Connector, ConnectorStatus, ConversationContextSummary, DiffFile, HoneycombApi, ModelCatalog, ModelSelection, ProjectFolder, ProviderId, Run, RunStatus,
+  ChatPresetId, ChatProfile, CliProviderId, Connector, ConnectorStatus, ConversationContextSummary, DiffFile, HoneycombApi, ModelCatalog, ModelSelection, ProjectFolder, ProviderId, Run, RunCapacity, RunStatus,
   RunUsage, RunWorktree, SavedWorkflow, SidebarMenuRequest, WorkflowAgentStep, WorkflowDefinition, WorkflowGateStep, WorkflowRun, WorkflowRunStatus,
   SmartOrchestrator, SmartRunRequest, WorkflowPlanReply, WorkflowPlanRequest, WorkflowProviderId, WorkflowStep, WorkflowStepStatus, WorkspaceMode,
 } from "../shared/contracts.js";
@@ -17,12 +17,13 @@ import { freeAgentCatalog, freeAgentNames, isFreeAgentId } from "../shared/free-
 import { cleanJunieOutput } from "../shared/junie-output.js";
 import { copilotClipboardMarkdown, copilotCodeBlock } from "./copilot-clipboard.js";
 import { createConnectorSetupUi } from "./connector-setup.js";
-import { createSmartUi } from "./smart.js";
+import { continuousSummary, createSmartUi } from "./smart.js";
 import { createWorkflowGraphView } from "./workflow-graph.js";
 import { createGraphLayoutPersistence } from "./graph-layout-persistence.js";
 import { createAgentGraphView } from "./agent-graph-view.js";
 import { workflowGraph } from "../shared/workflow-graph.js";
 import type { WorkflowGraphNode } from "../shared/workflow-graph.js";
+import { graphTemplate } from "../shared/agent-graph.js";
 import type { GraphDefinition, GraphExecution, StoredGraph } from "../shared/agent-graph.js";
 import type { FreebuffAttachment, FreebuffContext, FreebuffReview, WorktreeRecord } from "../shared/contracts.js";
 import {
@@ -87,6 +88,10 @@ const connectionManual = get("chat-connection-manual", HTMLInputElement);
 const runButton = get("run-task", HTMLButtonElement);
 const accessPicker = get("project-access", HTMLSelectElement);
 const timeoutPicker = get("run-timeout", HTMLSelectElement);
+const continuousToggle = get("continuous-job", HTMLInputElement);
+const continuousAcceptance = get("continuous-acceptance", HTMLTextAreaElement);
+const continuousMilestones = get("continuous-milestones", HTMLTextAreaElement);
+const continuousAttempts = get("continuous-attempts", HTMLInputElement);
 const editAccessOption = get("project-access-edit", HTMLOptionElement);
 const chatStatus = get("chat-status");
 const modeButtons = document.querySelectorAll<HTMLButtonElement>("[data-mode]");
@@ -196,6 +201,11 @@ let connectors: Connector[] = [
 ];
 const runs = new Map<string, Run>();
 const openActivity = new Set<string>();
+/** Chats whose background turn finished while another chat was selected. */
+const unreadChats = new Set<string>();
+/** The scheduler's limit, so a draft can explain why sending has to wait. */
+let capacity: RunCapacity | undefined;
+let capacityRequest: Promise<void> | undefined;
 
 type WorkflowView =
   | { kind: "solo" }
@@ -218,6 +228,7 @@ let workflowView: WorkflowView = { kind: "solo" };
 let graphViewer: { key: string; view: ReturnType<typeof createWorkflowGraphView>; persistence: ReturnType<typeof createGraphLayoutPersistence> } | undefined;
 let agentGraphViewer: { key: string; view: ReturnType<typeof createAgentGraphView> } | undefined;
 let agentGraphs: StoredGraph<GraphDefinition>[] = [];
+let graphTemplates: GraphDefinition[] = [];
 let agentGraphIssues: Array<{ file: string; error: string }> = [];
 const graphExecutions = new Map<string, GraphExecution>();
 let graphExecutionIssues: Array<{ file: string; error: string }> = [];
@@ -289,8 +300,9 @@ function showView(name: string) {
 function chatHistory() {
   const chats = new Map<string, ChatSummary>();
   for (const run of runs.values()) {
-    // Workflow steps belong to their workflow conversation.
-    if (run.workflowRunId || run.workflowPlanner) continue;
+    // Workflow steps belong to their workflow conversation, and graph agent turns belong
+    // to their graph, which opens them from the inspector instead of the chat list.
+    if (run.workflowRunId || run.workflowPlanner || run.graphExecutionId) continue;
     const id = conversationId(run);
     const chat = chats.get(id);
     if (chat) {
@@ -319,6 +331,30 @@ function activeRun() {
   return [...runs.values()].find((run) => run.status === "running" || run.status === "stopping");
 }
 
+/** The selected chat's own turn, so another chat's run never blocks or redirects this composer. */
+function selectedChatRun() {
+  return chatTurns().find((run) => run.status === "running" || run.status === "stopping");
+}
+
+/** Turns in other conversations, which keep working while this chat is selected. */
+function backgroundRuns() {
+  return [...runs.values()].filter((run) => (run.status === "running" || run.status === "stopping") &&
+    !run.workflowRunId && !run.workflowPlanner && !run.graphExecutionId && conversationId(run) !== selectedChatId);
+}
+
+/** A chat's own running turn, for the sidebar's status. */
+function chatRun(id: string) {
+  return [...runs.values()].find((run) => conversationId(run) === id && (run.status === "running" || run.status === "stopping"));
+}
+
+function refreshCapacity() {
+  if (capacityRequest) return;
+  capacityRequest = api.runCapacity().then((value) => {
+    capacity = value;
+    renderControls();
+  }, () => undefined).finally(() => { capacityRequest = undefined; });
+}
+
 function projectChats(path = folder?.path, chats = chatHistory()) {
   return path ? chats.filter(({ first }) => runMode(first) === "code" && first.folder?.path === path) : [];
 }
@@ -345,11 +381,17 @@ function showError(error: unknown) {
 }
 
 function renderControls() {
-  const active = activeRun();
+  const active = selectedChatRun();
   const workflowActive = Boolean(active?.workflowRunId);
   const chatActive = workflowActive || active?.workflowPlanner ? undefined : active;
   const workflow = selectedChatWorkflow();
-  const busy = Boolean(active) || workflowsBusy() || starting || switchingMode || worktreeBusy;
+  const background = backgroundRuns();
+  // Navigation stays available while other chats work; only this chat's own turn blocks its composer.
+  const busy = Boolean(active) || starting || switchingMode || worktreeBusy;
+  const navigating = choosing || starting || switchingMode;
+  const smartBlocked = smartSelected && (workflowsBusy() || Boolean(activeRun()));
+  // A Smart send starts a workflow, so only a Solo turn waits on a free run slot.
+  const capacityFull = !active && !smartSelected && capacity !== undefined && capacity.active >= capacity.limit;
   const stop = get("stop-run", HTMLButtonElement);
   const providerId = chatProviderId();
   const provider = connectors.find((connector) => connector.id === providerId);
@@ -386,17 +428,18 @@ function renderControls() {
   smartMode.setAttribute("aria-pressed", String(smartSelected));
   smartMode.disabled = busy;
   providerField.disabled = (!smartSelected && Boolean(selectedChatId)) || busy;
-  projectPicker.disabled = choosing || busy;
+  projectPicker.disabled = navigating;
   for (const button of document.querySelectorAll<HTMLButtonElement>(".project-new-chat")) {
-    button.disabled = choosing || busy;
+    button.disabled = navigating;
   }
-  get("choose-folder", HTMLButtonElement).disabled = choosing || busy;
-  get("new-task", HTMLButtonElement).disabled = choosing || busy;
-  for (const button of modeButtons) button.disabled = choosing || busy;
+  get("choose-folder", HTMLButtonElement).disabled = navigating;
+  get("new-task", HTMLButtonElement).disabled = navigating;
+  for (const button of modeButtons) button.disabled = navigating;
   stop.hidden = workflow ? !isWorkflowInProgress(workflow) : !chatActive;
   stop.disabled = workflow ? workflowBusy || workflow.status === "stopping" : chatActive?.status === "stopping";
   stop.textContent = (workflow ?? chatActive)?.status === "stopping" ? "Stopping…" : workflow ? "Stop workflow" : "Stop run";
-  runButton.disabled = workflowInvocation ? busy || workflowBusy || choosing : needsProject || busy || choosing || !promptField.value.trim() ||
+  runButton.disabled = workflowInvocation ? busy || workflowBusy || navigating : needsProject || busy || navigating || smartBlocked || capacityFull ||
+    !promptField.value.trim() ||
     (smartSelected ? !isCliProvider(providerField.value) || modelPending || provider?.status !== "detected" || (modelRequired && !chatModelField.value)
       : webSigningIn || (!freebuff && (modelPending || provider?.status !== "detected" || (modelRequired && !chatModelField.value))));
   const freshFreebuff = document.querySelector<HTMLButtonElement>("[data-freebuff-fresh]");
@@ -404,12 +447,17 @@ function renderControls() {
   const canEdit = mode === "code" && (smartSelected || supportsWorktreeEditing(providerId));
   const editing = canEdit && draftKey !== undefined && editAccess.has(draftKey);
   get("composer-access").hidden = mode !== "code" || freebuff;
-  accessPicker.disabled = busy || choosing;
+  accessPicker.disabled = busy;
   accessPicker.title = canEdit ? "Choose whether to review or edit in a separate Git worktree." : "This connector supports read-only review in Honeycomb.";
   editAccessOption.disabled = !canEdit;
   accessPicker.value = editing ? "edit" : "review";
   get("composer-timeout-control").hidden = smartSelected || freebuff || Boolean(workflow) || !isCliProvider(providerId);
-  timeoutPicker.disabled = busy || choosing;
+  timeoutPicker.disabled = busy;
+  get("composer-continuous-control").hidden = !smartSelected || freebuff || Boolean(workflow);
+  continuousToggle.disabled = busy;
+  continuousAcceptance.disabled = busy;
+  continuousMilestones.disabled = busy;
+  continuousAttempts.disabled = busy;
   const savedTimeout = chatTurns().at(-1)?.timeoutMs;
   const timeoutChoice = (draftKey && runTimeouts.get(draftKey)) || String(savedTimeout ?? 300_000);
   timeoutPicker.value = [...timeoutPicker.options].some((option) => option.value === timeoutChoice) ? timeoutChoice : "300000";
@@ -429,6 +477,9 @@ function renderControls() {
     message = workflowActive ? "A workflow step is running. Choose its run in the sidebar to follow it."
       : `${active.providerName} is ${statusLabels[active.status].toLowerCase()}.`;
   }
+  if (!message && smartSelected && activeRun()) {
+    message = "Smart needs the free run slots. Switch to Solo to work alongside another chat.";
+  }
   if (!message && smartSelected && workflowsBusy()) message = "A workflow is running.";
   if (!message && freebuff) message = worktreeBusy ? `Opening ${handoffName} and copying your prompt…`
     : `Write a task, then choose Open in ${handoffName}. Honeycomb will copy it and show the next steps.`;
@@ -437,6 +488,12 @@ function renderControls() {
   if (!message && modelPending) message = saving ? `Saving ${provider?.name} model…` : `Loading ${provider?.name} models…`;
   if (!message && webSigningIn) message = "Finish signing in in the Copilot window.";
   if (!message && modelRequired && !chatModelField.value) message = providerId === "kilo" ? "Choose a verified free Kilo model in Connectors." : "Choose a model or enter a model ID in Connectors.";
+  if (!message && !smartSelected && capacity && capacity.active >= capacity.limit) {
+    message = `All ${capacity.limit} run ${capacity.limit === 1 ? "slot is" : "slots are"} in use. Your draft is kept; send it when a run finishes.`;
+  }
+  if (!message && !selectedChatId && background.length) {
+    message = `${countLabel(background.length, "other chat")} ${background.length === 1 ? "is" : "are"} still working in the background.`;
+  }
   if (!message && smartSelected) message = "Smart answers directly or proposes agents to save paid usage.";
   if (workflow?.smart) {
     const accepting = workflow.status === "running" || workflow.status === "waiting";
@@ -526,6 +583,7 @@ async function selectWorkspaceProject(
     folder = selection;
     if (!keepChat || startNew) selectedChatWorkflowId = undefined;
     if (!keepChat) selectedChatId = startNew ? undefined : chatId && chatTurns(chatId).length ? chatId : projectChats()[0]?.id;
+    if (selectedChatId) unreadChats.delete(selectedChatId);
     newProjectPath = selectedChatId ? undefined : selection.path;
     return true;
   } catch (error) {
@@ -613,10 +671,15 @@ function historyButton({ id, first, latest, count }: ChatSummary, select: () => 
   button.type = "button";
   button.title = first.prompt;
   if (id === selectedChatId && !selectedChatWorkflowId) button.setAttribute("aria-current", "true");
-  button.append(
-    element("span", "history-name", name),
-    element("span", "history-meta", `${first.providerName} · ${count} ${count === 1 ? "turn" : "turns"} · ${statusLabels[latest.status]}`),
-  );
+  const running = chatRun(id);
+  const unread = !running && unreadChats.has(id);
+  if (running) button.dataset.state = "running";
+  else if (unread) button.dataset.state = "unread";
+  const meta = element("span", "history-meta", `${first.providerName} · ${count} ${count === 1 ? "turn" : "turns"} · ${
+    running ? statusLabels[running.status] : unread ? "New reply" : statusLabels[latest.status]}`);
+  if (running) meta.dataset.state = "running";
+  else if (unread) meta.dataset.state = "unread";
+  button.append(element("span", "history-name", name), meta);
   button.addEventListener("click", select);
   bindSidebarMenu(button, "chat", id);
   return button;
@@ -1680,6 +1743,7 @@ function selectChat(id: string | undefined) {
   selectedChatWorkflowId = undefined;
   viewedFreebuffId = undefined;
   selectedChatId = id;
+  if (id) unreadChats.delete(id);
   renderChats();
 }
 
@@ -1697,7 +1761,7 @@ function renderWorkspaceMode() {
 }
 
 async function switchMode(next: WorkspaceMode) {
-  if (mode === next || switchingMode || choosing || starting || activeRun()) return;
+  if (mode === next || switchingMode || choosing || starting) return;
   switchingMode = true;
   renderControls();
   try {
@@ -1860,7 +1924,7 @@ function renderCatalog() {
       use.type = "button";
       use.addEventListener("click", async () => {
         if (mode !== "code") await switchMode("code");
-        if (mode !== "code" || starting || activeRun()) return;
+        if (mode !== "code" || starting) return;
         selectChat(undefined);
         providerField.value = "freecode";
         showView("chats");
@@ -1897,7 +1961,7 @@ function renderCatalog() {
     use.type = "button";
     use.addEventListener("click", async () => {
       if (mode !== "code") await switchMode("code");
-      if (mode !== "code" || starting || activeRun()) return;
+      if (mode !== "code" || starting) return;
       selectChat(undefined);
       providerField.value = "freebuff";
       showView("chats");
@@ -2249,7 +2313,7 @@ function saveChatConnection(event: SubmitEvent) {
 
 async function useInChat(id: ProviderId) {
   if (mode !== "chat") await switchMode("chat");
-  if (mode !== "chat" || activeRun() || starting) return;
+  if (mode !== "chat" || starting) return;
   selectChat(undefined);
   providerField.value = id;
   actionError = "";
@@ -2351,7 +2415,7 @@ function renderPlannerModels() {
 }
 
 function renderPlannerControls() {
-  const active = activeRun();
+  const active = [...runs.values()].find((run) => run.workflowPlanner && (run.status === "running" || run.status === "stopping"));
   const provider = plannerProvider.value;
   const loading = isPlannerProvider(provider) && Boolean(modelRequests[provider]);
   const stop = get("workflow-plan-stop", HTMLButtonElement);
@@ -2361,7 +2425,7 @@ function renderPlannerControls() {
   plannerModel.disabled = plannerBusy || loading || !provider;
   get("workflow-plan-send", HTMLButtonElement).disabled = plannerBusy || Boolean(active) ||
     loading || !provider || !plannerGoal.value.trim();
-  stop.hidden = !active?.workflowPlanner || Boolean(active.workflowRunId);
+  stop.hidden = !active;
   stop.disabled = active?.status === "stopping";
   const edit = get("workflow-plan-edit", HTMLButtonElement);
   edit.hidden = !plannerDraft;
@@ -2370,7 +2434,7 @@ function renderPlannerControls() {
   fresh.hidden = !plannerTurns.length;
   fresh.disabled = plannerBusy;
   status.textContent = plannerBusy ? "Planning your workflow…"
-    : active ? "Finish or stop the current run before planning."
+    : active ? "Finish or stop the planner before planning again."
     : !provider ? "Set up a connector to plan a workflow."
     : loading ? `Loading ${plannerProvider.selectedOptions[0]?.textContent ?? "connector"} models…`
     : isPlannerProvider(provider) ? modelCatalogs[provider]?.localError ?? "" : "";
@@ -2411,7 +2475,7 @@ function openWorkflowPlanner() {
 async function submitWorkflowPlan() {
   const providerId = plannerProvider.value;
   const prompt = plannerGoal.value.trim();
-  if (plannerBusy || activeRun() || !isPlannerProvider(providerId) || modelRequests[providerId] || !prompt) return;
+  if (plannerBusy || !isPlannerProvider(providerId) || modelRequests[providerId] || !prompt) return;
   if (prompt.length > plannerGoal.maxLength) {
     get("workflow-plan-status").textContent = `Keep the goal to ${plannerGoal.maxLength.toLocaleString()} characters.`;
     return;
@@ -2708,7 +2772,8 @@ function renderChatWorkflow() {
   });
   outline.replaceChildren(element("h3", "", "Workflow outline"),
     element("p", "history-meta", record.folder?.name ?? "Chat-only · no project access"),
-    ...(orchestrator ? [element("p", "history-meta", `Orchestrator: ${orchestratorLabel(orchestrator)}`)] : []), steps, graphButton);
+    ...(orchestrator ? [element("p", "history-meta", `Orchestrator: ${orchestratorLabel(orchestrator)}`)] : []),
+    ...(record.smart?.continuous ? [continuousSummary(record)!] : []), steps, graphButton);
 
   const content = element("section", "conversation-turn");
   if (record.goal) content.append(feedEntry("You", record.goal, "user"));
@@ -2776,8 +2841,8 @@ async function openChatWorkflow(runId: string) {
   const record = workflowRuns.get(runId);
   const targetMode: WorkspaceMode = record?.folder ? "code" : "chat";
   if (mode !== targetMode) {
-    if (activeRun() || starting || switchingMode) {
-      showError(new Error("Stop the current run before opening this workflow."));
+    if (starting || switchingMode) {
+      showError(new Error("Wait for the current action before opening this workflow."));
       return;
     }
     await switchMode(targetMode);
@@ -2869,14 +2934,19 @@ async function loadWorkflowTemplates() {
   renderWorkflowTemplates();
 }
 
+async function loadGraphTemplates() {
+  try {
+    graphTemplates = await api.graphTemplates();
+  } catch {
+    graphTemplates = [];
+  }
+  renderWorkflowTemplates();
+}
+
 function renderWorkflowTemplates() {
   const section = get("workflow-templates");
   const list = get("workflow-template-list");
-  section.hidden = !workflowTemplates.length;
-  if (!workflowTemplates.length) {
-    list.replaceChildren();
-    return;
-  }
+  section.hidden = !workflowTemplates.length && !graphTemplates.length;
   list.replaceChildren(...workflowTemplates.map((template) => {
     const added = workflows.some((workflow) => workflow.id === template.id);
     const card = element("div", "workflow-template");
@@ -2891,6 +2961,39 @@ function renderWorkflowTemplates() {
     card.append(button);
     return card;
   }));
+  get("graph-templates-title").hidden = !graphTemplates.length;
+  get("graph-template-list").replaceChildren(...graphTemplates.map((template) => {
+    const card = element("div", "workflow-template");
+    card.append(
+      element("h3", "", template.name),
+      element("p", "workflow-note", template.description),
+      element("p", "diff-meta", template.agents.map((agent) => agent.name).join(" → ")),
+    );
+    const button = element("button", "button button-small", "Add to my graphs");
+    button.type = "button";
+    button.addEventListener("click", () => void addGraphTemplate(template));
+    card.append(button);
+    return card;
+  }));
+}
+
+/** A template is copied with a fresh id, so adding it twice never overwrites a saved graph. */
+async function addGraphTemplate(template: GraphDefinition) {
+  workflowError = "";
+  workflowNote = "";
+  try {
+    const stored = await api.saveAgentGraph({
+      definition: graphTemplate(template, `graph-${crypto.randomUUID().slice(0, 8)}`),
+      expectedRevision: 0,
+    });
+    workflowNote = `Added ${stored.data.name}. Give its agents a task, then run it in a project.`;
+    await loadAgentGraphs();
+    workflowView = { kind: "agent-graph", graphId: stored.data.id };
+    renderWorkflows();
+  } catch (error) {
+    workflowError = workflowErrorText(error);
+    renderWorkflows();
+  }
 }
 
 async function addWorkflowTemplate(template: WorkflowDefinition, added: boolean) {
@@ -2919,8 +3022,7 @@ async function refreshWorkflows() {
   try {
     workflows = await api.listWorkflows();
     await loadWorkflowRuns();
-    await Promise.all([loadAgentGraphs(), loadGraphExecutions()]);
-    renderWorkflowTemplates();
+    await Promise.all([loadAgentGraphs(), loadGraphExecutions(), loadGraphTemplates()]);
     workflowNote = "Saved workflows and graphs reloaded.";
   } catch (error) {
     workflowError = workflowErrorText(error);
@@ -3171,6 +3273,16 @@ function renderAgentGraphPanel() {
         workflowView = { kind: "agent-execution", executionId: execution.id };
         renderWorkflows();
       },
+      onDeleted: (executionId) => {
+        graphExecutions.delete(executionId);
+        workflowView = { kind: "solo" };
+        renderWorkflows();
+      },
+      onGraphDeleted: (graphId) => {
+        agentGraphs = agentGraphs.filter((stored) => stored.data.id !== graphId);
+        workflowView = { kind: "solo" };
+        renderWorkflows();
+      },
       onOpenConversation: (conversationId) => openGraphConversation(conversationId),
     });
     agentGraphViewer = { key, view };
@@ -3208,8 +3320,8 @@ function openGraphConversation(id: string) {
     showView("chats");
   };
   if (mode !== targetMode) {
-    if (activeRun() || starting || switchingMode) {
-      showError(new Error("Stop the current run before opening this graph session."));
+    if (starting || switchingMode) {
+      showError(new Error("Wait for the current action before opening this graph session."));
       return;
     }
     void switchMode(targetMode).then(() => { if (mode === targetMode) open(); });
@@ -4138,9 +4250,16 @@ get("commit-settings-form", HTMLFormElement).addEventListener("submit", (event) 
 });
 let agentRunSettings: AgentRunSettings | undefined;
 let agentRunSettingsBusy = false;
+function showAgentRunLimitError(message: string) {
+  const error = get("agent-run-limit-error");
+  error.textContent = message;
+  error.hidden = !message;
+  get("agent-run-limit", HTMLInputElement).setAttribute("aria-invalid", message ? "true" : "false");
+}
 function showAgentRunSettings(saved: AgentRunSettings) {
   agentRunSettings = saved;
-  get("agent-run-limit", HTMLSelectElement).value = String(saved.maxConcurrentRuns);
+  get("agent-run-limit", HTMLInputElement).value = String(saved.maxConcurrentRuns);
+  showAgentRunLimitError("");
 }
 function loadAgentRunSettings() {
   if (agentRunSettings || agentRunSettingsBusy) return;
@@ -4152,17 +4271,27 @@ function loadAgentRunSettings() {
 get("agent-run-settings-form", HTMLFormElement).addEventListener("submit", (event) => {
   event.preventDefault();
   if (agentRunSettingsBusy) return;
-  agentRunSettingsBusy = true;
   const status = get("agent-run-settings-status");
+  const input = get("agent-run-limit", HTMLInputElement);
+  const raw = input.value.trim();
+  const limit = Number(raw);
+  if (!/^\d+$/.test(raw) || !Number.isSafeInteger(limit) || limit < 1) {
+    showAgentRunLimitError("Enter a whole number of 1 or more.");
+    input.focus();
+    return;
+  }
+  showAgentRunLimitError("");
+  agentRunSettingsBusy = true;
   status.textContent = "Saving…";
   status.dataset.error = "false";
-  const limit = Number(get("agent-run-limit", HTMLSelectElement).value);
   void api.saveAgentRunSettings({ maxConcurrentRuns: limit }).then((saved) => {
     showAgentRunSettings(saved);
+    refreshCapacity();
     status.textContent = saved.maxConcurrentRuns === 1
-      ? "Agent run settings saved. Agents run one at a time."
-      : `Agent run settings saved. Up to ${saved.maxConcurrentRuns} graph agents can overlap.`;
+      ? "Agent run settings saved. Turns run one at a time."
+      : `Agent run settings saved. Up to ${saved.maxConcurrentRuns} turns can run at once across chats and agents.`;
   }).catch((error) => {
+    // A failed write leaves the effective limit unchanged; the field keeps the typed value for correction.
     status.textContent = actionMessage(error, "Could not save agent run settings.");
     status.dataset.error = "true";
   }).finally(() => { agentRunSettingsBusy = false; });
@@ -4391,7 +4520,7 @@ get("stop-run").addEventListener("click", async () => {
     await stopWorkflowRun(workflow);
     return;
   }
-  const run = activeRun();
+  const run = selectedChatRun();
   if (!run) return;
   try {
     await api.stopRun(run.id);
@@ -4540,6 +4669,7 @@ async function startTask() {
     showError(error);
   } finally {
     starting = false;
+    refreshCapacity();
     renderChats();
   }
 }
@@ -4583,12 +4713,18 @@ async function runSmartFromChat() {
   const connector = providerField.value;
   if (!isCliProvider(connector)) return;
   const draft = promptField.value;
+  const continuous = continuousToggle.checked ? {
+    acceptance: continuousAcceptance.value.trim() || draft.trim(),
+    milestones: continuousMilestones.value.split("\n").map((line) => line.trim()).filter(Boolean).slice(0, 12).map((title) => ({ title })),
+    budget: { maxWorkerAttempts: Math.max(1, Math.min(200, Number(continuousAttempts.value) || 20)) },
+  } : undefined;
   const request: SmartRunRequest = {
     goal: draft,
     projectPath: mode === "code" ? (chatTurns()[0]?.folder?.path ?? newProjectPath) : undefined,
     conversationId: selectedChatId,
     access: mode === "chat" ? "chat" : accessPicker.value === "edit" ? "edit" : "review",
     orchestrator: { connector, model: chatModelField.value, effort: thinkingField.value },
+    ...(continuous ? { continuous } : {}),
   };
   starting = true;
   actionError = "";
@@ -4725,6 +4861,12 @@ api.onRunChanged((run) => {
   const previous = runs.get(run.id);
   if (!previous?.finishedAt && run.finishedAt) void refreshCheckpoints();
   if (!remember(run)) return;
+  if (!previous || previous.status !== run.status) refreshCapacity();
+  // A turn that finishes in a chat the owner is not looking at leaves a mark in the sidebar.
+  if (!previous?.finishedAt && run.finishedAt && !run.workflowRunId && !run.workflowPlanner &&
+      !run.graphExecutionId && conversationId(run) !== selectedChatId) {
+    unreadChats.add(conversationId(run));
+  }
   if (run.workflowRunId) scheduleGraphUpdate(run.workflowRunId);
   const inspected = currentWorkflowRun();
   if (previous?.status !== run.status && inspected?.status === "waiting" && inspected.smart && !inspected.smart.pending) renderWorkflowPanel();
@@ -4761,6 +4903,7 @@ api.getState().then((state) => {
   folder = state.folder;
   projects = state.projects;
   mode = state.mode === "chat" ? "chat" : "code";
+  capacity = state.capacity;
   refreshLatestFreebuff();
   for (const run of state.runs) remember(run);
   if (!get("usage").hidden) void smartUi.renderUsage();
@@ -4771,5 +4914,6 @@ api.getState().then((state) => {
   void loadWorkflowRuns();
   void loadAgentGraphs();
   void loadGraphExecutions();
+  void loadGraphTemplates();
   void refreshCheckpoints();
 }).catch(showError);

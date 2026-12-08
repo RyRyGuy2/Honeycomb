@@ -1,10 +1,10 @@
 # Workflow builder implementation plan
 
-**Status:** Ready to implement.  
+**Status:** Implemented. The file names below were adjusted during implementation: the definition store, run store, and planner are `src/service/workflows.ts`, `src/service/workflow-runs.ts`, and `src/service/workflow-planner.ts`, the editor lives in `src/renderer/app.ts`, and the tests are `test/workflow.test.mjs` and `test/workflow-graph.test.mjs`. The design doc is the record of the shipped behavior.  
 **Design source:** [`workflow-builder-design.md`](./workflow-builder-design.md)  
 **Scope:** v1 linear workflows: saved definitions, agent steps, human gates, per-step connector/model, one shared worktree, and a runnable editor UI.
 
-This plan is for M1 and M2 of the design doc. M3 and “Later” items stay out of scope unless requested.
+This plan covered M1 and M2 of the design doc. M3 and M4 later shipped on the same stores and runner; the design doc records their final behavior.
 
 ## 1. locked decisions
 

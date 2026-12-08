@@ -200,6 +200,20 @@
                     <option value="edit" id="project-access-edit">Edit in worktree</option>
                   </select>
                 </div>
+                <div id="composer-continuous-control" hidden>
+                  <label class="connector-note" for="continuous-job">
+                    <input type="checkbox" id="continuous-job"> Continue across milestones
+                  </label>
+                  <label for="continuous-acceptance">Acceptance criteria</label>
+                  <textarea id="continuous-acceptance" class="workflow-input" rows="2" maxlength="2000"
+                    placeholder="What must be true before this job can finish? Defaults to the prompt."></textarea>
+                  <label for="continuous-milestones">Milestones, one per line (optional)</label>
+                  <textarea id="continuous-milestones" class="workflow-input" rows="2" maxlength="1500"
+                    placeholder="Each milestone is implemented, reviewed, then the next begins."></textarea>
+                  <label for="continuous-attempts">Worker attempt budget</label>
+                  <input id="continuous-attempts" class="connector-input" type="number" min="1" max="200" value="20">
+                  <p class="connector-note">Keeps working until the acceptance criteria are reviewed, the budget is spent, or a blocker needs you. Ordinary Smart jobs stay single-cycle.</p>
+                </div>
                 <div id="composer-timeout-control">
                   <label for="run-timeout">Run time limit</label>
                   <select id="run-timeout" class="composer-select">
@@ -264,6 +278,8 @@
         <h2 id="workflow-templates-title" class="workflow-templates-title">Templates</h2>
         <p>Add a reviewed, linear workflow to your saved workflows, then run it in a project.</p>
         <div id="workflow-template-list" class="workflow-template-list"></div>
+        <h3 id="graph-templates-title" class="workflow-templates-title">Agent graph templates</h3>
+        <div id="graph-template-list" class="workflow-template-list"></div>
       </section>
       </div>
       <div id="workflow-panel" class="workflow-panel" hidden></div>
@@ -467,16 +483,12 @@
       </section>
       <section class="connector-card smart-settings-card" aria-labelledby="agent-runs-title">
         <h2 id="agent-runs-title">Agent runs</h2>
-        <form id="agent-run-settings-form">
-          <label class="model-field" for="agent-run-limit">Concurrent agent turns in a graph
-            <select id="agent-run-limit" class="connector-input">
-              <option value="1">1 · one at a time</option>
-              <option value="2">2</option>
-              <option value="3">3</option>
-              <option value="4">4</option>
-            </select>
+        <form id="agent-run-settings-form" novalidate>
+          <label class="model-field" for="agent-run-limit">Concurrent turns across chats and agents
+            <input id="agent-run-limit" class="connector-input" type="number" min="1" step="1" value="1" inputmode="numeric" required aria-describedby="agent-run-limit-help agent-run-limit-error">
           </label>
-          <p class="connector-note">Independent agents in an agent graph can overlap up to the lower of this limit and the graph’s own maximum. Agents wait for a free slot, in order. Code agents and every other chat keep one active turn.</p>
+          <p id="agent-run-limit-help" class="connector-note">Maximum turns running at once across Honeycomb, shared by chats, graph agents and workflow steps. Each graph can set a lower maximum. Copilot connections keep one turn at a time and every editing run uses its own Git worktree. Higher limits may use more resources and provider allowance.</p>
+          <p id="agent-run-limit-error" class="connector-note" role="alert" hidden></p>
           <button type="submit" class="button button-primary">Save agent run settings</button>
           <p id="agent-run-settings-status" class="chat-status" role="status"></p>
         </form>

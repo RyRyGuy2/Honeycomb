@@ -1,0 +1,89 @@
+# Honeycomb ranked routing and MCP — progress log
+
+Working log for `docs/` plan "Honeycomb: Ranked Model Routing and MCP Implementation Plan".
+Branch `codex/ranked-model-routing-mcp`, created from `dev`. Nothing is pushed, merged or
+published; those stay with the owner.
+
+## Environment limits (this run)
+
+- No shell is available to the implementing agent. `npm run typecheck`, `npm test` and
+  `npm run pack:win` cannot be run locally. The only test signal is GitHub Actions
+  (`.github/workflows/ci.yml`), which runs on `push` to `dev` and on `workflow_dispatch`.
+  A `codex/*` branch does not trigger it, so no CI result exists for these commits until the
+  owner pushes or dispatches a run.
+- Commits in this log are therefore verified by reading source and diffs only, unless a
+  check is listed with its actual result below.
+
+## Baseline — 2026-12-07
+
+- Plan revision `eac3fa1101a284739204ce7c1261702970541f7b` is not present in this repository's
+  history (`Unknown revision`). The branch the plan targets, `dev`, is at `41939ff`
+  ("Mark the workflow builder design as implemented"). Working tree was clean.
+- No `AGENTS.md` exists in the project tree. No other local instruction file was found by
+  search (`AGENTS|continuous-workflows-progress` matched only docs and source, not an
+  instruction file).
+- Existing progress ledger: `docs/bootstrap-progress.md`. The plan's referenced
+  `docs/continuous-workflows-progress.md` does not exist in the tree.
+
+### CI on `dev` at 41939ff (GitHub Actions run 47959952637, job 147119444590)
+
+- Result: `test` job failed at `npm run test`. Typecheck and build steps ran in the same job.
+- Failing tests visible in the captured log tail (the head of the log was truncated):
+  1. `graph-replay.test.mjs`: "an earlier revision leaves out everything recorded after it".
+     `messages` is `[]` where `['message-1']` is expected at revision 2. The record's
+     `message-1` has `createdAt` at minute 6, after the cutoff at minute 5, so the code is
+     correct in excluding it and the test expectation looks wrong. Not fixed; it is not part of
+     Commit 02, so it is recorded here for the owner to decide.
+  2. `renderer-resources.test.mjs`: "the app resource server exposes the complete renderer
+     module graph". `src/renderer/smart.ts` imports `../shared/continuous.js`, and the resource
+     table in `src/main/index.ts` has no `/shared/continuous.js` entry. This is a real
+     product gap in the renderer resource map, not an environment issue.
+- The plan says 5 tests fail, including worktree-apply Git subprocess errors. Only 2 are
+  confirmed here. The head of the log is not retrievable: the GitHub job page requires sign-in
+  to view logs, and the captured tail is the only text available. The other three failing test
+  names, and whether any worktree-apply test fails on `dev`, remain unconfirmed. The owner can
+  read the full log at the run URL, or the run can be repeated after a push.
+- The plan's claim that the apply path uses local `send-pack`/`receive-pack` is confirmed:
+  `src/service/worktree.ts:426` runs `git send-pack` against `.` with
+  `--receive-pack=git -c receive.denyCurrentBranch=updateInstead receive-pack` and
+  `--force-with-lease`. The root cause of the apply failures is not confirmed.
+
+### Connector discovery and credentials
+
+- Not re-run in this environment. There is no PATH probe available here. The plan's probe
+  results (Codex 0.172.0, Kiro 3.8.2, CodeBuddy 2.189.0, Junie 26.11.4, Cursor/Grok 2.0.13)
+  are carried forward as the plan's own evidence, not as verified here. No account is
+  considered healthy from version detection alone.
+- App data root: `app.getPath("userData")` in `src/main/index.ts`. Connector paths used there
+  include `workspace.json`, `chat-connections.json`, `usage-ledger.json`, `usage-journal.jsonl`,
+  `usage-backups/`, `worktrees/`, `<provider>-model`, and `managedOpenCodePath(userData)`.
+- Credentials were not inventoried. Presence and status were not checked, and no value was read.
+
+## Commits
+
+| # | Commit | Status |
+|---|--------|--------|
+| 01 | docs: record routing and MCP implementation baseline | Written, not yet committed (hash recorded after commit) |
+| 02 | fix: make reviewed worktree apply reliable on Windows | Not started. Blocked: cannot reproduce or run tests without a shell or a pushed CI run |
+| 03–24 | see the plan | Not started |
+
+Commit 02 is blocked on reproduction. The plan requires reproducing the apply failure in
+temporary repositories before choosing a fix. Without a shell or CI, a fix would be a guess,
+and the plan forbids committing one.
+
+## Decisions
+
+- Keep the plan's commit order. Commit 01 is documentation only.
+- The renderer resource gap and the graph-replay expectation are recorded here, not fixed in
+  Commit 01. Both are outside the plan's Commit 01 scope.
+- Do not add dependencies or change global Git settings.
+
+## Blockers for the owner
+
+1. Push `codex/ranked-model-routing-mcp` or dispatch CI on it, so the test result is real. This
+   is needed to confirm the five baseline failures and to reproduce the apply failure. Pushing is
+   held for approval as requested.
+2. Confirm the graph-replay expectation (`message-1` at minute 6 versus a cutoff at minute 5)
+   is a test bug and not a code bug, before anyone edits either side.
+3. Confirm whether the renderer resource table should be generated from the renderer's imports,
+   or patched one route at a time.

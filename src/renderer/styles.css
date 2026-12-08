@@ -280,6 +280,8 @@ main { grid-column: 3; }
 
 .history-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 610; }
 .history-meta { font-size: 11px; color: var(--muted); }
+.history-meta[data-state="running"] { color: var(--accent); }
+.history-meta[data-state="unread"] { color: var(--accent); font-weight: 610; }
 
 .project-heading {
   display: grid;
@@ -910,6 +912,9 @@ body.resizing-details { cursor: col-resize; user-select: none; }
 .agent-graph-facts { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 7px 10px; font-size: 12px; }
 .agent-graph-facts dt { color: var(--muted); }
 .agent-graph-facts dd, .agent-graph-detail, .agent-graph-activity, .agent-graph-instructions { overflow-wrap: anywhere; }
+.agent-graph-capabilities summary { color: var(--muted); font-size: 12px; cursor: pointer; }
+.agent-graph-capabilities[open] summary { margin-bottom: 7px; }
+.agent-graph-replay { width: 100%; }
 .agent-graph-activity, .agent-graph-instructions { color: var(--muted); font-size: 12px; line-height: 1.5; white-space: pre-wrap; }
 .agent-graph-outline { display: grid; gap: 6px; }
 .agent-graph-outline button { text-align: left; }

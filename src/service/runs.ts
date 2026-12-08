@@ -9,9 +9,9 @@ import { checkProvider, providerEnvironment, providers } from "../providers/inde
 import { parseEffort, streamCodexChat, streamCodexEdit, streamHeadlessCli, streamOpenCodeChat, streamOpenCodeEdit, streamProvider } from "../providers/stream.js";
 import type { StreamEvent } from "../providers/stream.js";
 import type { ProviderAdapter, ProviderUsageEvent } from "../providers/types.js";
-import { MAX_PARALLEL_AGENT_RUNS } from "../shared/agent-runs.js";
+import { isConcurrencyLimit } from "../shared/agent-runs.js";
 import type {
-  CliProviderId, FinishedRunStatus, FreebuffContext, ProjectFolder, Run, RunEventData, RunUsage, WorktreeState,
+  CliProviderId, FinishedRunStatus, FreebuffContext, ProjectFolder, Run, RunCapacity, RunEventData, RunUsage, WorktreeState,
 } from "../shared/contracts.js";
 import { compareTurns, conversationContext, conversationId, followUpPrompt, runMode } from "../shared/conversations.js";
 import { supportsWorktreeEditing } from "../shared/editing.js";
@@ -86,10 +86,14 @@ export function createRunService(
     stream(run: Run, messages: ChatMessage[], signal: AbortSignal, receive: (event: StreamEvent) => void, update: () => void): Promise<void>;
   } | undefined,
   /**
-   * Internal test and future scheduler limit. The app keeps its existing single-run
-   * default; `parallelRuns` reads the owner's agent run limit from Settings.
+   * Internal test and scheduler limit. The app keeps its single-run default; `parallelRuns`
+   * reads the owner's run limit from Settings and is shared by every caller.
    */
-  options: { maxActiveRuns?: number; maxRunsPerProvider?: number; parallelCode?: boolean; parallelRuns?: () => number } = {},
+  options: {
+    maxActiveRuns?: number; maxRunsPerProvider?: number; parallelCode?: boolean; parallelRuns?: () => number;
+    /** Connectors that share one session or handoff state, which run one turn at a time. */
+    serialProviders?: readonly string[];
+  } = {},
 ) {
   const history: Run[] = [];
   const waiters = new Map<string, Array<(run: Run) => void>>();
@@ -98,35 +102,49 @@ export function createRunService(
   if (!Number.isSafeInteger(maxActiveRuns) || maxActiveRuns < 1) throw new Error("Invalid active run limit.");
   const maxRunsPerProvider = options.maxRunsPerProvider ?? maxActiveRuns;
   if (!Number.isSafeInteger(maxRunsPerProvider) || maxRunsPerProvider < 1) throw new Error("Invalid provider run limit.");
+  const serialProviders = new Set(options.serialProviders ?? []);
   const queue: PendingRun[] = [];
   let dispatching = false;
   let closing = false;
 
-  /** The owner's limit counts only when it is a whole number inside the supported range. */
+  /** The owner's limit counts only when it is a positive safe integer; anything else keeps one turn. */
   function parallelLimit() {
     const configured = options.parallelRuns?.() ?? 1;
-    return Number.isSafeInteger(configured) && configured >= 1 ? Math.min(configured, MAX_PARALLEL_AGENT_RUNS) : 1;
+    return isConcurrencyLimit(configured) ? configured : 1;
   }
 
-  /** Only graph agents may use the raised limit; every other caller keeps the existing one. */
-  function limitFor(payload: Record<string, unknown> | undefined) {
-    return typeof payload?.graphExecutionId === "string" ? Math.max(maxActiveRuns, parallelLimit()) : maxActiveRuns;
+  /** Every caller shares the owner's limit: ordinary chats, graph agents and workflow steps alike. */
+  function limitFor() {
+    return Math.max(maxActiveRuns, parallelLimit());
   }
 
+  /**
+   * An explicit per-connector limit is a provider restriction, so the owner's limit never raises it.
+   * Otherwise a connector that shares one session runs one turn at a time, and the rest share the total.
+   */
   function providerLimitFor(payload: Record<string, unknown> | undefined) {
-    return typeof payload?.graphExecutionId === "string" ? Math.max(maxRunsPerProvider, limitFor(payload)) : maxRunsPerProvider;
+    if (options.maxRunsPerProvider !== undefined) return maxRunsPerProvider;
+    if (typeof payload?.providerId === "string" && serialProviders.has(payload.providerId)) return 1;
+    return limitFor();
   }
 
+  /**
+   * Code runs share the scheduler only when the app allows parallel Code, and only when each
+   * one writes in its own worktree: an editing run creates one, and a workflow step brings a lease.
+   * A plain read of the project checkout stays exclusive.
+   */
   function canShareActiveRuns(payload: Record<string, unknown> | undefined) {
     if (!active.size) return true;
-    const code = (payload?.mode ?? "code") === "code";
-    if (code && (!options.parallelCode || typeof payload?.worktreeId !== "string")) return false;
+    if ((payload?.mode ?? "code") === "code") {
+      if (options.parallelCode !== true) return false;
+      if (payload?.edit !== true && typeof payload?.worktreeId !== "string") return false;
+    }
     return ![...active.values()].some((activity) => !activity.parallelCodeSafe);
   }
 
   function available(request: unknown) {
     const payload = asRecord(request);
-    if (active.size >= limitFor(payload)) return false;
+    if (active.size >= limitFor()) return false;
     if ([...active.values()].filter(({ run }) => run.providerId === payload?.providerId).length >= providerLimitFor(payload)) return false;
     if (typeof payload?.conversationId === "string" && [...active.values()].some(({ run }) => conversationId(run) === payload.conversationId)) return false;
     if (!canShareActiveRuns(payload)) return false;
@@ -408,7 +426,7 @@ export function createRunService(
       if (closing) throw new Error("Honeycomb is closing.");
       if (queue.length && !dispatching) throw new Error("Wait for queued runs before starting another.");
       const payload = asRecord(request);
-      if (active.size >= limitFor(payload)) throw new Error("Stop or finish the active run before starting another.");
+      if (active.size >= limitFor()) throw new Error("Stop or finish the active run before starting another.");
       const mode = payload?.mode ?? "code";
       if (mode !== "code" && mode !== "chat") throw new Error("Choose Code or Chat.");
       if (mode === "code" && !folder) throw new Error("Choose a project folder first.");
@@ -536,13 +554,22 @@ export function createRunService(
         revision: 0,
       };
       const controller = new AbortController();
-      history.unshift(run);
       const activity: ActiveRun = {
         run, controller, releaseWorktree,
-        parallelCodeSafe: mode !== "code" || (options.parallelCode === true && typeof sharedWorktreeId === "string"),
+        parallelCodeSafe: mode !== "code" || options.parallelCode === true,
       };
-      active.set(run.id, activity);
-      append(run, { type: "started", text: `Starting ${connector.name}.` });
+      try {
+        history.unshift(run);
+        active.set(run.id, activity);
+        append(run, { type: "started", text: `Starting ${connector.name}.` });
+      } catch (error) {
+        // A launch that fails before the turn is admitted releases only its own capacity and worktree lease.
+        active.delete(run.id);
+        releaseWorktree?.();
+        const index = history.indexOf(run);
+        if (index >= 0) history.splice(index, 1);
+        throw error;
+      }
       const previousTurns = context?.summary.includedTurns ? context.transcript : undefined;
       const messages: ChatMessage[] = [];
       if (direct) {
@@ -591,6 +618,14 @@ export function createRunService(
     },
     hasActiveRun() {
       return active.size > 0;
+    },
+    /** The scheduler's admission state, so a composer can say why sending waits. */
+    capacity(): RunCapacity {
+      return { active: active.size, limit: limitFor() };
+    },
+    /** Admits queued requests that now fit, for example after the owner raises the agent run limit. */
+    wake() {
+      drain();
     },
     /** Internal admission queue; a resolved ID has started, while an aborted request never starts. */
     schedule(folder: ProjectFolder | undefined, request: unknown, signal?: AbortSignal, attachedFreebuff?: FreebuffContext): Promise<string> {

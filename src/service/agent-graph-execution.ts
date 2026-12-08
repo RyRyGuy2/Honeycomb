@@ -8,7 +8,7 @@ import type {
   GraphAgent, GraphApproval, GraphAttempt, GraphDefinition, GraphEdge, GraphExecution, GraphExecutionAgent,
   GraphExecutionEvent, GraphMessage, StartGraphExecutionRequest, StoredGraph,
 } from "../shared/agent-graph.js";
-import type { ProjectFolder, Run, RunUsage } from "../shared/contracts.js";
+import type { ProjectFolder, Run, RunUsage, RunWorktree } from "../shared/contracts.js";
 import { asRecord } from "../shared/records.js";
 import { addRunUsage, boundedText, runSummary } from "../shared/workflows.js";
 
@@ -20,9 +20,16 @@ export interface GraphRunService {
   waitForRun(runId: string): Promise<Run>;
 }
 
+/** The part of the worktree manager a graph execution needs for its one shared worktree. */
+export interface GraphWorktreeService {
+  create(repository: string): Promise<RunWorktree>;
+}
+
 export interface GraphExecutionStore {
   readGraph(id: string): Promise<StoredGraph<GraphDefinition> | undefined>;
   saveExecution(value: unknown): Promise<StoredGraph<GraphExecution>>;
+  /** Removes one recorded execution. The worktree it used is never deleted here. */
+  removeExecution?(id: string): Promise<boolean>;
 }
 
 interface ActiveExecution {
@@ -110,6 +117,8 @@ export function validateGraphTasks(definition: GraphDefinition, value: unknown):
 export function createAgentGraphExecutions(options: {
   runs: GraphRunService;
   graphs: GraphExecutionStore;
+  /** When present, a graph's Code agents share one worktree instead of creating their own. */
+  worktrees?: GraphWorktreeService;
   publish?: (execution: GraphExecution) => void;
   save?: (execution: GraphExecution) => void | Promise<void>;
   currentFolder?: () => ProjectFolder | undefined;
@@ -255,6 +264,16 @@ export function createAgentGraphExecutions(options: {
     return entry;
   }
 
+  /**
+   * One worktree per execution, so every Code agent sees the same files and one review
+   * applies them. Without it each editing run creates its own worktree, as a chat does.
+   */
+  async function createSharedWorktree(definition: GraphDefinition, folder: ProjectFolder | undefined) {
+    if (!options.worktrees || !folder) return undefined;
+    if (!definition.agents.some((agent) => agent.mode === "code" && agent.edit)) return undefined;
+    return options.worktrees.create(folder.path);
+  }
+
   function dispatch(execution: GraphExecution, agent: GraphExecutionAgent) {
     if (execution.status === "stopping" || isTerminal(execution)) return;
     const definition = execution.definition.agents.find((entry) => entry.id === agent.configId);
@@ -291,6 +310,7 @@ export function createAgentGraphExecutions(options: {
           modelOverride: definition.model,
           timeoutMs: definition.timeoutMs,
           ...(definition.edit ? { edit: true } : {}),
+          ...(execution.worktree && definition.mode === "code" ? { worktreeId: execution.worktree.id } : {}),
           ...(conversationId ? { conversationId } : {}),
           graphExecutionId: execution.id,
           graphAgentId: agent.configId,
@@ -332,6 +352,12 @@ export function createAgentGraphExecutions(options: {
     attempt.usage = run.usage;
     execution.usage = addGraphUsage(execution.usage, run);
     agent.currentRunId = undefined;
+    // A run that made its own worktree becomes the execution's worktree, so later Code
+    // agents reuse it instead of scattering changes across separate branches.
+    if (!execution.worktree && run.worktree) {
+      execution.worktree = { ...run.worktree };
+      void persist(execution);
+    }
     agent.conversationId ??= run.conversationId ?? run.id;
     if (run.status === "completed") {
       attempt.status = "completed";
@@ -479,6 +505,11 @@ export function createAgentGraphExecutions(options: {
       const issues = graphExecutableIssues(definition, folder);
       if (issues.length) throw new Error(issues[0]);
       const tasks = validateGraphTasks(definition, request.tasks);
+      const worktree = await createSharedWorktree(definition, folder);
+      const events: GraphExecutionEvent[] = [{ id: idFor("event"), revision: 1, at: now(), type: "execution",
+        text: `Started ${definition.name}.` }];
+      if (worktree) events.push({ id: idFor("event"), revision: 2, at: now(), type: "execution",
+        text: `Code agents share ${worktree.branch} from ${worktree.baseCommit.slice(0, 10)}. Review and apply the changes in Chats.` });
       const execution: GraphExecution = {
         version: GRAPH_VERSION,
         id: executionId(),
@@ -486,20 +517,19 @@ export function createAgentGraphExecutions(options: {
         definition: clone(definition),
         definitionRevision: stored.revision,
         ...(folder ? { folder } : {}),
+        ...(worktree ? { worktree: { ...worktree } } : {}),
         status: "queued",
         startedAt: now(),
-        revision: 1,
+        revision: events.length,
         agents: definition.agents.map((agent, index): GraphExecutionAgent => ({
           id: `instance-${index + 1}`, configId: agent.id, status: "pending",
           ...(tasks[agent.id] ? { task: tasks[agent.id] } : {}), attempts: [],
         })),
         messages: [],
         approvals: [],
-        events: [],
+        events,
         usage: {},
       };
-      execution.events.push({ id: idFor("event"), revision: 1, at: now(), type: "execution",
-        text: `Started ${definition.name}.` });
       history.unshift(execution);
       active.set(execution.id, { controllers: new Map(), tasks: new Set() });
       await persist(execution);
@@ -724,6 +754,16 @@ export function createAgentGraphExecutions(options: {
           });
         })));
       await Promise.allSettled([...saving.values()]);
+    },
+    /** Removes one finished run record. It never stops work or deletes a worktree. */
+    async removeExecution(value: unknown) {
+      const execution = requireExecution(value);
+      if (!isTerminal(execution)) throw new Error("Stop this graph before deleting its saved run.");
+      if (options.graphs.removeExecution) await options.graphs.removeExecution(execution.id);
+      const index = history.indexOf(execution);
+      if (index >= 0) history.splice(index, 1);
+      active.delete(execution.id);
+      return true;
     },
     /** Exposed for tests and diagnostics. */
     addRunUsage(previous: RunUsage | undefined, run: Run) {

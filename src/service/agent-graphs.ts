@@ -219,6 +219,20 @@ export function createAgentGraphStore(userData: () => string) {
         return true;
       });
     },
+    removeExecution(executionId: string) {
+      return mutate(async () => {
+        if (!isGraphId(executionId)) throw new Error("Invalid graph execution id.");
+        try {
+          await checkDirectory(root());
+          await checkDirectory(directory("executions"));
+          await rm(join(directory("executions"), `${executionId}.json`));
+          return true;
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code === "ENOENT") return false;
+          throw error;
+        }
+      });
+    },
     /** Explicit, repeatable migration; originals are never modified or removed. */
     migrateWorkflows(values: readonly unknown[]) {
       return mutate(async () => {

@@ -1,4 +1,5 @@
-import type { ProjectFolder, ProviderId, Run, RunUsage, WorkflowDefinition, WorkflowProviderId, WorkspaceMode } from "./contracts.js";
+import { isConcurrencyLimit } from "./agent-runs.js";
+import type { ProjectFolder, ProviderId, Run, RunUsage, RunWorktree, WorkflowDefinition, WorkflowProviderId, WorkspaceMode } from "./contracts.js";
 import { CLI_PROVIDER_IDS } from "./contracts.js";
 import { supportsWorktreeEditing } from "./editing.js";
 import { isEditOnlyAgent } from "./free-agents.js";
@@ -149,6 +150,8 @@ export interface GraphExecution {
   /** Incremented only by explicit live definition changes. */
   definitionRevision: number;
   folder?: ProjectFolder;
+  /** The Honeycomb worktree every Code agent in this execution works in. */
+  worktree?: RunWorktree;
   status: GraphExecutionStatus;
   startedAt: string;
   finishedAt?: string;
@@ -199,6 +202,11 @@ export function isGraphId(value: unknown): value is string {
 
 function id(value: unknown, label: string) {
   if (!isGraphId(value)) throw new Error(`${label} must use lowercase letters, numbers and dashes.`);
+  return value;
+}
+
+function concurrencyLimit(value: unknown, label: string) {
+  if (!isConcurrencyLimit(value)) throw new Error(`${label} must be a whole number of 1 or more.`);
   return value;
 }
 
@@ -293,7 +301,7 @@ export function validateGraph(value: unknown): GraphDefinition {
   }
   return { version: GRAPH_VERSION, id: id(root.id, "Graph id"), name: text(root.name, "Graph name", 80, true),
     description: text(root.description, "Graph description", 400), agents, edges,
-    policies: { maxConcurrentAgents: integer(policy.maxConcurrentAgents, "Concurrency limit", 1, 100),
+    policies: { maxConcurrentAgents: concurrencyLimit(policy.maxConcurrentAgents, "Concurrency limit"),
       maxTasks: integer(policy.maxTasks, "Task limit", 1, 1_000), maxMessages, approveDelegations },
     ...(legacy ? { legacy } : {}) };
 }
@@ -349,7 +357,7 @@ function timestamp(value: unknown, label: string) {
 
 export function validateGraphExecution(value: unknown): GraphExecution {
   const raw = object(value, "Graph execution");
-  keys(raw, ["version", "id", "graphId", "definition", "definitionRevision", "folder", "status", "startedAt",
+  keys(raw, ["version", "id", "graphId", "definition", "definitionRevision", "folder", "worktree", "status", "startedAt",
     "finishedAt", "revision", "agents", "messages", "approvals", "events", "usage", "error"], "Graph execution");
   if (raw.version !== GRAPH_VERSION) throw new Error("Unsupported graph execution version.");
   const definition = validateGraph(raw.definition);
@@ -444,9 +452,11 @@ export function validateGraphExecution(value: unknown): GraphExecution {
     throw new Error("Invalid execution status.");
   }
   const folder = raw.folder === undefined ? undefined : parseFolder(raw.folder);
+  const worktree = raw.worktree === undefined ? undefined : parseWorktree(raw.worktree);
   return { version: GRAPH_VERSION, id: id(raw.id, "Execution id"), graphId: id(raw.graphId, "Execution graph id"),
     definition, definitionRevision: integer(raw.definitionRevision, "Definition revision", 1, 1_000_000),
-    ...(folder ? { folder } : {}), status: status as GraphExecutionStatus, startedAt: timestamp(raw.startedAt, "Execution start"),
+    ...(folder ? { folder } : {}), ...(worktree ? { worktree } : {}), status: status as GraphExecutionStatus,
+    startedAt: timestamp(raw.startedAt, "Execution start"),
     ...(raw.finishedAt === undefined ? {} : { finishedAt: timestamp(raw.finishedAt, "Execution finish") }),
     revision: integer(raw.revision, "Execution revision", 1, 1_000_000), agents, messages, approvals, events,
     usage: parseUsage(raw.usage), ...(raw.error === undefined ? {} : { error: text(raw.error, "Execution error", 2_000) }) };
@@ -471,6 +481,17 @@ function parseFolder(value: unknown): ProjectFolder {
   keys(raw, ["name", "path"], "Folder");
   return { name: text(raw.name, "Folder name", 200, true), path: text(raw.path, "Folder path", 4_096, true) };
 }
+
+function parseWorktree(value: unknown): RunWorktree {
+  const raw = object(value, "Worktree");
+  keys(raw, ["id", "branch", "path", "baseCommit", "state"], "Worktree");
+  const state = raw.state;
+  if (!["active", "kept", "applied", "discarded"].includes(state as string)) throw new Error("Invalid worktree state.");
+  return { id: text(raw.id, "Worktree id", 200, true), branch: text(raw.branch, "Worktree branch", 200, true),
+    path: text(raw.path, "Worktree path", 4_096, true), baseCommit: text(raw.baseCommit, "Worktree base commit", 64, true),
+    state: state as RunWorktree["state"] };
+}
+
 
 /** Fold a completed run into the execution's bounded usage total. */
 export function addGraphUsage(previous: RunUsage | undefined, run: Run) {
@@ -504,6 +525,59 @@ export function graphTemplate(graph: GraphDefinition, newId: string): GraphDefin
   if (parsed.legacy) throw new Error("Legacy workflows cannot yet be exported as graph templates.");
   return validateGraph({ ...parsed, id: newId, agents: parsed.agents.map((agent) => ({ ...agent,
     providerId: agent.providerId.startsWith("chat:") ? "" : agent.providerId })) });
+}
+
+function templateAgent(id: string, name: string, providerId: GraphAgent["providerId"], edit: boolean, instructions: string): GraphAgent {
+  return { id, name, providerId, model: "", effort: "", instructions, mode: "code", edit, timeoutMs: 10 * 60_000 };
+}
+
+/**
+ * Graphs that are valid against the current schema and run with connectors Honeycomb already
+ * supports. They are offered as templates and saved only when the owner adds one.
+ */
+export function builtinGraphs(): GraphDefinition[] {
+  return [
+    validateGraph({
+      version: GRAPH_VERSION, id: "graph-parallel-review",
+      name: "Parallel review pair",
+      description: "Two read-only reviewers inspect the project at the same time, then one editing agent addresses both sets of findings. Give both reviewers a task and the fixer a task; it waits for them.",
+      agents: [
+        templateAgent("review-a", "Reviewer A", "codex", false,
+          "Review the project read-only. Report the highest-risk problems with file references, and say what you could not check."),
+        templateAgent("review-b", "Reviewer B", "claude", false,
+          "Review the same project read-only from a different angle: tests, error handling and anything the first reviewer is likely to miss. Report findings with file references."),
+        templateAgent("fixer", "Fixer", "opencode", true,
+          "Address the forwarded review findings with the smallest correct change in this worktree. Run the affected tests and report the results you observed. Do not widen the scope."),
+      ],
+      edges: [
+        { id: "wait-a", from: "review-a", to: "fixer", kind: "dependency" },
+        { id: "wait-b", from: "review-b", to: "fixer", kind: "dependency" },
+        { id: "result-a", from: "review-a", to: "fixer", kind: "result-forwarding" },
+        { id: "result-b", from: "review-b", to: "fixer", kind: "result-forwarding" },
+      ],
+      policies: { maxConcurrentAgents: 2, maxTasks: 12, maxMessages: 20, approveDelegations: false },
+    }),
+    validateGraph({
+      version: GRAPH_VERSION, id: "graph-plan-build-review",
+      name: "Plan, build, review",
+      description: "A serial loop: plan read-only, implement the plan in a worktree, then review the result. Each agent waits for the one before it and receives its bounded result.",
+      agents: [
+        templateAgent("plan", "Plan", "codex", false,
+          "Read the project and write a short implementation plan: the files to change, the order, and how to verify the change. Do not edit files."),
+        templateAgent("build", "Build", "opencode", true,
+          "Implement the forwarded plan in this worktree with the smallest correct change. Run the affected tests and report what you observed."),
+        templateAgent("review", "Review", "claude", false,
+          "Review the worktree changes read-only against the plan. Report blocking problems first, then smaller ones, with file references."),
+      ],
+      edges: [
+        { id: "wait-plan", from: "plan", to: "build", kind: "dependency" },
+        { id: "result-plan", from: "plan", to: "build", kind: "result-forwarding" },
+        { id: "wait-build", from: "build", to: "review", kind: "dependency" },
+        { id: "result-build", from: "build", to: "review", kind: "result-forwarding" },
+      ],
+      policies: { maxConcurrentAgents: 1, maxTasks: 12, maxMessages: 20, approveDelegations: false },
+    }),
+  ];
 }
 
 /** A projection never replaces the original linear workflow or its gate semantics. */
