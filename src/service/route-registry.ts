@@ -77,8 +77,8 @@ export function buildRouteRegistry(sources: readonly RouteCatalogSource[], previ
         route = parseModelRoute({
           id: idParts.join("/"),
           connector: source.connector,
-          ...(source.backend && { backend: source.backend }),
-          ...(source.account && { account: source.account }),
+          ...(source.backend ? { backend: source.backend } : {}),
+          ...(source.account ? { account: source.account } : {}),
           kind,
           model: model.id,
           capabilities,
