@@ -66,7 +66,8 @@ published; those stay with the owner.
 | 01 | docs: record routing and MCP implementation baseline | Committed as `d8eb06f` (docs only; no test run, nothing pushed) |
 | 02 | fix: make reviewed worktree apply reliable on Windows | Not started. Blocked: cannot reproduce or run tests without a shell or a pushed CI run |
 | 03 | feat: define versioned model routes and routing policies | Source-reviewed; commit made with this log entry. Tests written, NOT RUN |
-| 04–24 | see the plan | Not started |
+| 04 | feat: build a provider and model route registry | Source-reviewed; commit made with this log entry. Tests written, NOT RUN |
+| 05–24 | see the plan | Not started |
 
 Commit 02 is blocked on reproduction. The plan requires reproducing the apply failure in
 temporary repositories before choosing a fix. Without a shell or CI, a fix would be a guess,
@@ -86,6 +87,23 @@ and the plan forbids committing one.
   are NOT RUN (no shell). The expected messages in the tests were checked against the parser
   source by reading, not by execution.
 - Not yet wired to settings, the registry or the resolver. Those are Commits 04, 05 and 07.
+
+### Commit 04 — provider and model route registry
+
+- Added `src/service/route-registry.ts`: `buildRouteRegistry` turns connector catalogs into
+  `ModelRoute` entries keyed by connector, backend, account and model. The same label from two
+  connectors stays two routes. Dynamic routers are marked from an explicit list and keep their
+  identity. Billing is `free` or `metered` only from a published price; otherwise `unknown`.
+  A model listed twice, or with an invalid ID, is skipped with a reason rather than merged.
+- A route missing from a refreshed catalog is kept with status `vanished` and its last-seen
+  time. Routes of a connector that was not refreshed are carried over unchanged.
+- Added `test/route-registry.test.mjs` (9 cases). Verification: source review and reading
+  each expectation against the code path. Typecheck and tests are NOT RUN.
+- Open for Commit 07: the registry labels vanished and unavailable routes, but it does not
+  itself block launches. The resolver must refuse any route that is not `available` and
+  `exact`. That is not yet enforced anywhere.
+- Not done in this commit: the per-connector adapters in `src/providers/*-models.ts` are not
+  changed. The registry takes their output as input, so they need no change for it to work.
 
 ## Decisions
 
