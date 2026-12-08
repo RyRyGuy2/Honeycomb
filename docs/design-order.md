@@ -43,10 +43,10 @@ A finished run offers **Continue with…** so another Codex, OpenCode, Claude Co
 
 ## 3. Saved workflows and manual handoffs
 
-See [`workflow-builder-design.md`](./workflow-builder-design.md), [`workflow-builder-implementation-plan.md`](./workflow-builder-implementation-plan.md), and [`workflow-builder-implementation-prompt.md`](./workflow-builder-implementation-prompt.md).
+**Implemented.** See [`workflow-builder-design.md`](./workflow-builder-design.md), [`workflow-builder-implementation-plan.md`](./workflow-builder-implementation-plan.md), and [`workflow-builder-implementation-prompt.md`](./workflow-builder-implementation-prompt.md).
 
-- Build on Solo with a small, versioned workflow format in `.honeycomb/workflows/`. Start with a Codex planning step followed by OpenCode implementation, with a human review gate. Let the user select either connector for each eligible step.
-- Pass a short result and the relevant files to the next step. Validate dependencies, connector capabilities, and time limits before starting. Add parallel branches only after a linear workflow works end to end.
+- Build on Solo with a small workflow format stored in Honeycomb's app-data library, which imports older project `.honeycomb/workflows/` files once. Start with a Codex planning step followed by OpenCode implementation, with a human review gate. Let the user select either connector for each eligible step.
+- Pass a short result and the relevant files to the next step. Validate dependencies, connector capabilities, and time limits before starting. A gate is decided by a human, or by an automated reviewer step immediately before it. Add parallel branches only through the agent graph design.
 
 **Done when** a saved workflow can be reopened and run in a chosen project, with visible status and a user decision at the review gate.
 
