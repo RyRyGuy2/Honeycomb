@@ -67,7 +67,8 @@ published; those stay with the owner.
 | 02 | fix: make reviewed worktree apply reliable on Windows | Not started. Blocked: cannot reproduce or run tests without a shell or a pushed CI run |
 | 03 | feat: define versioned model routes and routing policies | Source-reviewed; commit made with this log entry. Tests written, NOT RUN |
 | 04 | feat: build a provider and model route registry | Source-reviewed; commit made with this log entry. Tests written, NOT RUN |
-| 05–24 | see the plan | Not started |
+| 07 | feat: explain deterministic ranked route selection | Source-reviewed; commit made with this log entry. Tests written, NOT RUN |
+| 05, 06, 08–24 | see the plan | Not started. 05 and 06 need the settings store and quota code, which are not yet read |
 
 Commit 02 is blocked on reproduction. The plan requires reproducing the apply failure in
 temporary repositories before choosing a fix. Without a shell or CI, a fix would be a guess,
@@ -104,6 +105,25 @@ and the plan forbids committing one.
   `exact`. That is not yet enforced anywhere.
 - Not done in this commit: the per-connector adapters in `src/providers/*-models.ts` are not
   changed. The registry takes their output as input, so they need no change for it to work.
+
+### Commit 07 — deterministic ranked route selection
+
+- Added `src/service/route-selection.ts`: `resolveRoute` walks a saved worker or coordinator
+  chain in order. The first eligible route is selected, later eligible routes are fallbacks,
+  and every other route has a skip reason. Smart mode returns `deferredToSmart` and no
+  decisions, because its ranking needs live catalogs that this pure resolver does not have.
+- Hard checks run before order: registry presence, vanished and unavailable status, blocks
+  (for example, shared quota), billing permitted by the policy, a requested exact model
+  (dynamic routers never satisfy it), required capabilities, and coordinator use. Priority
+  never overrides these.
+- Same-model fallback accepts a route only if its model or verified canonical ID matches the
+  selected route. A dynamic router can neither anchor nor join that chain.
+- Added `test/route-selection.test.mjs` (16 cases). Verification: source review, with each
+  expectation read against the code path. Typecheck and tests are NOT RUN.
+- Not done: the preview UI and the execution call sites that use `resolveRoute` are not
+  wired yet (Commits 10 and 14). Nothing calls this module at runtime.
+- Commit 04's open item is still open. The resolver rejects vanished and unavailable routes
+  here, so the launch path must call this resolver rather than read the chain directly.
 
 ## Decisions
 
