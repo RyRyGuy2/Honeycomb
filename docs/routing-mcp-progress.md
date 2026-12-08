@@ -63,13 +63,29 @@ published; those stay with the owner.
 
 | # | Commit | Status |
 |---|--------|--------|
-| 01 | docs: record routing and MCP implementation baseline | Written, not yet committed (hash recorded after commit) |
+| 01 | docs: record routing and MCP implementation baseline | Committed as `d8eb06f` (docs only; no test run, nothing pushed) |
 | 02 | fix: make reviewed worktree apply reliable on Windows | Not started. Blocked: cannot reproduce or run tests without a shell or a pushed CI run |
-| 03–24 | see the plan | Not started |
+| 03 | feat: define versioned model routes and routing policies | Source-reviewed; commit made with this log entry. Tests written, NOT RUN |
+| 04–24 | see the plan | Not started |
 
 Commit 02 is blocked on reproduction. The plan requires reproducing the apply failure in
 temporary repositories before choosing a fix. Without a shell or CI, a fix would be a guess,
 and the plan forbids committing one.
+
+### Commit 03 — versioned route and policy types
+
+- Added `src/shared/model-routes.ts`: exact and dynamic route kinds, capability flags (unknown
+  flags rejected, missing ones false), billing (missing is `unknown`), provenance, opaque
+  account references, and secret rejection by field name and by value pattern. A dynamic route
+  cannot carry a canonical model. Route lists reject duplicate IDs.
+- Added `src/shared/routing-policy.ts`: schema version 1, revision, ordered worker and
+  coordinator route IDs, fallback mode (same-model, cross-model, smart), allowed billing, and
+  budgets with bounded values. The new-policy default is opt-in: same-model, free and included
+  billing only, and no routes.
+- Added `test/routing-policy.test.mjs`. Verification: source review only. Typecheck and tests
+  are NOT RUN (no shell). The expected messages in the tests were checked against the parser
+  source by reading, not by execution.
+- Not yet wired to settings, the registry or the resolver. Those are Commits 04, 05 and 07.
 
 ## Decisions
 
