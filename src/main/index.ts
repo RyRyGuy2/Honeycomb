@@ -47,6 +47,7 @@ import { createWorkflowStore } from "../service/workflows.js";
 import { createWorkspaceStore } from "../service/workspace.js";
 import { createWorktreeManager, samePath } from "../service/worktree.js";
 import { parseAgentRunSettings, validateAgentRunSettings } from "../shared/agent-runs.js";
+import { builtinGraphs } from "../shared/agent-graph.js";
 import { parseCommitSettings } from "../shared/commit-attribution.js";
 import type { CliProviderId, FreebuffContext, GraphChange, IpcCalls, ProjectFolder, Run, SmartRunRequest, SmartSettings, WorkflowChange, WorkflowDefinition, WorkspaceMode } from "../shared/contracts.js";
 import { CLI_PROVIDER_IDS } from "../shared/contracts.js";
@@ -87,6 +88,8 @@ const RENDERER_ASSETS = new Map<string, readonly [filename: string, contentType:
   ["/shared/workflows.js", ["../shared/workflows.js", "text/javascript"]],
   ["/shared/workflow-graph.js", ["../shared/workflow-graph.js", "text/javascript"]],
   ["/shared/agent-graph.js", ["../shared/agent-graph.js", "text/javascript"]],
+  ["/shared/graph-capabilities.js", ["../shared/graph-capabilities.js", "text/javascript"]],
+  ["/shared/graph-replay.js", ["../shared/graph-replay.js", "text/javascript"]],
   ["/shared/agent-runs.js", ["../shared/agent-runs.js", "text/javascript"]],
   ["/shared/provider-usage.js", ["../shared/provider-usage.js", "text/javascript"]],
   ["/shared/free-agents.js", ["../shared/free-agents.js", "text/javascript"]],
@@ -115,7 +118,7 @@ let pendingMutations = 0;
 const readOnlyCalls = new Set<keyof IpcCalls>([
   "state", "inspect-providers", "chat-profiles", "list-models", "list-opencode-efforts",
   "review-freebuff", "list-workflows", "workflow-templates", "list-workflow-runs", "list-checkpoints",
-  "list-agent-graphs", "read-agent-graph", "read-agent-graph-layout",
+  "list-agent-graphs", "read-agent-graph", "read-agent-graph-layout", "graph-templates",
   "read-workflow-graph-layout", "list-graph-executions", "read-graph-execution",
   "smart-settings", "commit-settings", "agent-run-settings", "connector-quotas", "connector-setup-info", "usage-history",
 ]);
@@ -232,8 +235,11 @@ const runs = createRunService((run) => {
       streamHttpChat(connection, model, messages, AbortSignal.any([signal, AbortSignal.timeout(300_000)]), receive),
   };
 }, {
-  // Only agent graph turns use the owner's limit. Every other run stays exclusive.
+  // Ordinary chats, graph agents and workflow steps share the owner's limit. Code runs may overlap
+  // in their own worktrees, and connectors with one shared session stay serialized.
   parallelRuns: () => agentRunSettings.maxConcurrentRuns,
+  parallelCode: true,
+  serialProviders: ["windows-copilot", "copilot-web"],
 });
 /** A limit that is close is worth a desktop notification, not just a transcript line. */
 function notifyQuotaWarning(message: string) {
@@ -287,6 +293,7 @@ function trackGraphJob<T>(job: Promise<T>) {
 const graphExecutions = createAgentGraphExecutions({
   runs,
   graphs: agentGraphs,
+  worktrees: { create: (repository) => worktrees.create(repository) },
   save: (execution) => trackGraphJob(agentGraphs.saveExecution(execution)).then(() => undefined),
   publish: (execution) => send("honeycomb:graph-changed", { type: "execution", execution } satisfies GraphChange),
   currentFolder: () => folder,
@@ -439,6 +446,11 @@ function workflowIsBusy() {
   return workflowRuns.hasActiveRun() || smartWorkflows.busy() || graphExecutions.hasActive();
 }
 
+/** Saved and Smart workflows start each step exclusively, so a chat waits while one runs. */
+function workflowRunIsActive() {
+  return workflowRuns.hasActiveRun() || smartWorkflows.busy();
+}
+
 async function workflowGraphScope(value: unknown): Promise<{ scope: WorkflowGraphScope; agentIds: string[] }> {
   const raw = asRecord(value);
   if (!raw || Object.keys(raw).some((key) => key !== "kind" && key !== "id") ||
@@ -564,7 +576,7 @@ async function smartRequest(value: unknown) {
     if (source.worktree) {
       const record = worktrees.find(source.worktree.id);
       if (!project || !record || (record.state !== "active" && record.state !== "kept") || !samePath(record.repository, project.path) || worktrees.isChanging(record.id) || !await worktrees.exists(record)) throw new Error("The source workflow worktree is no longer available.");
-      if (runs.hasActiveRun() || workflowIsBusy()) throw new Error("Finish or stop the active work before continuing.");
+      if (workflowIsBusy()) throw new Error("Finish or stop the running workflow before continuing.");
       sourceWorktree = record;
     }
     sourceContext = { goal: boundedText(source.goal ?? "", 2_000), steps: source.steps.slice(-12).map((entry) => ({
@@ -716,7 +728,9 @@ function registerHandlers() {
   handle("resize-connector-setup", (request) => connectorSetup.resize(request as Parameters<typeof connectorSetup.resize>[0]));
   handle("close-connector-setup", (id) => connectorSetup.close(id));
   const openingSmartFreebuff = new Set<string>();
-  handle("state", workspaceState);
+  // Saved workspace state stays free of live scheduler readings, which only the window needs.
+  handle("state", () => ({ ...workspaceState(), capacity: runs.capacity() }));
+  handle("run-capacity", () => runs.capacity());
   handle("factory-reset", async (_request, window) => {
     function ensureIdle() {
       if (runs.hasActiveRun() || workflowIsBusy() || connectorSetup.snapshots().some((session) => session.state === "running")) {
@@ -893,7 +907,7 @@ function registerHandlers() {
     trackConnectorJob(testOpenCode(getOpenCodePath(), selectedModels.opencode, connectorAbort.signal)));
   handle("set-mode", async (value) => {
     if (value !== "code" && value !== "chat") throw new Error("Choose Code or Chat.");
-    if (runs.hasActiveRun()) throw new Error("Finish or stop the response before changing modes.");
+    // A running turn keeps the workspace it started in, so navigation may change modes meanwhile.
     if (workflowIsBusy()) throw new Error("Finish or stop the workflow before changing modes.");
     mode = value;
     await workspace.save(workspaceState());
@@ -926,7 +940,7 @@ function registerHandlers() {
     return project;
   });
   handle("start-run", async (request) => {
-    if (workflowIsBusy()) throw new Error("Finish or stop the running workflow first.");
+    if (workflowRunIsActive()) throw new Error("Finish or stop the running workflow first.");
     const payload = asRecord(request) ?? {};
     const workspaceMode = mode;
     const project = workspaceMode === "code" ? folder : undefined;
@@ -945,14 +959,16 @@ function registerHandlers() {
     if (payload.edit === true && supportsWorktreeEditing(payload.providerId) && project) {
       await worktrees.inspect(project.path);
     }
+    // The launch keeps the workspace it captured; the run service decides whether it fits alongside
+    // the other chats and graph agents that are already working.
     if (mode !== workspaceMode || (project && folder?.path !== project.path)) throw new Error("The selected project changed. Try again.");
-    if (workflowIsBusy()) throw new Error("Finish or stop the running workflow first.");
+    if (workflowRunIsActive()) throw new Error("Finish or stop the running workflow first.");
     const { providerId, prompt, conversationId, effort, model, edit } = payload;
     return runs.start(project, { providerId, prompt, conversationId, effort, model, edit, mode: workspaceMode, timeoutMs: payload.timeoutMs }, freebuffContext);
   });
   handle("continue-run", async (value) => {
     if (mode !== "code" || !folder) throw new Error("Choose a project in Code to continue a run.");
-    if (runs.hasActiveRun() || workflowIsBusy()) throw new Error("Finish or stop the active run before continuing.");
+    if (workflowIsBusy()) throw new Error("Finish or stop the running workflow before continuing.");
     const payload = asRecord(value) ?? {};
     const source = typeof payload.sourceRunId === "string" ? runs.runById(payload.sourceRunId) : undefined;
     if (!source) throw new Error("This run is no longer recorded.");
@@ -1037,7 +1053,7 @@ function registerHandlers() {
   });
   handle("resume-checkpoint", async (value) => {
     if (mode !== "code" || !folder) throw new Error("Open the project in Code before resuming a checkpoint.");
-    if (runs.hasActiveRun() || workflowIsBusy()) throw new Error("Finish or stop the active run before resuming.");
+    if (workflowIsBusy()) throw new Error("Finish or stop the running workflow before resuming.");
     const payload = asRecord(value) ?? {};
     const checkpoint = typeof payload.checkpointId === "string" ? await checkpoints.find(payload.checkpointId) : undefined;
     if (!checkpoint) throw new Error("This checkpoint is no longer available.");
@@ -1179,6 +1195,7 @@ function registerHandlers() {
     })());
   });
   handle("migrate-agent-graphs", () => trackGraphJob(migrateSavedWorkflows(agentGraphs, workflowStore)));
+  handle("graph-templates", () => builtinGraphs());
   handle("read-workflow-graph-layout", async (value) => {
     const { scope } = await workflowGraphScope(value);
     return agentGraphs.readViewLayout(scope);
@@ -1193,6 +1210,7 @@ function registerHandlers() {
     if (typeof id !== "string") throw new Error("Invalid graph execution id.");
     return agentGraphs.readExecution(id);
   });
+  handle("delete-graph-execution", (request) => graphExecutions.removeExecution(request));
   handle("start-graph-execution", (request) => {
     const value = asRecord(request);
     if (!value) throw new Error("Invalid graph execution request.");
@@ -1210,7 +1228,7 @@ function registerHandlers() {
   handle("remove-graph-edge", (request) => graphExecutions.removeEdge(request));
   handle("workflow-templates", () => builtinWorkflows());
   handle("plan-workflow", async (value) => {
-    if (runs.hasActiveRun() || workflowIsBusy()) throw new Error("Finish or stop the current run before planning.");
+    if (workflowIsBusy()) throw new Error("Finish or stop the running workflow before planning.");
     const payload = asRecord(value);
     const profile = chatProfiles.find(payload?.providerId);
     const providerId = profile?.id ?? requireProviderId(payload?.providerId);
@@ -1453,7 +1471,7 @@ function registerHandlers() {
     if (run?.finishedAt && run.worktree) {
       const record = worktrees.find(run.worktree.id);
       if (!record || (record.state !== "active" && record.state !== "kept") || !run.folder || !samePath(record.repository, run.folder.path) || worktrees.isChanging(record.id) || !await worktrees.exists(record)) throw new Error("The workflow worktree is no longer available.");
-      if (runs.hasActiveRun() || workflowIsBusy()) throw new Error("Finish or stop the active work before continuing.");
+      if (workflowIsBusy()) throw new Error("Finish or stop the running workflow before continuing.");
     }
     smartWorkflows.message(runId, message);
   });

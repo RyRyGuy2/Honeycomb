@@ -197,6 +197,17 @@ export function createWorktreeManager(directory: () => string, onChanged: () => 
   const changing = new Set<string>();
   const leases = new Map<string, { readers: number; writer: boolean }>();
   const availabilityListeners = new Set<() => void>();
+  const creating = new Map<string, Promise<unknown>>();
+
+  /** Queues worktree creation per repository, so two editing runs cannot race the same Git checkout. */
+  function serialized<T>(key: string, operation: () => Promise<T>) {
+    const previous = creating.get(key) ?? Promise.resolve();
+    const next = previous.catch(() => undefined).then(operation);
+    const settled = next.catch(() => undefined);
+    creating.set(key, settled);
+    void settled.then(() => { if (creating.get(key) === settled) creating.delete(key); });
+    return next;
+  }
 
   function notifyAvailability() {
     for (const listener of availabilityListeners) listener();
@@ -371,29 +382,34 @@ export function createWorktreeManager(directory: () => string, onChanged: () => 
     },
     inspect,
     async create(repository, freebuffProject, handoff) {
-      const { root, baseCommit } = await inspect(repository);
-      const id = randomUUID();
-      const short = id.slice(0, 8);
-      const branch = WORKTREE_BRANCH_PREFIX + short;
-      const name = basename(root).replace(/[^a-z0-9._-]+/gi, "-").replace(/^[-.]+|[-.]+$/g, "").slice(0, 40) || "project";
-      const path = join(directory(), `${name}-${short}`);
-      await mkdir(directory(), { recursive: true });
-      const added = await git(root, ["worktree", "add", "--quiet", "-b", branch, path, baseCommit], GIT_OUTPUT_LIMIT);
-      if (added.code !== 0) throw gitFailure("Honeycomb could not create the editing worktree.", added);
-      const record: WorktreeRecord = {
-        id: `worktree-${id}`,
-        branch,
-        path,
-        repository: root,
-        baseCommit,
-        createdAt: new Date().toISOString(),
-        state: "active",
-        ...(freebuffProject ? { freebuffProject } : {}),
-        ...(freebuffProject && handoff ? { handoff } : {}),
-      };
-      list.push(record);
-      onChanged();
-      return { ...record };
+      // Concurrent editing runs each get their own worktree, so creation is queued per repository
+      // rather than letting two Git worktree commands race.
+      const inspected = await inspect(repository);
+      return serialized(normalizePath(inspected.root), async () => {
+        const { root, baseCommit } = await inspect(repository);
+        const id = randomUUID();
+        const short = id.slice(0, 8);
+        const branch = WORKTREE_BRANCH_PREFIX + short;
+        const name = basename(root).replace(/[^a-z0-9._-]+/gi, "-").replace(/^[-.]+|[-.]+$/g, "").slice(0, 40) || "project";
+        const path = join(directory(), `${name}-${short}`);
+        await mkdir(directory(), { recursive: true });
+        const added = await git(root, ["worktree", "add", "--quiet", "-b", branch, path, baseCommit], GIT_OUTPUT_LIMIT);
+        if (added.code !== 0) throw gitFailure("Honeycomb could not create the editing worktree.", added);
+        const record: WorktreeRecord = {
+          id: `worktree-${id}`,
+          branch,
+          path,
+          repository: root,
+          baseCommit,
+          createdAt: new Date().toISOString(),
+          state: "active",
+          ...(freebuffProject ? { freebuffProject } : {}),
+          ...(freebuffProject && handoff ? { handoff } : {}),
+        };
+        list.push(record);
+        onChanged();
+        return { ...record };
+      });
     },
     exists,
     reviewApply(id) {

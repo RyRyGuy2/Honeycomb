@@ -630,12 +630,21 @@ export type GraphChange =
   | { type: "execution"; execution: import("./agent-graph.js").GraphExecution }
   | { type: "definitions" };
 
+/** The run scheduler's admission state, so a composer can explain why sending waits. */
+export interface RunCapacity {
+  /** Turns that are running or stopping. */
+  active: number;
+  /** Turns the owner's limit admits at once across chats, graph agents and workflows. */
+  limit: number;
+}
+
 export interface AppState {
   folder: ProjectFolder | undefined;
   projects: ProjectFolder[];
   runs: Run[];
   mode?: WorkspaceMode;
   worktrees?: WorktreeRecord[];
+  capacity?: RunCapacity;
 }
 
 export interface SidebarMenuRequest {
@@ -658,6 +667,7 @@ export interface IpcCalls {
   "copy-freebuff-model": () => void;
   "copy-freebuff-export": () => void;
   state: () => AppState;
+  "run-capacity": () => RunCapacity;
   "factory-reset": () => boolean;
   "inspect-providers": () => Connector[];
   "chat-profiles": () => ChatProfile[];
@@ -697,10 +707,12 @@ export interface IpcCalls {
   "save-agent-graph-layout": (request: { layout: import("./agent-graph.js").GraphLayout; expectedRevision: number }) => import("./agent-graph.js").StoredGraph<import("./agent-graph.js").GraphLayout>;
   "delete-agent-graph": (request: { id: string; expectedRevision: number }) => boolean;
   "migrate-agent-graphs": () => import("./agent-graph.js").GraphMigrationReport;
+  "graph-templates": () => import("./agent-graph.js").GraphDefinition[];
   "read-workflow-graph-layout": (scope: import("./workflow-graph.js").WorkflowGraphScope) => import("./agent-graph.js").StoredGraph<import("./agent-graph.js").GraphLayout> | undefined;
   "save-workflow-graph-layout": (request: { scope: import("./workflow-graph.js").WorkflowGraphScope; layout: import("./workflow-graph.js").WorkflowGraphLayout; expectedRevision: number }) => import("./agent-graph.js").StoredGraph<import("./agent-graph.js").GraphLayout>;
   "list-graph-executions": () => { executions: import("./agent-graph.js").StoredGraph<import("./agent-graph.js").GraphExecution>[]; issues: Array<{ file: string; error: string }> };
   "read-graph-execution": (id: string) => import("./agent-graph.js").StoredGraph<import("./agent-graph.js").GraphExecution> | undefined;
+  "delete-graph-execution": (request: { executionId: string }) => boolean;
   "start-graph-execution": (request: import("./agent-graph.js").StartGraphExecutionRequest) => import("./agent-graph.js").GraphExecution;
   "stop-graph-execution": (request: { executionId: string }) => void;
   "retry-graph-agent": (request: { executionId: string; agentId: string }) => import("./agent-graph.js").GraphExecution;
@@ -768,6 +780,7 @@ export interface HoneycombApi {
   copyFreebuffModel: Invoke<"copy-freebuff-model">;
   copyFreebuffExport: Invoke<"copy-freebuff-export">;
   getState: Invoke<"state">;
+  runCapacity: Invoke<"run-capacity">;
   factoryReset: Invoke<"factory-reset">;
   inspectProviders: Invoke<"inspect-providers">;
   chatProfiles: Invoke<"chat-profiles">;
@@ -809,10 +822,12 @@ export interface HoneycombApi {
   saveAgentGraphLayout: Invoke<"save-agent-graph-layout">;
   deleteAgentGraph: Invoke<"delete-agent-graph">;
   migrateAgentGraphs: Invoke<"migrate-agent-graphs">;
+  graphTemplates: Invoke<"graph-templates">;
   readWorkflowGraphLayout: Invoke<"read-workflow-graph-layout">;
   saveWorkflowGraphLayout: Invoke<"save-workflow-graph-layout">;
   listGraphExecutions: Invoke<"list-graph-executions">;
   readGraphExecution: Invoke<"read-graph-execution">;
+  deleteGraphExecution: Invoke<"delete-graph-execution">;
   startGraphExecution: Invoke<"start-graph-execution">;
   stopGraphExecution: Invoke<"stop-graph-execution">;
   retryGraphAgent: Invoke<"retry-graph-agent">;

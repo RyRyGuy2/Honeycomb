@@ -9,6 +9,8 @@ import type {
 } from "../shared/agent-graph.js";
 import { placeGraphNodes } from "./workflow-graph.js";
 import { createAgentGraphLayoutPersistence } from "./graph-layout-persistence.js";
+import { CAPABILITY_PROVENANCE, graphCapabilityFacts, graphCapabilities, graphCapabilityNotes } from "../shared/graph-capabilities.js";
+import { graphReplay } from "../shared/graph-replay.js";
 
 const SVG = "http://www.w3.org/2000/svg";
 const CARD_WIDTH = 220;
@@ -30,6 +32,8 @@ export interface AgentGraphViewOptions {
   onBack: () => void;
   onSaved: (graphId: string) => void;
   onExecutionStarted: (execution: GraphExecution) => void;
+  onDeleted?: (executionId: string) => void;
+  onGraphDeleted?: (graphId: string) => void;
   onOpenConversation: (conversationId: string, runId?: string) => void;
 }
 
@@ -197,6 +201,8 @@ export function createAgentGraphView(options: AgentGraphViewOptions) {
   let savedAgentIds: Set<string> | undefined;
   let layoutPersistence: ReturnType<typeof createAgentGraphLayoutPersistence> | undefined;
   let selected: { kind: "agent" | "edge"; id: string } | undefined;
+  /** Set while the record is being replayed instead of shown at its latest revision. */
+  let replayRevision: number | undefined;
   let connectionSource: string | undefined;
   let scale = 1;
   let x = 40;
@@ -511,6 +517,24 @@ export function createAgentGraphView(options: AgentGraphViewOptions) {
     };
     selected = undefined;
     dirty = true;
+    render();
+  }
+
+  /** Authoring only: a copy is a new agent in the same draft, never a runtime change. */
+  function duplicateAgent(configId: string) {
+    if (!definition || !editable() || execution || definition.agents.length >= MAX_GRAPH_AGENTS) return;
+    const agent = definitionAgent(definition, configId);
+    if (!agent) return;
+    const copy: GraphAgent = { ...agent, id: randomId("agent"), name: `${agent.name} copy`.slice(0, 80) };
+    undoStack.push(clone(definition));
+    redoStack.length = 0;
+    const index = definition.agents.findIndex((entry) => entry.id === configId);
+    const agents = [...definition.agents];
+    agents.splice(index + 1, 0, copy);
+    definition = { ...definition, agents };
+    selected = { kind: "agent", id: copy.id };
+    dirty = true;
+    setNote(`Duplicated ${agent.name}.`);
     render();
   }
 
@@ -918,8 +942,13 @@ export function createAgentGraphView(options: AgentGraphViewOptions) {
       editLabel,
       field("Instructions", instructions, `Up to 4,000 characters. Task text is added when this agent runs.`),
     ];
-    if (agent.providerId === "freebuff") {
-      children.push(element("p", "workflow-note", "Freebuff remains a manual handoff. Graph-native execution cannot run this agent."));
+    if (agent.providerId) {
+      for (const note of graphCapabilityNotes(agent)) children.push(element("p", "workflow-note", note));
+      const details = element("details", "agent-graph-capabilities");
+      details.append(element("summary", "", "What this connector can do"));
+      details.append(factList(graphCapabilityFacts(graphCapabilities(agent.providerId))));
+      details.append(element("p", "agent-graph-note", CAPABILITY_PROVENANCE));
+      children.push(details);
     }
     if (live) {
       children.push(element("p", "workflow-note", "Changes apply to future turns. A running turn keeps its prompt and permissions."));
@@ -1108,9 +1137,22 @@ export function createAgentGraphView(options: AgentGraphViewOptions) {
         ["Definition revision", String(execution.definitionRevision)],
         ["Queued agents", String(queued)],
         ["Project", execution.folder?.name ?? "Chat only"],
+        ["Worktree", execution.worktree
+          ? `${execution.worktree.branch} from ${execution.worktree.baseCommit.slice(0, 10)}`
+          : "None yet. The first editing agent creates one."],
       ]));
+      if (execution.worktree) {
+        children.push(element("p", "agent-graph-note",
+          "Every Code agent works in this worktree. A running writer keeps the others waiting, and you review and apply its changes in Chats."));
+      }
       if (execution.error) children.push(element("p", "workflow-error", execution.error));
       children.push(element("p", "agent-graph-note", "Select an agent to inspect its session, retry a failure, or delegate a task. The canvas shows the immutable definition snapshot plus versioned live changes."));
+      if (!executionActive(execution)) {
+        children.push(button("Delete this run record", () => void deleteExecution()));
+      }
+      const replay = replaySection();
+      if (replay) children.push(replay);
+      children.push(outlineSection());
       return children;
     }
     const name = textInput(definition.name, { "graph-field": "name" }, 80);
@@ -1143,7 +1185,77 @@ export function createAgentGraphView(options: AgentGraphViewOptions) {
     } else {
       children.push(element("p", "agent-graph-note", "Graphs save separately from workflows. Adding a relationship never starts work by itself."));
     }
+    if (saved && graphId && !definition.legacy) children.push(button("Delete graph", () => void deleteGraph()));
+    children.push(outlineSection());
     return children;
+  }
+
+  /** A recording only. Moving the slider never starts, resumes, or re-sends anything. */
+  function replaySection() {
+    if (!execution || execution.revision < 2) return undefined;
+    const section = element("section", "agent-graph-inspector-section");
+    section.append(element("h3", "", "Recorded replay"));
+    const range = element("input", "agent-graph-replay");
+    range.type = "range";
+    range.min = "1";
+    range.max = String(execution.revision);
+    range.step = "1";
+    range.value = String(replayRevision ?? execution.revision);
+    range.setAttribute("aria-label", "Replay revision");
+    const summary = element("p", "agent-graph-note");
+    const entries = element("ol", "agent-graph-events");
+    const missing = element("p", "agent-graph-note");
+    function paint(revision: number | undefined) {
+      if (!execution) return;
+      const frame = graphReplay(execution, revision);
+      range.value = String(frame.revision);
+      summary.textContent = `Revision ${frame.revision} of ${execution.revision}. Recorded: ${frame.attempts.length} `
+        + `${frame.attempts.length === 1 ? "attempt" : "attempts"}, ${frame.messages.length} `
+        + `${frame.messages.length === 1 ? "message" : "messages"}, ${frame.approvals.length} `
+        + `${frame.approvals.length === 1 ? "approval" : "approvals"}. Nothing is started by replaying.`;
+      entries.replaceChildren(...frame.events.slice(-MAX_EVENTS).reverse().map((entry) =>
+        element("li", "", `${new Date(entry.at).toLocaleTimeString()} · ${entry.text}`)));
+      missing.textContent = `Not replayed: ${frame.missing.join("; ")}.`;
+    }
+    range.addEventListener("input", () => {
+      replayRevision = Number(range.value);
+      paint(replayRevision);
+    });
+    const latest = button("Show latest", () => {
+      replayRevision = undefined;
+      paint(undefined);
+    });
+    paint(replayRevision);
+    section.append(range, latest, summary, entries, missing);
+    return section;
+  }
+
+  /** A list alternative to the canvas, so every agent and relationship stays reachable by keyboard. */
+  function outlineSection() {
+    const section = element("section", "agent-graph-inspector-section");
+    section.append(element("h3", "", "Outline"));
+    const agents = element("ol", "agent-graph-outline");
+    for (const agent of definition?.agents ?? []) {
+      const runtime = runtimeOf(execution, agent.id);
+      const item = element("li");
+      item.append(button(agent.name, () => selectAgent(agent.id), "button button-small"),
+        element("span", "agent-graph-note", runtime ? statusLabel(runtime.status) : displayStatus(agent.id)));
+      agents.append(item);
+    }
+    section.append(agents);
+    if (definition?.edges.length) {
+      const relationships = element("ul", "agent-graph-outline");
+      for (const edge of definition.edges) {
+        const source = definitionAgent(definition, edge.from)?.name ?? edge.from;
+        const target = definitionAgent(definition, edge.to)?.name ?? edge.to;
+        const item = element("li");
+        item.append(button(`${source} → ${target}`, () => selectEdge(edge.id), "button button-small"),
+          element("span", "agent-graph-note", edgeLabel(edge.kind)));
+        relationships.append(item);
+      }
+      section.append(element("h3", "", "Relationships"), relationships);
+    }
+    return section;
   }
 
   function renderInspector(force = false) {
@@ -1151,6 +1263,7 @@ export function createAgentGraphView(options: AgentGraphViewOptions) {
     const selectionKey = selected ? `${selected.kind}:${selected.id}` : "none";
     const signature = JSON.stringify([
       selectionKey, execution?.id ?? "", execution?.status ?? "", execution?.definitionRevision ?? "",
+      execution?.worktree?.id ?? "", execution?.worktree?.state ?? "",
       definition.agents.map((agent) => [agent.id, agent.name, agent.providerId, agent.model, agent.mode, agent.edit, agent.instructions]),
       definition.edges, definition.policies,
       execution?.agents.map((agent) => [agent.configId, agent.status, agent.attempts.length, agent.currentRunId,
@@ -1167,7 +1280,8 @@ export function createAgentGraphView(options: AgentGraphViewOptions) {
       if (agent) children.push(...(execution ? executionAgentInspector(selectedId) : [
         element("h2", "", agent.name),
         ...agentForm(agent, selectedId, false),
-        ...(editable() ? [button("Remove agent", () => removeAgent(selectedId))] : []),
+        ...(editable() ? [button("Duplicate agent", () => duplicateAgent(selectedId)),
+          button("Remove agent", () => removeAgent(selectedId))] : []),
       ]));
     } else if (selected?.kind === "edge") {
       const edge = definition.edges.find((entry) => entry.id === selected?.id);
@@ -1299,6 +1413,32 @@ export function createAgentGraphView(options: AgentGraphViewOptions) {
     }
   }
 
+  /** Removes the saved definition only; its recorded runs and every worktree stay. */
+  async function deleteGraph() {
+    if (!definition || !saved || !graphId || execution || definition.legacy) return;
+    if (!confirm(`Delete ${definition.name} from your agent graphs? Run records and worktrees are kept.`)) return;
+    const id = graphId;
+    try {
+      await options.api.deleteAgentGraph({ id, expectedRevision: revision });
+      options.onGraphDeleted?.(id);
+    } catch (error) {
+      setError(messageOf(error));
+    }
+  }
+
+  /** Deleting a record never stops work and never deletes the worktree it used. */
+  async function deleteExecution() {
+    if (!execution || executionActive(execution)) return;
+    if (!confirm(`Delete this recorded run of ${execution.definition.name}? Its worktree stays on disk.`)) return;
+    const id = execution.id;
+    try {
+      await options.api.deleteGraphExecution({ executionId: id });
+      options.onDeleted?.(id);
+    } catch (error) {
+      setError(messageOf(error));
+    }
+  }
+
   async function retryAgent(configId: string) {
     if (!execution) return;
     try {
@@ -1367,6 +1507,7 @@ export function createAgentGraphView(options: AgentGraphViewOptions) {
 
   function resetViewState() {
     selected = undefined;
+    replayRevision = undefined;
     connectionSource = undefined;
     connectHint.textContent = "";
     undoStack.length = 0;

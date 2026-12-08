@@ -278,6 +278,8 @@
         <h2 id="workflow-templates-title" class="workflow-templates-title">Templates</h2>
         <p>Add a reviewed, linear workflow to your saved workflows, then run it in a project.</p>
         <div id="workflow-template-list" class="workflow-template-list"></div>
+        <h3 id="graph-templates-title" class="workflow-templates-title">Agent graph templates</h3>
+        <div id="graph-template-list" class="workflow-template-list"></div>
       </section>
       </div>
       <div id="workflow-panel" class="workflow-panel" hidden></div>
@@ -482,10 +484,10 @@
       <section class="connector-card smart-settings-card" aria-labelledby="agent-runs-title">
         <h2 id="agent-runs-title">Agent runs</h2>
         <form id="agent-run-settings-form" novalidate>
-          <label class="model-field" for="agent-run-limit">Concurrent agent turns in a graph
+          <label class="model-field" for="agent-run-limit">Concurrent turns across chats and agents
             <input id="agent-run-limit" class="connector-input" type="number" min="1" step="1" value="1" inputmode="numeric" required aria-describedby="agent-run-limit-help agent-run-limit-error">
           </label>
-          <p id="agent-run-limit-help" class="connector-note">Maximum eligible graph turns running at once across Honeycomb. Each graph can set a lower maximum. Code turns remain sequential. Higher limits may use more resources and provider allowance.</p>
+          <p id="agent-run-limit-help" class="connector-note">Maximum turns running at once across Honeycomb, shared by chats, graph agents and workflow steps. Each graph can set a lower maximum. Copilot connections keep one turn at a time and every editing run uses its own Git worktree. Higher limits may use more resources and provider allowance.</p>
           <p id="agent-run-limit-error" class="connector-note" role="alert" hidden></p>
           <button type="submit" class="button button-primary">Save agent run settings</button>
           <p id="agent-run-settings-status" class="chat-status" role="status"></p>
