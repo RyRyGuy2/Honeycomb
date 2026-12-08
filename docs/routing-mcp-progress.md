@@ -68,7 +68,8 @@ published; those stay with the owner.
 | 03 | feat: define versioned model routes and routing policies | Source-reviewed; commit made with this log entry. Tests written, NOT RUN |
 | 04 | feat: build a provider and model route registry | Source-reviewed; commit made with this log entry. Tests written, NOT RUN |
 | 07 | feat: explain deterministic ranked route selection | Source-reviewed; commit made with this log entry. Tests written, NOT RUN |
-| 05, 06, 08–24 | see the plan | Not started. 05 and 06 need the settings store and quota code, which are not yet read |
+| 08 | feat: classify route failures and bounded retries | Source-reviewed; commit made with this log entry. Tests written, NOT RUN. Call site not yet wired |
+| 05, 06, 09–24 | see the plan | Not started. 05 and 06 need the settings store and quota code, which are not yet read |
 
 Commit 02 is blocked on reproduction. The plan requires reproducing the apply failure in
 temporary repositories before choosing a fix. Without a shell or CI, a fix would be a guess,
@@ -124,6 +125,31 @@ and the plan forbids committing one.
   wired yet (Commits 10 and 14). Nothing calls this module at runtime.
 - Commit 04's open item is still open. The resolver rejects vanished and unavailable routes
   here, so the launch path must call this resolver rather than read the chain directly.
+
+### Commit 08 — failure classification and bounded retries
+
+- Added `src/shared/route-failures.ts`: `decideFailure` maps a classified failure to one action.
+  Quota exhaustion blocks the pool and rotates. A throttle or capacity failure retries the same
+  route with bounded backoff, honoring a sane Retry-After (capped at 15 minutes, and at most
+  2 minutes of wait). When the transient-retry budget is spent it rotates that route only.
+  Authentication asks for a reconnect. A timeout stops and never consumes quota. A cancel stops.
+  An unknown failure stops and does not rotate.
+- Tightened the quota pattern in `src/shared/capacity-learning.ts`. The bare phrase
+  "limit reached for" was classed as quota exhaustion, so a 429 rate-limit message could
+  have been mistaken for a spent pool. The phrase now needs account, plan, credits, quota or
+  tokens after it, and "rate limit reached" is excluded by a lookbehind.
+- Added regression cases to `test/usage-learning.test.mjs`, and `test/route-failures.test.mjs`
+  (10 cases). Verification: source review, with each expectation traced by hand through the
+  regex and the decision function. Typecheck and tests are NOT RUN.
+- Known gap, not fixed: "Rate limit reached for your account credits" is treated as a rate
+  limit. If a provider reports real credit exhaustion in that wording, the route would retry
+  and rotate alone, and the pool would not be blocked for its sibling routes. Confirm the
+  provider's exact wording before relying on pool-wide blocking.
+- Not done in this commit, as the plan's Files list says: provider decoders and the call
+  site in `src/service/smart-workflow.ts` still use the old text matching (`QUOTA_ERROR`,
+  `RUNTIME_LIMIT_ERROR`). Nothing calls `decideFailure` yet. Switching the call site means
+  changing a 920-line workflow loop that has tests I cannot run here, so it is deferred to the
+  commit that wires the handoff (Commit 09) and to a shell-enabled run.
 
 ## Decisions
 
