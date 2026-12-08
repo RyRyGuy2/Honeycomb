@@ -1,8 +1,8 @@
 # Honeycomb ranked routing and MCP — progress log
 
 Working log for `docs/` plan "Honeycomb: Ranked Model Routing and MCP Implementation Plan".
-Branch `codex/ranked-model-routing-mcp`, created from `dev`. Nothing is pushed, merged or
-published; those stay with the owner.
+Branch `codex/ranked-model-routing-mcp`, created from `dev`. It is pushed to origin at the
+owner's request, for review. Nothing is merged or published; those stay with the owner.
 
 ## Environment limits (this run)
 
