@@ -190,7 +190,7 @@ Every plan commit is now implemented. The section below records the result of ea
 
 ## Completion — 2026-12-10
 
-Checks on `dev`: `npm run typecheck` exits 0. `npm test` reports 433 tests, 433 pass, 0 fail.
+Checks on `dev`: `npm run typecheck` exits 0. `npm test` reports 434 tests, 434 pass, 0 fail.
 `npm run pack:win` exits 0 and writes `release/win-unpacked`. Only the signing steps are
 skipped, because no certificate is configured.
 
