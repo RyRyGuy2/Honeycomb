@@ -1,58 +1,47 @@
 import assert from "node:assert/strict";
-import { randomUUID } from "node:crypto";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
-import { createBridgeToken, createMcpBridge, startBridgeServer } from "../dist/service/mcpbridge.js";
+import { readOwnerToken, stopRuntime } from "../dist/runtime/launcher.js";
+import { runtimeEndpointPath } from "../dist/runtime/ipc.js";
 
-const endpoint = () => process.platform === "win32"
-  ? `\\\\.\\pipe\\honeycomb-mcp-test-${randomUUID()}`
-  : join(tmpdir(), `honeycomb-mcp-test-${randomUUID()}.sock`);
-
-const ROUTES = [
-  { id: "kilo/big-pickle", connector: "kilo", model: "big-pickle", kind: "exact", billing: "free", status: "available" },
-];
-
-async function session(t) {
-  const project = await mkdtemp(join(tmpdir(), "honeycomb-mcp-server-"));
-  const starts = [];
-  const bridge = createMcpBridge({
-    allowedProjects: () => [project],
-    host: {
-      async listRoutes() { return ROUTES; },
-      async selectRoute() { return ROUTES[0]; },
-      async startRun(input) {
-        starts.push(input);
-        return { runId: `run-${starts.length}`, routeId: input.routeId, status: "running" };
-      },
-      async reportFailure() { return { recorded: true }; },
-    },
-  });
-  const token = createBridgeToken();
-  const path = endpoint();
-  const server = await startBridgeServer({ bridge, endpoint: { path, token } });
+function connect(dataDir) {
   const transport = new StdioClientTransport({
     command: process.execPath,
     args: [join(process.cwd(), "dist", "mcp", "server.js")],
-    env: {
-      ...process.env,
-      HONEYCOMB_MCP_ENDPOINT: path,
-      HONEYCOMB_MCP_TOKEN: token,
-      HONEYCOMB_MCP_OWNER: "owner-1",
-    },
+    env: { ...process.env, HONEYCOMB_RUNTIME_DATA_DIR: dataDir, HONEYCOMB_RUNTIME_EXECUTOR: "fixture" },
     stderr: "pipe",
   });
   const client = new Client({ name: "honeycomb-test", version: "1.0.0" }, { capabilities: {} });
-  await client.connect(transport);
+  return { client, transport };
+}
+
+async function session(t) {
+  const root = await mkdtemp(join(tmpdir(), "honeycomb-mcp-server-"));
+  const project = join(root, "project");
+  await mkdir(project, { recursive: true });
+  await writeFile(join(project, "README.md"), "# fixture\n");
+  const dataDir = join(root, "data");
+  await mkdir(dataDir, { recursive: true });
+  await writeFile(join(dataDir, "config.json"), JSON.stringify({
+    schemaVersion: 1, revision: 1, allowedProjects: [project],
+    connectors: [{ connector: "codex", models: ["codex-max"], edit: true, billing: "included" }],
+    coordinatorRoutes: ["codex/codex-max"], workerRoutes: ["codex/codex-max"],
+    externalClaimWindowMs: 0,
+  }));
+  const connection = connect(dataDir);
+  const client = connection.client;
+  await client.connect(connection.transport);
   t.after(async () => {
     await client.close().catch(() => undefined);
-    await server.close();
-    await rm(project, { recursive: true, force: true, maxRetries: 10, retryDelay: 25 });
+    const token = await readOwnerToken(dataDir);
+    if (token) await stopRuntime({ dataDir, token, endpoint: runtimeEndpointPath(dataDir) }).catch(() => undefined);
+    await rm(root, { recursive: true, force: true, maxRetries: 20, retryDelay: 50 });
   });
-  return { client, project, starts };
+  return { client, project, dataDir };
 }
 
 function parse(result) {
@@ -61,40 +50,52 @@ function parse(result) {
   return JSON.parse(first.text);
 }
 
-test("the stdio server exposes the routing tools over a clean protocol channel", async (t) => {
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+test("the stdio adapter exposes durable job and worker tools over MCP", async (t) => {
   const { client } = await session(t);
   const tools = await client.listTools();
-  assert.deepEqual(tools.tools.map((tool) => tool.name).sort(),
-    ["list_routes", "report_failure", "scope_project", "select_route", "start_run"]);
+  assert.deepEqual(tools.tools.map((tool) => tool.name).sort(), [
+    "cancel_run", "checkpoint_assignment", "claim_assignment", "get_run", "list_routes",
+    "register_worker", "report_failure", "scope_project", "select_route", "start_run", "submit_result",
+  ]);
+  assert.equal(tools.tools.find((tool) => tool.name === "start_run").annotations?.idempotentHint, true);
+  assert.equal(tools.tools.find((tool) => tool.name === "get_run").annotations?.readOnlyHint, true);
   const routes = parse(await client.callTool({ name: "list_routes", arguments: {} }));
-  assert.deepEqual(routes.map((route) => route.id), ["kilo/big-pickle"]);
-  const selected = parse(await client.callTool({ name: "select_route", arguments: { model: "big-pickle" } }));
-  assert.equal(selected.id, "kilo/big-pickle");
+  assert.deepEqual(routes.map((route) => route.id), ["codex/codex-max"]);
 });
 
-test("a repeated start over stdio returns the same run and never launches twice", async (t) => {
-  const { client, project, starts } = await session(t);
+test("a start over MCP is durable across a second adapter and deduplicates", async (t) => {
+  const { client, project, dataDir } = await session(t);
   const scoped = parse(await client.callTool({ name: "scope_project", arguments: { path: project } }));
   assert.match(scoped.projectId, /^project-/);
-  const args = { projectId: scoped.projectId, routeId: "kilo/big-pickle", prompt: "Inspect the tests.", requestId: "repeat-1" };
+  const args = { projectId: scoped.projectId, prompt: "Inspect the tests.", requestId: "mcp-repeat-1" };
   const first = parse(await client.callTool({ name: "start_run", arguments: args }));
+  assert.match(first.runId, /^run-/);
+  assert.equal(first.runUrl, `honeycomb://runs/${first.runId}`);
   const second = parse(await client.callTool({ name: "start_run", arguments: args }));
-  assert.equal(first.runId, "run-1");
-  assert.equal(second.runId, "run-1");
-  assert.equal(starts.length, 1);
-  const failed = parse(await client.callTool({ name: "report_failure", arguments: { runId: first.runId, status: 429 } }));
-  assert.equal(failed.recorded, true);
+  assert.equal(second.runId, first.runId);
+  assert.equal(second.created, false);
+  await client.close();
+
+  const next = connect(dataDir);
+  t.after(() => next.client.close().catch(() => undefined));
+  await next.client.connect(next.transport);
+  let latest;
+  for (let attempt = 0; attempt < 100; attempt++) {
+    latest = parse(await next.client.callTool({ name: "get_run", arguments: { latest: true } }));
+    if (latest.status === "completed") break;
+    await sleep(50);
+  }
+  assert.equal(latest.runId, first.runId);
+  assert.equal(latest.status, "completed");
+  assert.match(latest.result, /Fixture result/);
 });
 
-test("a missing bridge token stops the server before it writes to stdout", async (t) => {
-  const transport = new StdioClientTransport({
-    command: process.execPath,
-    args: [join(process.cwd(), "dist", "mcp", "server.js")],
-    env: { ...process.env, HONEYCOMB_MCP_TOKEN: "", HONEYCOMB_MCP_ENDPOINT: endpoint() },
-    stderr: "pipe",
-  });
-  const client = new Client({ name: "honeycomb-test", version: "1.0.0" }, { capabilities: {} });
-  await assert.rejects(client.connect(transport), /closed|exit|spawn/i);
-  await client.close().catch(() => undefined);
-  t.diagnostic("the server exits when no token is set");
+test("the adapter starts a runtime when no owner token exists yet", async (t) => {
+  const { dataDir, client } = await session(t);
+  const token = await readOwnerToken(dataDir);
+  assert.match(token, /^[a-f0-9]{64}$/);
+  const status = parse(await client.callTool({ name: "get_run", arguments: { latest: true } }));
+  assert.equal(status.run, null);
 });

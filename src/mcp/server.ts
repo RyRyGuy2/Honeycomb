@@ -2,101 +2,228 @@ import { pathToFileURL } from "node:url";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { z } from "zod";
-import { callBridge, defaultBridgePath, type BridgeEndpoint, type BridgeMethod } from "../service/mcpbridge.js";
+import { callRuntime } from "../runtime/ipc.js";
+import { ensureRuntime, type RuntimeHandle } from "../runtime/launcher.js";
 
 /**
- * The stdio MCP server is a client of the running Honeycomb service. Protocol messages use
- * stdout only; every diagnostic goes to stderr. This module never imports Electron and never
- * starts the app on import, so Codex or Claude Code can spawn it as a plain Node program.
+ * The stdio MCP server is a thin client of the background runtime. It can start the runtime, but
+ * it never owns work: exiting this process leaves accepted jobs running. Protocol output uses
+ * stdout only; diagnostics use stderr.
  */
 
 export const MCP_SERVER_NAME = "honeycomb";
-
-function call(endpoint: BridgeEndpoint, ownerId: string, method: BridgeMethod, params: Record<string, unknown> = {}) {
-  return callBridge(endpoint, method, { owner: ownerId, ...params });
-}
 
 function json(value: unknown) {
   return { content: [{ type: "text" as const, text: JSON.stringify(value, null, 2) }] };
 }
 
-export function createMcpServer(endpoint: BridgeEndpoint, ownerId: string): McpServer {
-  const server = new McpServer({ name: MCP_SERVER_NAME, version: "0.1.0" }, {
-    instructions: "These tools report and start work in the running Honeycomb app. Call scope_project before start_run. A start needs a stable requestId so a retry never launches twice.",
+export function createMcpServer(handle: Pick<RuntimeHandle, "endpoint" | "token">): McpServer {
+  const call = (method: string, params: Record<string, unknown> = {}) =>
+    callRuntime({ path: handle.endpoint }, handle.token, method, params);
+  const server = new McpServer({ name: MCP_SERVER_NAME, version: "0.2.0" }, {
+    instructions: [
+      "Honeycomb accepts durable jobs and runs them in a background runtime. Call scope_project before start_run.",
+      "start_run returns a run ID at once; it does not wait for planning or execution.",
+      "Ask get_run with latest=true to find the newest accessible run. Reuse the same requestId on every retry.",
+      "An external session may register_worker, claim_assignment, checkpoint_assignment and submit_result.",
+      "An empty claim returns retryAfterMs. Do not poll in a tight loop.",
+    ].join(" "),
   });
 
   server.registerTool("list_routes", {
-    description: "List the model routes the Honeycomb service knows, with availability and billing.",
+    description: "List the connector and model routes that Honeycomb's saved configuration permits.",
     inputSchema: {},
     annotations: { readOnlyHint: true, openWorldHint: false },
-  }, async () => json(await call(endpoint, ownerId, "list_routes")));
+  }, async () => json(await call("routes")));
 
   server.registerTool("select_route", {
     description: "Ask the saved routing policy which route would run a step. An exact model is binding.",
     inputSchema: {
       model: z.string().max(200).optional().describe("An exact model ID the caller needs."),
       needs: z.array(z.enum(["chat", "review", "edit", "coordinator"])).max(4).optional()
-        .describe("Capabilities the step needs, such as edit for a writer."),
+        .describe("Capabilities the step needs, such as coordinator."),
     },
     annotations: { readOnlyHint: true, openWorldHint: false },
-  }, async ({ model, needs }) => {
-    const route = await call(endpoint, ownerId, "select_route", {
-      ...(model ? { model } : {}), ...(needs ? { needs } : {}),
-    });
-    return json(route ?? { route: null, reason: "No saved route can run this step right now." });
-  });
+  }, async ({ model, needs }) => json(await call("select_route", {
+    ...(model ? { model } : {}), ...(needs ? { needs } : {}),
+  }) ?? { route: null, reason: "No saved route can run this step right now." }));
 
   server.registerTool("scope_project", {
-    description: "Turn an absolute project folder into an opaque project ID for start_run. Folders outside the allowed list are refused.",
-    inputSchema: { path: z.string().min(1).max(1_000).describe("The absolute project folder path.") },
+    description: "Validate an absolute project folder against Honeycomb's allowed projects and return its opaque ID. Call this before start_run.",
+    inputSchema: { path: z.string().min(1).max(2_000).describe("The absolute project folder path.") },
     annotations: { readOnlyHint: true, openWorldHint: false },
-  }, async ({ path }) => json(await call(endpoint, ownerId, "scope_project", { path })));
+  }, async ({ path }) => json(await call("scope_project", { path })));
 
   server.registerTool("start_run", {
-    description: "Start one Honeycomb run on a route. The same requestId returns the same run and never launches twice.",
+    description: "Accept a durable Honeycomb job and return runId, status and runUrl promptly. Planning and execution continue in the background even if this client exits. The same requestId returns the same run; different input with the same requestId is a conflict.",
     inputSchema: {
       projectId: z.string().min(1).max(128).describe("The project ID from scope_project."),
-      routeId: z.string().min(1).max(128).describe("The route ID from list_routes or select_route."),
-      prompt: z.string().min(1).max(20_000).describe("The task for the worker."),
+      prompt: z.string().min(1).max(20_000).describe("The task for Honeycomb."),
       requestId: z.string().min(1).max(120).describe("A stable ID for this request, reused on every retry."),
+      goal: z.string().max(2_000).optional().describe("A short goal. Defaults to the prompt."),
+      coordinator: z.string().max(300).optional().describe("A coordinator route ID from the saved policy."),
     },
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true },
-  }, async ({ projectId, routeId, prompt, requestId }) =>
-    json(await call(endpoint, ownerId, "start_run", { projectId, routeId, prompt, requestId })));
+  }, async ({ projectId, prompt, requestId, goal, coordinator }) => {
+    const started = await call("start_run", {
+      projectId, prompt, requestId, ...(goal ? { goal } : {}), ...(coordinator ? { coordinator } : {}),
+    }) as { run: { id: string; status: string }; created: boolean };
+    return json({
+      runId: started.run.id,
+      status: started.run.status,
+      runUrl: `honeycomb://runs/${started.run.id}`,
+      created: started.created,
+    });
+  });
+
+  server.registerTool("get_run", {
+    description: "Retrieve one run by ID, or the latest accessible run. Includes status, reason, summary, result, artifact references and bounded events. A cursor returns only newer events.",
+    inputSchema: {
+      runId: z.string().min(1).max(128).optional().describe("The run ID. Omit to read the latest run."),
+      latest: z.boolean().optional().describe("Read the latest accessible run. Defaults to true when runId is absent."),
+      projectId: z.string().max(128).optional().describe("Limit the latest run to one project."),
+      eventsAfter: z.number().int().min(0).optional().describe("Return events after this sequence number."),
+      eventLimit: z.number().int().min(1).max(200).optional().describe("Maximum events to return."),
+    },
+    annotations: { readOnlyHint: true, openWorldHint: false },
+  }, async ({ runId, latest, projectId, eventsAfter, eventLimit }) => {
+    const run = await call("get_run", {
+      ...(runId ? { runId } : { latest: latest ?? true }),
+      ...(projectId ? { projectId } : {}),
+      ...(eventsAfter !== undefined ? { eventsAfter } : {}),
+      ...(eventLimit !== undefined ? { eventLimit } : {}),
+    });
+    return json(run ?? { run: null, reason: "No accessible run was found." });
+  });
+
+  server.registerTool("cancel_run", {
+    description: "Persist cancellation intent for a run and stop its native work. Saved worktrees and artifacts are kept.",
+    inputSchema: { runId: z.string().min(1).max(128).describe("The run ID to cancel.") },
+    annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false },
+  }, async ({ runId }) => json(await call("cancel_run", { runId })));
+
+  server.registerTool("register_worker", {
+    description: "Register this external session as a worker for one allowed project. Returns a scoped workerId and a worker credential usable from another connection. Registration does not guarantee that work is waiting.",
+    inputSchema: {
+      projectId: z.string().min(1).max(128).describe("The project ID from scope_project."),
+      name: z.string().max(80).optional().describe("A short worker name."),
+      capabilities: z.array(z.enum(["read", "edit"])).min(1).max(2).optional()
+        .describe("Work this worker will accept. Defaults to read."),
+    },
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+  }, async ({ projectId, name, capabilities }) => json(await call("register_worker", {
+    projectId, ...(name ? { name } : {}), ...(capabilities ? { capabilities } : {}),
+  })));
+
+  server.registerTool("claim_assignment", {
+    description: "Atomically claim one eligible assignment. Returns the assignment, attempt ID, lease token and generation, deadline, context and acceptance criteria. An empty result returns retryAfterMs; a short optional waitMs may be used instead of polling.",
+    inputSchema: {
+      workerId: z.string().min(1).max(128).optional().describe("The worker from register_worker. Not needed with a worker credential."),
+      runId: z.string().max(128).optional().describe("Claim only from this run."),
+      projectId: z.string().max(128).optional().describe("Claim only from this project."),
+      waitMs: z.number().int().min(0).max(5_000).optional().describe("A short bounded wait for eligible work."),
+    },
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+  }, async ({ workerId, runId, projectId, waitMs }) => json(await call("claim_assignment", {
+    ...(workerId ? { workerId } : {}), ...(runId ? { runId } : {}),
+    ...(projectId ? { projectId } : {}), ...(waitMs !== undefined ? { waitMs } : {}),
+  })));
+
+  server.registerTool("checkpoint_assignment", {
+    description: "Save progress and artifact references for a claimed attempt and renew its lease. The lease token and generation fence this write.",
+    inputSchema: {
+      attemptId: z.string().min(1).max(128),
+      leaseToken: z.string().min(1).max(128),
+      generation: z.number().int().min(1),
+      summary: z.string().max(2_000).optional().describe("What was saved and what remains."),
+      artifacts: z.array(z.object({
+        kind: z.string().min(1).max(40),
+        path: z.string().max(2_000).optional(),
+        sha256: z.string().max(64).optional(),
+        bytes: z.number().int().min(0).optional(),
+      })).max(50).optional(),
+    },
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  }, async ({ attemptId, leaseToken, generation, summary, artifacts }) => json(await call("checkpoint_assignment", {
+    attemptId, leaseToken, generation, ...(summary ? { summary } : {}), ...(artifacts ? { artifacts } : {}),
+  })));
+
+  server.registerTool("submit_result", {
+    description: "Idempotently report completion, failure or voluntary release for a claimed attempt. A stale lease generation is refused and its saved result is kept as a recoverable artifact. External usage is recorded as unverified.",
+    inputSchema: {
+      attemptId: z.string().min(1).max(128),
+      leaseToken: z.string().min(1).max(128),
+      generation: z.number().int().min(1),
+      outcome: z.enum(["completed", "failed", "released"]),
+      summary: z.string().max(2_000).optional(),
+      result: z.string().max(100_000).optional().describe("The final result text. Honeycomb keeps submitted text, not unsaved conversation content."),
+      evidence: z.string().max(2_000).optional(),
+      usage: z.object({
+        model: z.string().max(200).optional(),
+        account: z.string().max(120).optional(),
+        inputTokens: z.number().optional(),
+        outputTokens: z.number().optional(),
+        costUsd: z.number().optional(),
+      }).optional().describe("Self-reported usage. Honeycomb marks it unverified."),
+      artifacts: z.array(z.object({
+        kind: z.string().min(1).max(40),
+        path: z.string().max(2_000).optional(),
+        sha256: z.string().max(64).optional(),
+        bytes: z.number().int().min(0).optional(),
+      })).max(50).optional(),
+    },
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  }, async ({ attemptId, leaseToken, generation, outcome, summary, result, evidence, usage, artifacts }) =>
+    json(await call("submit_result", {
+      attemptId, leaseToken, generation, outcome,
+      ...(summary ? { summary } : {}), ...(result ? { result } : {}), ...(evidence ? { evidence } : {}),
+      ...(usage ? { usage } : {}), ...(artifacts ? { artifacts } : {}),
+    })));
 
   server.registerTool("report_failure", {
-    description: "Report how a run ended so the service can classify the failure and update route health.",
+    description: "Record a caller-observed failure text on a run without changing its state. Kept for compatibility with earlier clients.",
     inputSchema: {
-      runId: z.string().min(1).max(128).describe("The run ID returned by start_run."),
-      text: z.string().max(1_000).optional().describe("The provider error text, if any."),
-      status: z.number().int().optional().describe("The HTTP status, if the provider sent one."),
+      runId: z.string().min(1).max(128),
+      text: z.string().max(1_000).optional(),
       cancelled: z.boolean().optional(),
       timedOut: z.boolean().optional(),
     },
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
-  }, async ({ runId, text, status, cancelled, timedOut }) => json(await call(endpoint, ownerId, "report_failure", {
-    runId, ...(text ? { text } : {}), ...(status !== undefined ? { status } : {}),
-    ...(cancelled ? { cancelled } : {}), ...(timedOut ? { timedOut } : {}),
+  }, async ({ runId, text, cancelled, timedOut }) => json(await call("report_failure", {
+    runId, ...(text ? { text } : {}), ...(cancelled ? { cancelled } : {}), ...(timedOut ? { timedOut } : {}),
   })));
 
   return server;
 }
 
-/** Starts the stdio server. Returns a process exit code; it never writes to stdout itself. */
+/** Starts the stdio server. Returns a process exit code; protocol messages never use stderr. */
 export async function main(): Promise<number> {
-  const token = process.env.HONEYCOMB_MCP_TOKEN ?? "";
-  const endpoint: BridgeEndpoint = {
-    path: process.env.HONEYCOMB_MCP_ENDPOINT || defaultBridgePath(),
-    token,
-  };
-  if (!token) {
-    console.error("Honeycomb MCP: set HONEYCOMB_MCP_TOKEN from the Honeycomb app before starting this server.");
+  let handle: RuntimeHandle;
+  try {
+    const ensured = await ensureRuntime();
+    const envToken = process.env.HONEYCOMB_MCP_TOKEN?.trim();
+    handle = ensured;
+    if (envToken) {
+      try {
+        // Any valid credential may read the latest accessible run. A scoped worker token passes.
+        await callRuntime({ path: ensured.endpoint }, envToken, "get_run", { latest: true }, 5_000);
+        handle = { ...ensured, token: envToken };
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        // An older app-level token stays in some host configs. It is not a runtime credential.
+        if (!/credential is not valid/i.test(message)) throw error;
+        console.error("Honeycomb MCP: ignoring a saved HONEYCOMB_MCP_TOKEN that this runtime does not know; using the runtime owner token.");
+      }
+    }
+    console.error(`Honeycomb MCP: attached to ${handle.endpoint} in ${handle.dataDir} ` +
+      `(token ${process.env.HONEYCOMB_MCP_TOKEN ? "from environment" : "from the runtime file"}).`);
+  } catch (error) {
+    console.error("Honeycomb MCP: the background runtime is not available.", error instanceof Error ? error.message : error);
     return 1;
   }
-  const ownerId = process.env.HONEYCOMB_MCP_OWNER || "local-user";
-  const server = createMcpServer(endpoint, ownerId);
+  const server = createMcpServer(handle);
   await server.connect(new StdioServerTransport());
-  console.error(`Honeycomb MCP server ready for ${ownerId}.`);
+  console.error(`Honeycomb MCP server ready. Runtime data: ${handle.dataDir}`);
   return 0;
 }
 
