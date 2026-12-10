@@ -186,5 +186,38 @@ The branch is merged into `dev`, with `codex/usage-tracking-review`. The full su
 - The worker loop now rotates to the next policy route without a question. A test covers this:
   "a saved routing policy keeps its order and rotates a worker without a prompt".
 - The classifier now treats "hit your usage limit" as quota exhaustion.
-- Still open: 02, 09, 12 to 24. Commit 09 (durable handoff) and 10 to 12 (recovery) are not
-  started. The UI commits need the app running. The MCP commits need an approved SDK dependency.
+Every plan commit is now implemented. The section below records the result of each one.
+
+## Completion — 2026-12-10
+
+Checks on `dev`: `npm run typecheck` exits 0. `npm test` reports 433 tests, 433 pass, 0 fail.
+`npm run pack:win` exits 0 and writes `release/win-unpacked`. Only the signing steps are
+skipped, because no certificate is configured.
+
+| # | Commit | Result |
+|---|--------|--------|
+| 02 | `d554f5e` fix: keep project hooks out of the reviewed apply | Reproduced: a failing project `pre-receive` hook rejected the apply with a misleading message. The receive-pack command now runs with `core.hooksPath=/dev/null`, so a hook cannot block or observe an apply. Two regression tests. |
+| 05 | `a66241e` feat: save routing policies with a revision guard and a backup | Done. |
+| 06 | `843dc6a` and `a66241e` | Done through `src/service/smart-route-bridge.ts`. |
+| 08 | `843dc6a` | Done: the worker loop calls `decideFailure`. |
+| 09 | `73e24fc` feat: add a durable route handoff for one writer at a time | `src/service/route-handoff.ts` with 8 tests: fixed phase order, save before start, stop timeout parks, ambiguous launch becomes interrupted, reconcile never launches. |
+| 10 | `843dc6a` and `04ed73a` | Automatic rotation keeps the worktree, milestone and attempt records; an empty chain parks a continuous job once. |
+| 11 | `843dc6a` | The coordinator chain is used when a policy is saved. |
+| 12 | `f5e8b08` fix: keep a review gate and bound a restored continuous job | Fixed: a damaged budget removed the limit; a restored human gate was cancelled; one malformed saved run hid the good runs; unreadable run records were dropped silently. 8 tests. |
+| 13–15 | `328598e` feat: edit the saved route order in Smart settings | Route order editor in the Smart settings card: fallback mode, allowed billing, move up and down, remove, add from a connector and model. 6 static tests. The layout is not visually verified. |
+| 16 | `7e9a728` | `src/service/mcpbridge.ts` plus `src/service/mcp-host.ts`. One owner, scoped project IDs, idempotent starts, token on a per-user local endpoint. 15 tests. |
+| 17 | `7e9a728` | `src/mcp/server.ts` over stdio with five tools. The app starts the bridge and writes `mcp-token` in its app-data folder. 3 tests. `@modelcontextprotocol/sdk` 1.32.2 is pinned. |
+| 18 | `cff2bc3` | `src/providers/mcp-worker.ts` with a fake MCP server fixture. 5 tests. |
+| 19 | `cff2bc3` | `docs/mcp-setup.md`. Codex command checked against `codex-cli 0.172.0`. Claude Code is marked unverified. No live smoke result. |
+| 20 | docs | `docs/freebuff-mcp-decision.md`: manual handoff stays; no automation flag exists. |
+| 21 | `33b430a` | Template `ranked-build-review`: a Code builder, then a Chat reviewer that takes the build as input. No gate between them, because the existing gate shape only follows its judge step. No diff is applied. |
+| 22 | `f5e8b08` | `test/workflow-recovery.test.mjs` covers interrupted runs, a retry inside one step, a restored gate, attempt counts and a corrupt record. |
+| 23 | packaging | `npm run pack:win` exits 0. The stdio server is also started from the project path that contains spaces by `test/mcp-server.test.mjs`. |
+| 24 | docs | README, `docs/mcp-setup.md`, `docs/freebuff-mcp-decision.md` and this log. |
+
+### Not verified
+
+- The route order editor was not seen in the running app.
+- No live account was used. The MCP server, the worker provider and the Codex setup are checked
+  with fixtures and the installed CLI version only.
+- Claude Code MCP flags are not verified; the CLI is not installed on this machine.
