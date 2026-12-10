@@ -17,7 +17,7 @@ export const ESTIMATOR = {
   warningThresholds: [20, 10, 0],
 } as const;
 
-const QUOTA = /free usage limit reached|usage limit (?:reached|exceeded)|(?:quota|credits?|allowance|tokens?) (?:has been |have been |is |are )?(?:exceeded|exhausted|depleted|used up|spent)|out of (?:credits|quota|tokens)|insufficient (?:quota|credits|balance)|daily (?:limit|quota)|monthly (?:limit|quota)|weekly (?:limit|quota)|(?<!rate )limit reached for (?:your )?(?:account|plan|credits|quota|tokens)/i;
+const QUOTA = /free usage limit reached|usage limit (?:reached|exceeded)|(?:quota|credits?|allowance|tokens?) (?:has been |have been |is |are )?(?:exceeded|exhausted|depleted|used up|spent)|out of (?:credits|quota|tokens)|insufficient (?:quota|credits|balance)|(?:daily|monthly|weekly) (?:limit|quota) (?:reached|exceeded|exhausted)|(?<!rate )limit reached for (?:your )?(?:account|plan|credits|quota|tokens)/i;
 const BILLING = /unauthori[sz]ed|invalid api key|incorrect api key|authentication|payment|billing|forbidden|not signed in|please (?:log|sign) in|subscription (?:required|expired)/i;
 const RATE = /rate.?limit|too many requests|requests? per (?:second|minute|hour)|slow down|retry.after/i;
 const CAPACITY = /overloaded|at capacity|capacity|temporarily unavailable|service unavailable|high demand|try again later|bad gateway|gateway timeout/i;
@@ -30,8 +30,9 @@ export function classifyFailure(input: { text?: string; status?: number; cancell
   if (input.cancelled) return "cancelled";
   if (input.timedOut) return "task_timeout";
   const text = input.text ?? "";
-  if (QUOTA.test(text)) return "quota_exhausted";
+  if (/\b(?:global|service.wide|shared capacity)\b/i.test(text) && /limit|quota|capacity|exhausted/i.test(text)) return "capacity_unavailable";
   if (input.status === 401 || input.status === 402 || input.status === 403 || BILLING.test(text)) return "billing_or_auth";
+  if (QUOTA.test(text)) return "quota_exhausted";
   if (input.status === 429 || RATE.test(text)) return "request_rate_limited";
   if (input.status === 503 || input.status === 529 || input.status === 502 || input.status === 504 || CAPACITY.test(text)) return "capacity_unavailable";
   return "unknown";

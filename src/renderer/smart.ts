@@ -79,7 +79,7 @@ function describeReset(at: number, now: number) {
   return `${new Date(at).toLocaleString()}${countdown} · ${new Date(at).toISOString().replace(".000Z", "Z")}`;
 }
 
-type Activity = { name: string; connector: string; model: string; at: number; usage: RunUsage };
+type Activity = { name: string; connector: string; model: string; at: number; usage: RunUsage; count: number };
 
 function timeBucket(at: number, period: string) {
   const date = new Date(at);
@@ -123,6 +123,8 @@ export function createSmartUi(api: HoneycombApi, sources: {
   workflows: () => Iterable<WorkflowRun>;
 }) {
   let quotas: ConnectorQuota[] = [];
+  let activityHistory: Activity[] = [];
+  let historyRequest = 0;
   let quotaBusy = false;
   let settings: SmartSettings | undefined;
   let settingsBusy = false;
@@ -182,22 +184,27 @@ export function createSmartUi(api: HoneycombApi, sources: {
     return true;
   }
 
-  function renderUsage() {
+  async function renderUsage() {
+    const request = ++historyRequest;
     const period = elem<HTMLSelectElement>("usage-period").value;
     const now = Date.now();
     const threshold = now - (period === "hour" ? 1 : period === "week" ? 56 : 7) * 86_400_000;
-    const activity: Activity[] = [...sources.runs()].map((run) => ({
-      name: run.providerName, connector: run.providerId, model: run.model ?? run.modelOverride ?? "CLI default",
-      at: Date.parse(run.startedAt), usage: run.usage,
-    }));
-    for (const run of sources.workflows()) {
-      for (const entry of run.steps) {
-        const step = run.definition.steps.find((item) => item.id === entry.stepId);
-        if (step?.kind !== "agent" || step.providerId !== "freebuff" || !entry.startedAt) continue;
-        activity.push({ name: "Freebuff", connector: "freebuff", model: entry.detail?.startsWith("Model used: ")
-          ? entry.detail.slice(12) : step.model || "Model unconfirmed", at: Date.parse(entry.startedAt), usage: {} });
+    try {
+      const history: Activity[] = [];
+      for (let offset = 0; ; offset += 1_000) {
+        const page = await api.usageHistory({ from: threshold, to: now, granularity: "hour", limit: 1_000, offset });
+        if (request !== historyRequest) return;
+        history.push(...page.map((row) => ({ name: connectorNames[row.connector as SmartConnector] ?? row.connector,
+          connector: row.connector, model: row.model || "CLI default", at: row.bucketAt, count: row.runs,
+          usage: { inputTokens: row.input, outputTokens: row.output, cachedTokens: row.cached, costUsd: row.costUsd } })));
+        if (page.length < 1_000) break;
       }
+      activityHistory = history;
+    } catch (error) {
+      if (request !== historyRequest) return;
+      elem("quota-status").textContent = `Usage history could not be refreshed: ${errorText(error)}`;
     }
+    const activity: Activity[] = [...activityHistory];
     const providers = new Map(sources.connectors().filter(({ status }) => status === "detected").map(({ id, name }) => [id as string, name]));
     for (const quota of quotas) if (quota.windows.length && !providers.has(quota.connector)) providers.set(quota.connector, quota.connector);
     for (const row of activity) if (!providers.has(row.connector)) providers.set(row.connector, row.name);
@@ -252,7 +259,7 @@ export function createSmartUi(api: HoneycombApi, sources: {
         const learning = node("details");
         learning.append(node("summary", entry.state === "learning" ? `${entry.model} · learning capacity` : `${entry.model} · ${entry.samples} exhausted ${entry.samples === 1 ? "day" : "days"}`));
         const facts = [
-          entry.percentRemaining === null ? "Remaining unknown until enough days are observed."
+          entry.percentRemaining === null ? entry.mixedModels ? "Remaining unknown because multiple models shared this period." : "Remaining unknown until enough days are observed."
             : entry.percentRemaining === 0 && entry.exceeded ? "Usage passed the learned average while the provider kept working; this is advisory only."
             : `${formatNumber.format(entry.percentRemaining)}% estimated${entry.conservativePercent !== null && entry.conservativePercent !== undefined ? ` (cautious ${formatNumber.format(entry.conservativePercent)}%)` : ""} remaining`,
           entry.meanTokens !== undefined ? `average ${formatNumber.format(entry.meanTokens)} tokens per exhausted day` : "",
@@ -283,7 +290,8 @@ export function createSmartUi(api: HoneycombApi, sources: {
         }
         details.append(list); card.append(details);
       }
-      const selected = activity.filter((entry) => entry.connector === id && entry.at >= threshold);
+      // History was filtered before bucketing; the first hour may begin before the exact cutoff.
+      const selected = activity.filter((entry) => entry.connector === id && entry.at >= Math.floor(threshold / 3_600_000) * 3_600_000);
       if (!selected.length) {
         card.append(node("p", "No Honeycomb activity in this period.", "connector-note"));
         return card;
@@ -294,13 +302,13 @@ export function createSmartUi(api: HoneycombApi, sources: {
         const key = timeBucket(entry.at, period).getTime();
         const bucket = byBucket.get(key) ?? new Map();
         const data = bucket.get(entry.model);
-        bucket.set(entry.model, { count: (data?.count ?? 0) + 1, usage: addRunUsage(data?.usage, entry.usage) });
+        bucket.set(entry.model, { count: (data?.count ?? 0) + entry.count, usage: addRunUsage(data?.usage, entry.usage) });
         byBucket.set(key, bucket);
       }
       const details = node("details");
       if (elem("connector-usage").querySelector<HTMLDetailsElement>(`[data-usage-id="${CSS.escape(id)}"]`)?.open) details.open = true;
       details.dataset.usageId = id;
-      details.append(node("summary", [`${selected.length} ${id === "freebuff" ? "handoffs" : "runs"}`, usageText(total)].filter(Boolean).join(" · ")));
+      details.append(node("summary", [`${selected.reduce((count, entry) => count + entry.count, 0)} ${id === "freebuff" ? "handoffs" : "runs started"}`, usageText(total)].filter(Boolean).join(" · ")));
       for (const [key, models] of [...byBucket].sort(([left], [right]) => right - left)) {
         const date = new Date(key);
         const list = node("ul", undefined, "quota-windows");

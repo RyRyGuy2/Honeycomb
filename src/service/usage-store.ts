@@ -16,12 +16,13 @@ export function createUsageStore(file: () => string, backupDirectory: () => stri
   const records = new Map<string, JournalRecord>();
   let cached: JournalIndex | undefined;
   let writes: Promise<unknown> = Promise.resolve();
+  let writeError: unknown;
   let lines = 0;
   const health = { loaded: 0, corruptLines: 0, quarantined: undefined as string | undefined };
 
   function queue(job: () => Promise<unknown>) {
     const run = writes.then(job);
-    writes = run.catch((error) => { console.error("Could not save usage journal", error); });
+    writes = run.catch((error) => { writeError = error; console.error("Could not save usage journal", error); });
     return run;
   }
 
@@ -29,16 +30,19 @@ export function createUsageStore(file: () => string, backupDirectory: () => stri
     await mkdir(dirname(file()), { recursive: true });
   }
 
+  async function writeSnapshot() {
+    await ensureDirectory();
+    const path = file();
+    const text = [...records.values()].map((record) => JSON.stringify(record)).join("\n");
+    await writeFile(`${path}.tmp`, text ? `${text}\n` : "", { mode: 0o600 });
+    await rename(`${path}.tmp`, path);
+    lines = records.size;
+    writeError = undefined;
+  }
+
   /** Atomically rewrite the journal with one line per record. */
   function compact() {
-    return queue(async () => {
-      await ensureDirectory();
-      const path = file();
-      const text = [...records.values()].map((record) => JSON.stringify(record)).join("\n");
-      await writeFile(`${path}.tmp`, text ? `${text}\n` : "", { mode: 0o600 });
-      await rename(`${path}.tmp`, path);
-      lines = records.size;
-    });
+    return queue(writeSnapshot);
   }
 
   /** Idempotent: an identical record already stored is skipped. Returns the number actually written. */
@@ -57,6 +61,8 @@ export function createUsageStore(file: () => string, backupDirectory: () => stri
     lines += fresh.length;
     const text = `${fresh.map((record) => JSON.stringify(record)).join("\n")}\n`;
     void queue(async () => {
+      // A failed append left memory ahead of disk. Persist the complete state before accepting recovery.
+      if (writeError) { await writeSnapshot(); return; }
       await ensureDirectory();
       await appendFile(file(), text, { mode: 0o600 });
     });
@@ -102,11 +108,15 @@ export function createUsageStore(file: () => string, backupDirectory: () => stri
     index(): JournalIndex {
       return cached ??= buildIndex(records.values());
     },
-    flush: () => writes,
+    async flush() {
+      await writes;
+      if (writeError) throw writeError;
+    },
     compact,
     /** A verified copy: reading it back must give the same number of records. Keeps the newest few. */
     async backup(now = Date.now()) {
       await writes;
+      if (writeError) throw writeError;
       if (!records.size) return undefined;
       const directory = backupDirectory();
       await mkdir(directory, { recursive: true });
@@ -128,12 +138,13 @@ export function createUsageStore(file: () => string, backupDirectory: () => stri
     /** Merge an export. Re-importing the same file adds nothing. */
     importJson(text: string) {
       if (text.length > MAX_IMPORT_BYTES) throw new Error("This usage export is too large to import.");
-      const data = JSON.parse(text) as { format?: unknown; version?: unknown; records?: unknown };
-      if (data.format !== EXPORT_FORMAT || data.version !== JOURNAL_VERSION || !Array.isArray(data.records)) {
+      const data = JSON.parse(text) as { format?: unknown; version?: unknown; records?: unknown } | null;
+      if (!data || data.format !== EXPORT_FORMAT || data.version !== JOURNAL_VERSION || !Array.isArray(data.records)) {
         throw new Error("This is not a Honeycomb usage export.");
       }
       const valid = data.records.filter(isJournalRecord);
-      return { added: append(valid), rejected: data.records.length - valid.length };
+      // An older export must not roll back a live run's status or cumulative counters.
+      return { added: append(valid.filter((record) => !records.has(recordKey(record)))), rejected: data.records.length - valid.length };
     },
   };
 }

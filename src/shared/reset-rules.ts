@@ -218,7 +218,8 @@ export function computeReset(rule: ResetRule, context: ResetContext): ResetCompu
     }
     case "rolling": {
       if (!context.debits) return { kind: rule.kind, status: "unknown", reason: "Needs timestamped debits to know when usage is released." };
-      const active = context.debits.map((debit) => debit.at).filter((at) => at > now - rule.durationMs).sort((a, b) => a - b);
+      const active = context.debits.filter((debit) => Number.isFinite(debit.at) && debit.at <= now && debit.at > now - rule.durationMs &&
+        (debit.amount === undefined || (Number.isFinite(debit.amount) && debit.amount > 0))).map((debit) => debit.at).sort((a, b) => a - b);
       const first = active[0];
       const last = active.at(-1);
       if (first === undefined || last === undefined) return { kind: rule.kind, status: "idle", reason: "Nothing is waiting to be released." };

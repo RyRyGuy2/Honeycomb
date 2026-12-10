@@ -7,11 +7,14 @@ import type {
   AdjustmentRecord, AdjustmentType, Counters, HistoryQuery, IncidentRecord, JournalRecord, ObservationRecord,
   RunRecord, SelectionRecord, UsageEventRecord,
 } from "../shared/usage-journal.js";
-import type { UsageRun } from "./usage-budgets.js";
+import type { UsageRun, UsageWorkflow } from "./usage-budgets.js";
 import type { UsageStore } from "./usage-store.js";
 import { localTimeZone } from "../shared/reset-rules.js";
 
-type UsageSource = Pick<Run, "id" | "providerId" | "model" | "modelOverride" | "status" | "startedAt" | "finishedAt" | "usage" | "events">;
+type UsageSource = Pick<Run, "id" | "model" | "modelOverride" | "startedAt" | "finishedAt" | "usage" | "events"> & {
+  providerId: Run["providerId"] | "freebuff";
+  status: string;
+};
 
 const FIELDS = [["inputTokens", "input"], ["outputTokens", "output"], ["cachedTokens", "cached"], ["costUsd", "costUsd"]] as const;
 
@@ -81,7 +84,8 @@ export function createUsageCollector(store: UsageStore, clock: () => number = Da
     if (existing?.legacy) return;
     markCreated(now);
     const records: JournalRecord[] = [];
-    const gen = generation(account.poolId);
+    // Replaying history after a plan change must not relabel old work as the new generation.
+    const gen = existing?.generation ?? generation(account.poolId);
     const base = { connector, model, accountId: account.accountId, backend: account.backend, poolId: account.poolId, generation: gen };
     const finishedAt = run.finishedAt ? time(run.finishedAt, started) : undefined;
     records.push({
@@ -125,12 +129,25 @@ export function createUsageCollector(store: UsageStore, clock: () => number = Da
       const failure = classifyFailure({ text, timedOut });
       records.push({
         kind: "incident", id: run.id, at: finishedAt ?? started, runId: run.id, connector, model, accountId: account.accountId,
-        poolId: account.poolId, failure, windowId: trainingWindow(account.poolId)?.id, snippet: redactSnippet(errors.at(-1) ?? ""),
+        poolId: account.poolId, failure,
+        windowId: /\b(?:weekly|monthly|five.hour|5.hour|hourly)\b/i.test(text) ? `${account.poolId}:other-window` : trainingWindow(account.poolId)?.id,
+        snippet: redactSnippet(errors.at(-1) ?? ""),
       } satisfies IncidentRecord);
     }
 
     handleSelection(account.poolId, model, started, records);
     store.append(records);
+  }
+
+  /** Manual handoffs still count as activity even though they cannot report tokens. */
+  function recordWorkflow(workflow: UsageWorkflow) {
+    for (const step of workflow.steps) {
+      const definition = workflow.definition.steps.find((entry) => entry.id === step.stepId);
+      if (definition?.kind !== "agent" || definition.providerId !== "freebuff" || !step.startedAt || step.status === "skipped") continue;
+      recordRun({ id: `freebuff:${workflow.id}:${step.stepId}:${step.startedAt}`, providerId: "freebuff",
+        model: step.detail?.startsWith("Model used: ") ? step.detail.slice(12) : definition.model ?? "",
+        status: step.status, startedAt: step.startedAt, finishedAt: step.finishedAt, usage: {}, events: [] });
+    }
   }
 
   /** Keep each distinct provider reading; an unchanged cached reading has the same id and is skipped. */
@@ -203,7 +220,7 @@ export function createUsageCollector(store: UsageStore, clock: () => number = Da
   }
 
   return {
-    recordRun, recordObservations, recordManual, recordAdjustment, importLegacy, seedBaseline,
+    recordRun, recordWorkflow, recordObservations, recordManual, recordAdjustment, importLegacy, seedBaseline,
     refresh() { generationsLoaded = false; },
     history: (query: HistoryQuery) => dailyRollup(store.index(), query, localTimeZone()),
   };

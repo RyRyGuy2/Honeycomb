@@ -10,7 +10,9 @@ import {
 import { createUsageStore } from "../dist/service/usage-store.js";
 import { createUsageCollector } from "../dist/service/usage-collector.js";
 import { dailyModels, decorateQuota } from "../dist/service/usage-insights.js";
-import { dailyRollup, rollupCsv } from "../dist/shared/usage-journal.js";
+import { dailyRollup, isJournalRecord, learningSamples, rollupCsv } from "../dist/shared/usage-journal.js";
+import { trainingWindow } from "../dist/shared/quota-registry.js";
+import { quotaApplies } from "../dist/shared/provider-usage.js";
 import { remainingPercent } from "../dist/service/connector-quota.js";
 import { estimatedQuota } from "../dist/service/usage-budgets.js";
 
@@ -219,6 +221,7 @@ test("export and import round-trip the same totals and re-import adds nothing", 
   assert.throws(() => other.importJson("{}"), /not a Honeycomb usage export/);
   const backup = await store.backup(day0);
   assert.match(backup, /usage-journal-/);
+  await other.flush();
 });
 
 test("legacy ledger runs import once as legacy history that cannot become learning samples", async (t) => {
@@ -311,7 +314,7 @@ test("manual readings are labelled manual, advisory and expire; unknown stays un
   assert.equal(quota.windows.length, 1);
   const after = decorateQuota({ connector: "claude", status: "unavailable", windows: [] }, store.index(), day0 + 3 * DAY);
   assert.equal(after.windows.length, 0);
-  assert.ok(after.schedule.every((entry) => entry.nextResetAt === undefined), "no anchors known for Claude");
+  assert.ok(after.schedule.every((entry) => entry.nextResetAt === undefined), "a past reading does not invent another cycle");
 });
 
 test("history is bounded and exports to CSV", async (t) => {
@@ -323,4 +326,153 @@ test("history is bounded and exports to CSV", async (t) => {
   const csv = rollupCsv(dailyRollup(store.index(), {}, "UTC"));
   assert.match(csv, /^day,pool,connector,model,input_tokens/);
   assert.equal(csv.trim().split("\n").length, 3);
+});
+
+test("malformed typed journal records are rejected before projections or import can crash", async (t) => {
+  const { store } = await fixture(t);
+  const invalid = [
+    { kind: "usage", id: "bad", at: day0 },
+    { kind: "selection", id: "bad", at: day0, poolId: "p", periodId: "d", model: "m", selectedAt: day0, mixed: false, overrides: [null] },
+    { kind: "observation", id: "bad", at: day0, connector: "c", accountId: "a", poolId: "p", windowId: "w", label: "L", unit: "percent", remainingPercent: -5, source: "manual" },
+  ];
+  for (const record of invalid) assert.equal(isJournalRecord(record), false);
+  const result = store.importJson(JSON.stringify({ format: "honeycomb-usage-export", version: 1, records: invalid }));
+  assert.deepEqual(result, { added: 0, rejected: 3 });
+  assert.equal(store.index().usage.length, 0);
+  assert.throws(() => store.importJson("null"), /not a Honeycomb usage export/);
+});
+
+test("an older import cannot replace a live cumulative reading or completed status", async (t) => {
+  const { store, collector } = await fixture(t);
+  collector.recordRun(run("live", day0, { status: "running", finishedAt: undefined }));
+  const old = store.exportJson();
+  collector.recordRun(run("live", day0, { usage: { inputTokens: 1200, outputTokens: 800 } }));
+  const before = store.exportJson(day0);
+  assert.equal(store.importJson(old).added, 0);
+  assert.equal(store.exportJson(day0), before);
+});
+
+test("mixed-model usage suppresses live percentages, including when the selection record is absent", async (t) => {
+  const { store, collector } = await fixture(t);
+  collector.seedBaseline(day0);
+  for (let d = 1; d <= 3; d++) collector.recordRun(exhausted(`day${d}`, day0 + d * DAY + 1000));
+  const now = day0 + 4 * DAY + 5000;
+  collector.recordRun(run("one", now - 3000));
+  collector.recordRun(run("two", now - 1000, { model: "opencode/other" }));
+  const index = store.index();
+  index.selections.clear();
+  const quota = decorateQuota({ connector: "opencode", status: "unavailable", windows: [] }, index, now);
+  const learned = quota.learning.find((card) => card.model === "opencode/deepseek-flash");
+  assert.equal(learned.samples, 3);
+  assert.equal(learned.mixedModels, true);
+  assert.equal(learned.percentRemaining, null);
+  assert.equal(quota.windows.some((window) => window.id.startsWith("learned:")), false);
+});
+
+test("replaying a run after a generation change preserves its original learning generation", async (t) => {
+  const { store, collector } = await fixture(t);
+  const old = run("old-generation", day0);
+  collector.recordRun(old);
+  collector.recordAdjustment("opencode:zen", "generation_change", {}, day0 + DAY);
+  collector.recordRun(old);
+  collector.recordRun(run("new-generation", day0 + 2 * DAY));
+  assert.equal(store.index().runs.get(old.id).generation, "g0");
+  assert.equal(store.index().usage.find((entry) => entry.runId === old.id).generation, "g0");
+  assert.equal(store.index().runs.get("new-generation").generation, "g1");
+});
+
+test("manual readings with the same label retain their model and backend scope", async (t) => {
+  const { store, collector } = await fixture(t);
+  collector.recordManual({ connector: "opencode", model: "opencode/a", label: "Daily", remainingPercent: 20 }, day0);
+  collector.recordManual({ connector: "opencode", model: "opencode/b", label: "Daily", remainingPercent: 80 }, day0 + 1);
+  collector.recordManual({ connector: "opencode", label: "Shared", remainingPercent: 40 }, day0 + 2);
+  const quota = decorateQuota({ connector: "opencode", status: "unavailable", windows: [] }, store.index(), day0 + 5);
+  assert.equal(quota.windows.length, 3);
+  const shared = quota.windows.find((window) => window.label === "Shared");
+  assert.equal(quotaApplies(shared, "opencode", "opencode/a"), true);
+  assert.equal(quotaApplies(shared, "opencode", "opencode-go/a"), false);
+});
+
+test("a reset-only manual reading is visible and remains awaiting confirmation after its timestamp", async (t) => {
+  const { store, collector } = await fixture(t);
+  collector.recordManual({ connector: "claude", label: "Weekly", resetAt: day0 + DAY }, day0);
+  const raw = { connector: "claude", status: "unavailable", windows: [] };
+  const before = decorateQuota(raw, store.index(), day0 + 1000);
+  assert.equal(before.windows.length, 0, "no percentage was reported");
+  assert.equal(before.schedule.find((entry) => entry.id.startsWith("manual-reset:")).nextResetAt, day0 + DAY);
+  const after = decorateQuota(raw, store.index(), day0 + DAY + 1000);
+  const reset = after.schedule.find((entry) => entry.id.startsWith("manual-reset:"));
+  assert.equal(reset.status, "awaiting-confirmation");
+  assert.equal(reset.expectedResetAt, day0 + DAY);
+});
+
+test("weekly exhaustion and global shortages cannot train a daily allowance", async (t) => {
+  const { store, collector } = await fixture(t);
+  collector.seedBaseline(day0);
+  const failed = exhausted("weekly", day0 + DAY + 1000);
+  failed.events.at(-1).text = "Weekly limit reached";
+  collector.recordRun(failed);
+  assert.equal(classifyFailure({ text: "Service-wide daily quota exhausted" }), "capacity_unavailable");
+  assert.equal(classifyFailure({ text: "Read your daily limit in settings" }), "unknown");
+  assert.equal(classifyFailure({ status: 401, text: "Quota exhausted" }), "billing_or_auth");
+  const window = trainingWindow("opencode:zen");
+  const samples = learningSamples(store.index(), { poolId: window.pool, rule: window.rule, windowId: window.id, now: day0 + 3 * DAY });
+  assert.equal(samples[0].eligible, false);
+  assert.match(samples[0].exclusionReason, /shorter window/);
+});
+
+test("recent capacity still learns after more than 800 days of saved history", async (t) => {
+  const { store, collector } = await fixture(t);
+  collector.seedBaseline(day0);
+  collector.recordRun(run("first-ever", day0 + 100));
+  collector.recordRun(exhausted("recent", day0 + 900 * DAY + 100));
+  const quota = decorateQuota({ connector: "opencode", status: "unavailable", windows: [] }, store.index(), day0 + 901 * DAY);
+  assert.equal(quota.learning[0].samples, 1);
+});
+
+test("history includes unreported runs, hourly buckets and every page after the first thousand rows", async (t) => {
+  const { store, collector } = await fixture(t);
+  collector.recordRun(run("no-report", day0, { usage: {}, events: [] }));
+  const template = store.index().runs.get("no-report");
+  store.append(Array.from({ length: 1002 }, (_, n) => ({ ...template, id: `history${n}`, model: `model-${n}` })));
+  const first = dailyRollup(store.index(), { limit: 1000, granularity: "hour" }, "UTC");
+  const second = dailyRollup(store.index(), { limit: 1000, offset: 1000, granularity: "hour" }, "UTC");
+  assert.equal(first.length, 1000);
+  assert.equal(second.length, 3);
+  assert.equal(first[0].bucketAt, day0);
+  assert.equal([...first, ...second].reduce((sum, row) => sum + row.runs, 0), 1003);
+  assert.equal(new Set([...first, ...second].map((row) => row.model)).size, 1003);
+  assert.equal(rollupCsv([...first, ...second]).trim().split("\n").length, 1004);
+});
+
+test("manual Freebuff handoffs persist without inventing token telemetry or double-counting replay", async (t) => {
+  const { store, collector } = await fixture(t);
+  const workflow = { id: "workflow", definition: { steps: [{ id: "worker", kind: "agent", providerId: "freebuff", model: "m" }] },
+    steps: [{ stepId: "worker", status: "completed", startedAt: iso(day0), finishedAt: iso(day0 + 1000) }] };
+  collector.recordWorkflow(workflow);
+  collector.recordWorkflow(workflow);
+  const history = collector.history({});
+  assert.equal(history.length, 1);
+  assert.equal(history[0].connector, "freebuff");
+  assert.equal(history[0].runs, 1);
+  assert.equal(history[0].input, undefined);
+  assert.equal(store.index().usage.length, 0);
+});
+
+test("flush reports disk failure and a later write recovers all in-memory records", async (t) => {
+  t.mock.method(console, "error", () => {});
+  const { directory, store } = await fixture(t);
+  const blocker = join(directory, "blocker");
+  await writeFile(blocker, "file, not a directory");
+  let path = join(blocker, "journal.jsonl");
+  const failing = createUsageStore(() => path, () => join(directory, "backups"));
+  failing.append([{ kind: "meta", id: "first", at: day0 }]);
+  await assert.rejects(failing.flush());
+  path = join(directory, "recovered.jsonl");
+  failing.append([{ kind: "meta", id: "second", at: day0 }]);
+  await failing.flush();
+  const restored = createUsageStore(() => path, () => join(directory, "backups"));
+  await restored.load();
+  assert.equal(restored.size(), 2);
+  await store.flush();
 });
