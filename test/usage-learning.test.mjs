@@ -37,6 +37,12 @@ test("failures are classified so only confirmed personal exhaustion can train ca
   }
 });
 
+test("a rate-limit message is not mistaken for exhausted quota", () => {
+  assert.equal(classifyFailure({ status: 429, text: "Rate limit reached for requests" }), "request_rate_limited");
+  assert.equal(classifyFailure({ text: "Rate limit reached for gpt-x in organization" }), "request_rate_limited");
+  assert.equal(classifyFailure({ text: "Limit reached for your account credits" }), "quota_exhausted");
+});
+
 test("the plan's illustrative example: three exhausted days and 600K consumed is about 69% remaining", () => {
   const now = day0 + 10 * DAY;
   const samples = [1.8, 2.1, 2.0].map((value, index) => sample(`s${index}`, value * M, day0 + index * DAY));

@@ -1,8 +1,8 @@
 # Honeycomb ranked routing and MCP — progress log
 
 Working log for `docs/` plan "Honeycomb: Ranked Model Routing and MCP Implementation Plan".
-Branch `codex/ranked-model-routing-mcp`, created from `dev`. Nothing is pushed, merged or
-published; those stay with the owner.
+Branch `codex/ranked-model-routing-mcp`, created from `dev`. It is pushed to origin at the
+owner's request, for review. Nothing is merged or published; those stay with the owner.
 
 ## Environment limits (this run)
 
@@ -63,13 +63,93 @@ published; those stay with the owner.
 
 | # | Commit | Status |
 |---|--------|--------|
-| 01 | docs: record routing and MCP implementation baseline | Written, not yet committed (hash recorded after commit) |
+| 01 | docs: record routing and MCP implementation baseline | Committed as `d8eb06f` (docs only; no test run, nothing pushed) |
 | 02 | fix: make reviewed worktree apply reliable on Windows | Not started. Blocked: cannot reproduce or run tests without a shell or a pushed CI run |
-| 03–24 | see the plan | Not started |
+| 03 | feat: define versioned model routes and routing policies | Source-reviewed; commit made with this log entry. Tests written, NOT RUN |
+| 04 | feat: build a provider and model route registry | Source-reviewed; commit made with this log entry. Tests written, NOT RUN |
+| 07 | feat: explain deterministic ranked route selection | Source-reviewed; commit made with this log entry. Tests written, NOT RUN |
+| 08 | feat: classify route failures and bounded retries | Source-reviewed; commit made with this log entry. Tests written, NOT RUN. Call site not yet wired |
+| 05, 06, 09–24 | see the plan | Not started. 05 and 06 need the settings store and quota code, which are not yet read |
 
 Commit 02 is blocked on reproduction. The plan requires reproducing the apply failure in
 temporary repositories before choosing a fix. Without a shell or CI, a fix would be a guess,
 and the plan forbids committing one.
+
+### Commit 03 — versioned route and policy types
+
+- Added `src/shared/model-routes.ts`: exact and dynamic route kinds, capability flags (unknown
+  flags rejected, missing ones false), billing (missing is `unknown`), provenance, opaque
+  account references, and secret rejection by field name and by value pattern. A dynamic route
+  cannot carry a canonical model. Route lists reject duplicate IDs.
+- Added `src/shared/routing-policy.ts`: schema version 1, revision, ordered worker and
+  coordinator route IDs, fallback mode (same-model, cross-model, smart), allowed billing, and
+  budgets with bounded values. The new-policy default is opt-in: same-model, free and included
+  billing only, and no routes.
+- Added `test/routing-policy.test.mjs`. Verification: source review only. Typecheck and tests
+  are NOT RUN (no shell). The expected messages in the tests were checked against the parser
+  source by reading, not by execution.
+- Not yet wired to settings, the registry or the resolver. Those are Commits 04, 05 and 07.
+
+### Commit 04 — provider and model route registry
+
+- Added `src/service/route-registry.ts`: `buildRouteRegistry` turns connector catalogs into
+  `ModelRoute` entries keyed by connector, backend, account and model. The same label from two
+  connectors stays two routes. Dynamic routers are marked from an explicit list and keep their
+  identity. Billing is `free` or `metered` only from a published price; otherwise `unknown`.
+  A model listed twice, or with an invalid ID, is skipped with a reason rather than merged.
+- A route missing from a refreshed catalog is kept with status `vanished` and its last-seen
+  time. Routes of a connector that was not refreshed are carried over unchanged.
+- Added `test/route-registry.test.mjs` (9 cases). Verification: source review and reading
+  each expectation against the code path. Typecheck and tests are NOT RUN.
+- Open for Commit 07: the registry labels vanished and unavailable routes, but it does not
+  itself block launches. The resolver must refuse any route that is not `available` and
+  `exact`. That is not yet enforced anywhere.
+- Not done in this commit: the per-connector adapters in `src/providers/*-models.ts` are not
+  changed. The registry takes their output as input, so they need no change for it to work.
+
+### Commit 07 — deterministic ranked route selection
+
+- Added `src/service/route-selection.ts`: `resolveRoute` walks a saved worker or coordinator
+  chain in order. The first eligible route is selected, later eligible routes are fallbacks,
+  and every other route has a skip reason. Smart mode returns `deferredToSmart` and no
+  decisions, because its ranking needs live catalogs that this pure resolver does not have.
+- Hard checks run before order: registry presence, vanished and unavailable status, blocks
+  (for example, shared quota), billing permitted by the policy, a requested exact model
+  (dynamic routers never satisfy it), required capabilities, and coordinator use. Priority
+  never overrides these.
+- Same-model fallback accepts a route only if its model or verified canonical ID matches the
+  selected route. A dynamic router can neither anchor nor join that chain.
+- Added `test/route-selection.test.mjs` (16 cases). Verification: source review, with each
+  expectation read against the code path. Typecheck and tests are NOT RUN.
+- Not done: the preview UI and the execution call sites that use `resolveRoute` are not
+  wired yet (Commits 10 and 14). Nothing calls this module at runtime.
+- Commit 04's open item is still open. The resolver rejects vanished and unavailable routes
+  here, so the launch path must call this resolver rather than read the chain directly.
+
+### Commit 08 — failure classification and bounded retries
+
+- Added `src/shared/route-failures.ts`: `decideFailure` maps a classified failure to one action.
+  Quota exhaustion blocks the pool and rotates. A throttle or capacity failure retries the same
+  route with bounded backoff, honoring a sane Retry-After (capped at 15 minutes, and at most
+  2 minutes of wait). When the transient-retry budget is spent it rotates that route only.
+  Authentication asks for a reconnect. A timeout stops and never consumes quota. A cancel stops.
+  An unknown failure stops and does not rotate.
+- Tightened the quota pattern in `src/shared/capacity-learning.ts`. The bare phrase
+  "limit reached for" was classed as quota exhaustion, so a 429 rate-limit message could
+  have been mistaken for a spent pool. The phrase now needs account, plan, credits, quota or
+  tokens after it, and "rate limit reached" is excluded by a lookbehind.
+- Added regression cases to `test/usage-learning.test.mjs`, and `test/route-failures.test.mjs`
+  (10 cases). Verification: source review, with each expectation traced by hand through the
+  regex and the decision function. Typecheck and tests are NOT RUN.
+- Known gap, not fixed: "Rate limit reached for your account credits" is treated as a rate
+  limit. If a provider reports real credit exhaustion in that wording, the route would retry
+  and rotate alone, and the pool would not be blocked for its sibling routes. Confirm the
+  provider's exact wording before relying on pool-wide blocking.
+- Not done in this commit, as the plan's Files list says: provider decoders and the call
+  site in `src/service/smart-workflow.ts` still use the old text matching (`QUOTA_ERROR`,
+  `RUNTIME_LIMIT_ERROR`). Nothing calls `decideFailure` yet. Switching the call site means
+  changing a 920-line workflow loop that has tests I cannot run here, so it is deferred to the
+  commit that wires the handoff (Commit 09) and to a shell-enabled run.
 
 ## Decisions
 
