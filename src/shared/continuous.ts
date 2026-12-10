@@ -124,6 +124,34 @@ function finite(value: unknown, fallback: number, minimum = 0) {
   return Number.isFinite(value) && (value as number) >= minimum ? value as number : fallback;
 }
 
+/**
+ * A saved budget is data, not a promise. A corrupt value falls back to the default limit instead of
+ * vanishing, because a missing limit would let a restored job run without any bound.
+ */
+function normalizeBudget(value: unknown): ContinuousBudget {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return {};
+  const raw = value as Record<string, unknown>;
+  // An absent field stays absent. An invalid field falls back to the default limit.
+  const amount = (key: string, maximum: number, integer: boolean, fallback?: number) => {
+    const entry = raw[key];
+    if (entry === undefined) return undefined;
+    return typeof entry === "number" && Number.isFinite(entry) && entry > 0 && entry <= maximum && (!integer || Number.isInteger(entry))
+      ? entry : fallback;
+  };
+  const budget: ContinuousBudget = {};
+  const attempts = amount("maxWorkerAttempts", 200, true, DEFAULT_CONTINUOUS_BUDGET.maxWorkerAttempts);
+  if (attempts !== undefined) budget.maxWorkerAttempts = attempts;
+  const elapsed = amount("maxElapsedMs", 7 * 24 * 60 * 60_000, true, DEFAULT_CONTINUOUS_BUDGET.maxElapsedMs);
+  if (elapsed !== undefined) budget.maxElapsedMs = elapsed;
+  const failures = amount("maxConsecutiveFailures", 20, true, DEFAULT_CONTINUOUS_BUDGET.maxConsecutiveFailures);
+  if (failures !== undefined) budget.maxConsecutiveFailures = failures;
+  const usd = amount("maxUsd", 1_000_000, false);
+  if (usd !== undefined) budget.maxUsd = usd;
+  const tokens = amount("maxTokens", 1_000_000_000_000, true);
+  if (tokens !== undefined) budget.maxTokens = tokens;
+  return budget;
+}
+
 /** Restores a saved job without trusting fields from an older or edited record. */
 export function normalizeContinuousJob(value: unknown): ContinuousJob | undefined {
   if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
@@ -146,7 +174,7 @@ export function normalizeContinuousJob(value: unknown): ContinuousJob | undefine
     }];
   });
   if (!milestones.length) return undefined;
-  const budget = raw.budget && typeof raw.budget === "object" ? raw.budget : {};
+  const budget = normalizeBudget(raw.budget);
   const usage = raw.usage && typeof raw.usage === "object" ? raw.usage : undefined;
   return {
     version: CONTINUOUS_VERSION,

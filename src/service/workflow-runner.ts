@@ -38,6 +38,15 @@ function feedbackKey(runId: string, stepId: string) {
   return `${runId}:${stepId}`;
 }
 
+/**
+ * A saved human review gate holds no writer, so it can wait for its decision again after a restart.
+ * An automatic judge gate and a Freebuff handoff are not resumable here.
+ */
+function resumableGate(run: WorkflowRun): boolean {
+  const step = run.definition.steps[run.currentIndex];
+  return step?.kind === "gate" && !step.judgeStepId && run.steps[run.currentIndex]?.status === "waiting";
+}
+
 export function createWorkflowRunner(options: {
   runs: WorkflowRunService;
   save?: (runs: readonly WorkflowRun[]) => void;
@@ -434,10 +443,19 @@ export function createWorkflowRunner(options: {
     },
     /** Keep the previous session's record without pretending it is still running. */
     restore(saved: readonly WorkflowRun[]) {
-      for (const run of saved) for (const step of run.steps) restoreUsageClock(step);
-      for (const run of saved) {
-        if (!run || typeof run !== "object") continue;
+      // A damaged record is skipped, so one bad entry never hides the runs beside it.
+      const entries = saved.filter((run): run is WorkflowRun =>
+        Boolean(run) && typeof run === "object" && Array.isArray(run.steps) && Array.isArray(run.definition?.steps));
+      for (const run of entries) for (const step of run.steps) restoreUsageClock(step);
+      for (const run of entries) {
         if (run.status === "running" || run.status === "waiting" || run.status === "stopping") {
+          // A pending human gate waits again. It starts nothing, and only one workflow may wait at a time.
+          if (run.status === "waiting" && resumableGate(run) && !active()) {
+            run.revision++;
+            history.push(run);
+            pending.set(run.id, drive(run));
+            continue;
+          }
           run.status = "interrupted";
           run.finishedAt = new Date().toISOString();
           run.error ??= "Honeycomb closed before the workflow finished.";
