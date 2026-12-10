@@ -37,6 +37,8 @@ import type { HistoryQuery } from "../shared/usage-journal.js";
 import { createRunService } from "../service/runs.js";
 import { createSmartWorkflows } from "../service/smart-workflow.js";
 import { parseSmartSettings } from "../service/smart-routing.js";
+import { createMcpHost } from "../service/mcp-host.js";
+import { createBridgeToken, createMcpBridge, defaultBridgePath, startBridgeServer } from "../service/mcpbridge.js";
 import { guardPolicyWrite } from "../service/routing-policy-store.js";
 import { parseContinuousRequest } from "../shared/continuous.js";
 import type { SmartCatalogEntry } from "../service/smart-routing.js";
@@ -444,6 +446,60 @@ const smartWorkflows = createSmartWorkflows({
     return diff.files.length ? diff.files.slice(0, 12).map((file) => `${file.status} ${file.path}`).join(", ") : "No changes.";
   },
 });
+
+/**
+ * The MCP bridge is a thin client of this running service. Every launch goes through the same run
+ * service, and every route question through the same resolver, so the bridge never opens a second
+ * copy of the app data. The bridge stays off when its listener or token cannot be created.
+ */
+const mcpLaunches = new Map<string, { connector: string; model: string; startedAt: string }>();
+const mcpHost = createMcpHost({
+  catalog: () => smartCatalog(smartSettings).catch(() => []),
+  policy: () => smartSettings.routingPolicy,
+  launch({ project, connector, model, prompt }) {
+    if (!isCliProvider(connector)) throw new Error("The MCP route is not a CLI connector.");
+    const startedAt = new Date().toISOString();
+    const id = runs.start(project, {
+      providerId: connector, mode: "chat", prompt, ...(model ? { modelOverride: model } : {}),
+    });
+    mcpLaunches.set(id, { connector, model, startedAt });
+    return id;
+  },
+  recordFailure({ runId, connector, model, text, timedOut, cancelled }) {
+    const known = mcpLaunches.get(runId);
+    if (!known || !isCliProvider(connector)) return;
+    const at = new Date().toISOString();
+    try {
+      usageCollector.recordRun({
+        id: runId, providerId: connector, model, status: "failed",
+        startedAt: known.startedAt, finishedAt: at, usage: {},
+        events: [{ type: "error", runId, sequence: 1, at,
+          text: text ?? (timedOut ? "The run reached its time limit." : cancelled ? "The run was stopped." : "The run failed.") }],
+      });
+    } catch (error) {
+      console.error("Could not journal the MCP failure", error);
+    }
+  },
+});
+let mcpBridge: { close: () => Promise<void> } | undefined;
+
+async function startMcpBridge() {
+  if (mcpBridge) return;
+  try {
+    const endpoint = { path: defaultBridgePath(), token: createBridgeToken() };
+    const tokenFile = join(app.getPath("userData"), "mcp-token");
+    mcpBridge = await startBridgeServer({
+      bridge: createMcpBridge({ host: mcpHost, allowedProjects: () => projects.map((project) => project.path) }),
+      endpoint,
+    });
+    await mkdir(app.getPath("userData"), { recursive: true });
+    await writeFile(tokenFile, `${endpoint.token}\n`, { mode: 0o600 });
+    console.error(`Honeycomb MCP bridge is listening on ${endpoint.path}. Token file: ${tokenFile}`);
+  } catch (error) {
+    mcpBridge = undefined;
+    console.error("Could not start the MCP bridge", error);
+  }
+}
 
 function workflowIsBusy() {
   return workflowRuns.hasActiveRun() || smartWorkflows.busy() || graphExecutions.hasActive();
@@ -1752,6 +1808,7 @@ app.whenReady().then(async () => {
   session.defaultSession.setPermissionCheckHandler(() => false);
   serveRenderer();
   registerHandlers();
+  void startMcpBridge();
   createWindow();
   app.on("activate", () => {
     if (!mainWindow && !resetting && !quitting) createWindow();
@@ -1775,6 +1832,7 @@ app.on("before-quit", (event) => {
     connectorSetup.closeAll();
     freebuffSessions.closeAll();
     freebuffHelper.close();
+    await mcpBridge?.close().catch(() => undefined);
     await Promise.allSettled([workflowRuns.shutdown(), smartWorkflows.shutdown(), graphExecutions.shutdown()]);
     await Promise.allSettled([runs.shutdown(), ...connectorJobs, ...graphJobs]);
     await Promise.allSettled([workspace.flush(), workflowRunStore.flush(), smartRunStore.flush(), usageLedger.flush(), usageStore.flush(), settingsWrites]);
