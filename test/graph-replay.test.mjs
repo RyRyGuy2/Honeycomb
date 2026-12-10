@@ -51,7 +51,8 @@ test("an earlier revision leaves out everything recorded after it", () => {
   const frame = graphReplay(execution(), 2);
   assert.equal(frame.revision, 2);
   assert.deepEqual(frame.events.map((event) => event.id), ["event-1", "event-2"]);
-  assert.deepEqual(frame.messages.map((message) => message.id), ["message-1"]);
+  // message-1 is created at minute 6, after the revision-2 cutoff at minute 5.
+  assert.deepEqual(frame.messages, []);
   assert.deepEqual(frame.approvals, []);
   assert.deepEqual(frame.attempts.map((attempt) => attempt.id), ["attempt-1"]);
   assert.equal(frame.at, frame.events.at(-1).at);
