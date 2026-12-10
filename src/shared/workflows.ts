@@ -265,6 +265,48 @@ function buildHoneycombSteps(withContribution: boolean): WorkflowStep[] {
 }
 
 /**
+ * The shortest ranked template: one editing build step, then one read-only review of that build.
+ * Both steps leave their model empty, so the saved routing policy chooses the route when the
+ * workflow runs. It has no gate, because the schema only allows a gate after its judge step and
+ * this template must keep exactly two steps. Nothing here applies a diff.
+ */
+function buildReviewSteps(): WorkflowStep[] {
+  const build: WorkflowAgentStep = {
+    id: "build",
+    kind: "agent",
+    title: "Build — Code worker",
+    providerId: "opencode",
+    model: "",
+    effort: "",
+    mode: "code",
+    edit: true,
+    prompt: "Complete the requested change in this worktree. Inspect the actual files before you edit, keep "
+      + "unrelated changes out, and run the focused tests. Report the files you changed and the exact test "
+      + "results you observed. If the work cannot be finished safely, stop and explain what remains.",
+    inputs: [],
+    output: "build",
+    timeoutMs: 15 * 60_000,
+  };
+  const review: WorkflowAgentStep = {
+    id: "review",
+    kind: "agent",
+    title: "Review — Chat worker",
+    providerId: "codex",
+    model: "",
+    effort: "",
+    mode: "chat",
+    edit: false,
+    prompt: "Review the build result and the worktree diff. Read the changed files instead of trusting the "
+      + "summary. Report defects, missing acceptance criteria and specific fixes. You cannot edit files, and "
+      + "the diff is never applied for you.",
+    inputs: ["build"],
+    output: "review",
+    timeoutMs: 10 * 60_000,
+  };
+  return [build, review];
+}
+
+/**
  * Built-in templates that are valid against the current workflow schema. They are offered
  * as templates, not saved automatically, so the owner keeps control of their workflow list.
  */
@@ -281,6 +323,12 @@ export function builtinWorkflows(): WorkflowDefinition[] {
       name: "Build Honeycomb (no Freebuff)",
       description: "The same reviewed milestone loop without the manual Freebuff contribution step.",
       steps: buildHoneycombSteps(false),
+    },
+    {
+      id: "ranked-build-review",
+      name: "Ranked build and review",
+      description: "One Code worker that edits the worktree, then one Chat worker that reviews it. Models stay empty, so the saved route order chooses them. The review never applies the diff.",
+      steps: buildReviewSteps(),
     },
   ];
 }
