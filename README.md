@@ -104,7 +104,7 @@ Workflows offers three templates under **Templates**: **Build Honeycomb** plans 
 
 ### Connect an MCP client
 
-Honeycomb runs a local MCP server over stdio. It lists routes, selects a route through the same resolver the app uses, scopes a project, starts a run, and reports a failure. The app writes its bridge token to `mcp-token` in its app-data folder. The server entry point is `dist/mcp/server.js` after `npm run build`. See [MCP setup](docs/mcp-setup.md). Freebuff stays a manual handoff; the reasons are in the [Freebuff MCP decision](docs/freebuff-mcp-decision.md).
+Honeycomb runs a local MCP server over stdio in front of a per-user background runtime. The runtime owns durable runs, plans, assignments, leases, worker credentials and worktrees, so accepted work continues after the MCP client or the desktop window exits. The adapter needs no token: it starts the runtime or attaches to it and reads the runtime owner credential. Clients can list routes, scope a project, start a run, read or cancel it, and register as an external worker to claim, checkpoint and submit assignments. The entry point is `dist/mcp/server.js` after `npm run build`. The default data folder is `%APPDATA%\Honeycomb\runtime` on Windows. See [MCP setup](docs/mcp-setup.md) and [background runtime](docs/runtime.md). Freebuff stays a manual handoff; the reasons are in the [Freebuff MCP decision](docs/freebuff-mcp-decision.md).
 
 ### Chat connectors
 
@@ -153,6 +153,7 @@ These builds are unsigned. Windows may show an unknown-publisher warning. Code s
 | `src/main` | Electron window, native folder picker, and IPC bridge |
 | `src/renderer` | Chats, Workflows, and Connectors |
 | `src/service` | Run lifecycle, event history, and subprocess supervision |
+| `src/runtime` | Background runtime: durable store, IPC, executor, launcher and recovery |
 | `src/providers` | CLI detection and provider-specific invocation and event decoding |
 | `src/shared` | Types for the desktop bridge, providers, and runs |
 

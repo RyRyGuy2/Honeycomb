@@ -1,100 +1,119 @@
 # Honeycomb MCP setup
 
-Honeycomb exposes one stdio MCP server. It is a client of the running Honeycomb app: it never
-opens its own copy of the run store, the worktree leases or the usage ledger. Every request goes
-to the app's per-user local endpoint.
+Honeycomb exposes a stdio MCP server in front of the per-user Honeycomb runtime. The adapter holds
+no job state. It connects to the runtime over an authenticated local pipe, and the runtime keeps
+accepted work when the adapter or the desktop window exits.
+
+The runtime uses the same run service, provider adapters and worktree manager as the desktop. It is
+not a second provider implementation.
 
 ## Build first
 
     npm run build
 
-The entry point is `dist/mcp/server.js`. It needs no Electron and it is safe to start as a plain
-Node program. Protocol messages use stdout only; every diagnostic goes to stderr.
+The adapter entry point is `dist/mcp/server.js`. It needs no Electron and runs as a plain Node
+program. Protocol messages use stdout only; diagnostics go to stderr.
 
-## Environment
+## Start and connect
 
-| Variable | Required | Meaning |
-| --- | --- | --- |
-| `HONEYCOMB_MCP_TOKEN` | Yes | The per-user token the app issues. Without it the server exits with code 1 and a message on stderr. |
-| `HONEYCOMB_MCP_ENDPOINT` | No | The per-user endpoint path. Defaults to the named pipe `\\.\pipe\honeycomb-mcp-<hash>` on Windows, or a socket in the temp folder elsewhere. |
-| `HONEYCOMB_MCP_OWNER` | No | The owner ID the app uses for this client. Defaults to `local-user`. |
+There is no token to copy. On first use the adapter starts the runtime. The runtime creates an
+owner credential in its data folder and the adapter reads it there.
 
-The app starts the bridge when it opens. It writes the token to `mcp-token` in its app-data
-folder, and it prints the endpoint path to stderr. Copy the token from that file into the
-client's environment. The bridge stays off when its listener or token cannot be created; the
-app log then says so.
+Default data folder on Windows: `%APPDATA%\Honeycomb\runtime`.
 
-A restart keeps the same token, so you configure the client once. Delete `mcp-token` while the
-app is closed to force a new token, then update the client.
+Optional environment variables:
 
-Keep the token out of files you commit. Pass it through the client's environment setting.
+| Variable | Meaning |
+| --- | --- |
+| `HONEYCOMB_RUNTIME_DATA_DIR` | Use a different runtime data folder. The adapter and runtime must use the same value. |
+| `HONEYCOMB_MCP_TOKEN` | A worker or owner token for a specific session. If it is not valid for this runtime, the adapter ignores it and uses the runtime owner token. |
 
-## Tools
-
-| Tool | Arguments | Result |
-| --- | --- | --- |
-| `list_routes` | none | Every route the app knows, with availability and billing. |
-| `select_route` | `model?`, `needs?` | The route the saved policy would run. An exact model is binding. |
-| `scope_project` | `path` | An opaque project ID for `start_run`. A folder outside the owner's allowed folders is refused. |
-| `start_run` | `projectId`, `routeId`, `prompt`, `requestId` | A run. The same `requestId` returns the same run and never launches twice. |
-| `report_failure` | `runId`, `text?`, `status?`, `cancelled?`, `timedOut?` | The failure decision the app recorded. |
-
-Call `scope_project` before `start_run`. Reuse the same `requestId` on every retry.
+An old `HONEYCOMB_MCP_TOKEN` from the retired app-hosted bridge is safe to leave in place: the
+adapter warns and falls back. You can also remove it.
 
 ## Codex
 
-Checked on this machine against `codex-cli 0.172.0`. The installed CLI has `codex mcp add` with
-the options `--url`, `--env KEY=VALUE` and `--` before the launch command:
+Checked on this machine with `codex-cli 0.172.0`:
 
-    codex mcp add honeycomb ^
-      --env HONEYCOMB_MCP_TOKEN=<token> ^
-      -- node "C:\path\to\Honeycomb\dist\mcp\server.js"
+    codex mcp add honeycomb -- node "C:\path\to\Honeycomb\dist\mcp\server.js"
 
-Repeat `--env` for each extra variable. Then check the entry with `codex mcp list`.
+For a non-default data folder, add `--env HONEYCOMB_RUNTIME_DATA_DIR=C:\path\to\runtime`. Check the
+entry with `codex mcp get honeycomb`.
 
-The removed `codex mcp-server` command is not used anywhere in this project.
+`codex mcp add` merges with an existing entry of the same name. If an old `honeycomb` entry still
+carries `HONEYCOMB_MCP_TOKEN`, either update that value or remove the token so the runtime file is
+used.
 
-Codex asks for approval before a tool that starts or reports work (`start_run`,
-`report_failure`). The read tools (`list_routes`, `select_route`, `scope_project`) run without a
-prompt, because the server marks them read-only. In `codex exec` nobody can answer an approval
-prompt, so a run start fails with "MCP tool call requires approval". Use the interactive CLI and
-accept the prompt, or pass `--approve-for-me`.
+Codex asks for approval before tools that change state. In `codex exec` nobody can answer, so pass
+`--approve-for-me`, or use the interactive CLI and approve. Read tools run without a prompt.
 
 ## Claude Code
 
-The Claude Code CLI was not installed on this machine, so no command was run and no flag is
-recorded here as verified. Give the client the values it needs for a stdio server:
+The Claude Code CLI was not installed on this machine, so its command is not verified here. Add a
+stdio server with command `node`, the absolute path to `dist/mcp/server.js`, and no required
+environment. Check `claude mcp add --help` for your installed version.
 
-- command: `node`
-- argument: the absolute path to `dist/mcp/server.js`
-- environment: `HONEYCOMB_MCP_TOKEN`, and `HONEYCOMB_MCP_ENDPOINT` if the app printed one
+## Tools
 
-Check the `claude mcp add` syntax against the installed version with `claude mcp add --help`
-before you write a snippet.
+| Tool | Purpose |
+| --- | --- |
+| `list_routes` | Connector and model routes the saved configuration permits. |
+| `select_route` | The route the saved policy would choose. An exact model is binding. |
+| `scope_project` | Validate an allowed project folder and return an opaque project ID. |
+| `start_run` | Persist and accept a run, then return `runId`, `status` and `runUrl` promptly. |
+| `get_run` | Read one run or the latest accessible run, with bounded events and artifacts. |
+| `cancel_run` | Persist cancellation and stop native work. Saved worktrees stay. |
+| `register_worker` | Register an external session for one project and get a scoped worker token. |
+| `claim_assignment` | Atomically claim one assignment with a lease and accept the criteria. |
+| `checkpoint_assignment` | Save progress or artifact references and renew the lease. |
+| `submit_result` | Report completion, failure or release with lease fencing. |
+| `report_failure` | Record observed failure text without changing run state. Kept for old clients. |
 
-## Safety
+Rules that clients must follow:
 
-- The launch command needs no shell. A project path with spaces is quoted by the client, not by
-  a command line.
-- Project IDs are opaque and bound to the owner that scoped them.
-- A secret-looking field in any request is refused by name.
-- Nothing here starts a second writer for one worktree. Stop the old run first.
+- Call `scope_project` before `start_run`.
+- Reuse the same `requestId` on every retry. A reused ID with different input is a conflict.
+- A claim can return no work. Use the returned `retryAfterMs`; do not poll without a delay.
+- Keep the lease token and generation from the claim. A stale submission is refused, and its result
+  is kept as an artifact.
+- Do not put provider API keys or other secrets in tool arguments. The runtime refuses
+  secret-looking fields by name.
 
-## Live smoke results
+## Runtime lifetime
 
-Checked on 2026-12-10 against the running app and `codex-cli 0.172.0`:
+`start_run` persists the run before it returns. Planning and execution continue in the runtime, so
+the MCP client may exit. On Windows the adapter starts the runtime through the WMI provider when it
+can, so a host that kills its process tree does not stop accepted work. A normal detached start is
+the fallback.
 
-- `codex mcp add` wrote the entry, and `codex mcp get honeycomb` shows it.
-- A plain stdio client listed all five tools and read the routes.
-- Codex called `list_routes` with no approval prompt and printed three route IDs.
-- Codex called `scope_project` and `start_run` with `--approve-for-me`. The run finished in the
-  app with status `completed`.
-- A second call with the same `requestId`, from a new Codex session, returned the same run ID
-  and started no new run.
-- A restart of the app kept the same token, so the Codex entry stayed valid.
+To retrieve work from a new session, call `get_run` with `latest: true` or with the earlier `runId`.
+Use the `runUrl`, `honeycomb://runs/<id>`, to open the same run in the desktop.
 
-Under `codex exec` with the default approval policy, `start_run` fails with "MCP tool call
-requires approval". The read tools work there, and the run starts with `--approve-for-me`.
-Codex also waits for stdin when it is a pipe; add `< /dev/null` to a scripted `codex exec`.
+### Verified host behavior
 
-Not checked: Claude Code, and any provider account beyond the local Codex login.
+Checked on 2026-12-10:
+
+- `codex-cli 0.172.0` called `list_routes`, `scope_project`, `start_run` and `get_run` over stdio.
+  `start_run` returned a queued run at once.
+- Codex exited while the run was planning. The runtime stayed alive, completed the native Codex
+  worker, and a new client read status `completed` with result `Reply READY: READY`.
+- The runtime survived `taskkill /T /F` on a test host that had started it. This is covered by
+  `test/runtime.test.mjs`.
+
+Not checked: Claude Code, the Freebuff desktop MCP client, and provider accounts other than the
+local Codex login.
+
+## Files and logs
+
+| Path | Meaning |
+| --- | --- |
+| `runtime.db` | Canonical runs, plans, assignments, attempts, leases, events, workers and artifacts. |
+| `owner-token` | Per-user owner credential. Keep it private. |
+| `config.json` | Allowed projects, connectors, routes, budgets and concurrency limits. |
+| `runtime.log` | Runtime events and failures. |
+| `runtime-start.log` | Early startup output, including the outside-tree start. |
+| `runtime.json` | PID and endpoint of the live runtime. |
+| `worktrees/` | Worktrees owned by runtime attempts. |
+
+Do not commit the data folder or tokens. Removing the data folder deletes durable history and
+worktree ownership records.

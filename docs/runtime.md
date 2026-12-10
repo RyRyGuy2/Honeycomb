@@ -1,0 +1,136 @@
+# Background runtime
+
+The Honeycomb runtime is a per-user background process. It owns durable jobs, plans, assignments,
+attempts, events, leases, workers, routing budgets and worktrees. The desktop and MCP adapter read
+and change that state only through an authenticated local endpoint.
+
+The runtime is not an Electron window. It creates no window, imports no Electron API, and keeps
+working after the desktop window or MCP adapter exits.
+
+## Processes
+
+| Process | Role |
+| --- | --- |
+| Desktop | Shows canonical runtime state, sends cancel requests, handles deep links and notifications. |
+| MCP adapter (`dist/mcp/server.js`) | Speaks MCP over stdio, calls the runtime, and never stores job state. |
+| Runtime (`dist/runtime/main.js`) | Single writer for one data folder. Plans, dispatches, executes and recovers runs. |
+| Native worker | The existing provider CLI, started by the runtime through the existing connector code. |
+| External worker | A client that registers, claims, checkpoints and submits over MCP. |
+
+`ensureRuntime()` first pings the endpoint. If no runtime answers, callers take an atomic
+`start.lock` folder, start the runtime, and wait for `owner-token` plus a successful ping. A
+`runtime.owner` lock inside the runtime makes a second copy exit at once. Concurrent desktop and
+adapter starts therefore yield one owner.
+
+On Windows the launcher starts the runtime through the WMI provider when possible. That process is
+not a child of the caller, so a host that kills its process tree on exit cannot also kill accepted
+work. If WMI is unavailable, the launcher uses a normal detached spawn.
+
+A packaged desktop starts the runtime with its own executable and `ELECTRON_RUN_AS_NODE=1`. It does
+not need a global Node installation.
+
+## Storage
+
+The runtime uses SQLite through the built-in `node:sqlite` module. No new native dependency is
+required. Writes use `BEGIN IMMEDIATE` transactions with WAL journaling.
+
+| Table group | Content |
+| --- | --- |
+| Runs and events | Goal, status, reason, summary, result, ordered events, cancellation intent. |
+| Plans and assignments | Ordered assignments, capabilities, dependencies, connector/model route, acceptance criteria. |
+| Attempts and leases | Generation, worker, lease token hash, deadline, checkpoints, late results. |
+| Workers and credentials | Owner and worker token hashes, scoped project and capabilities. |
+| Artifacts | Result and progress references, including results from stale attempts. |
+
+The database is the canonical state. The desktop does not keep a second copy of run state.
+
+## Acceptance and dedupe
+
+`start_run` writes the run, its first event and its dedupe record in one transaction before it
+answers. The call then returns `runId`, status and `runUrl` promptly.
+
+The dedupe key comes from the authenticated owner and the request ID. Reusing the same request ID
+with the same input returns the same run and does not start a second one. Reusing it with different
+input returns a conflict.
+
+`start_run`, `claim_assignment` and `submit_result` are separate calls. A client can start work,
+exit, and let an external worker claim it later.
+
+## Planning, native work and routes
+
+A native coordinator plans the goal. The runtime saves the plan, then dispatches eligible
+assignments. Routing, provider budgets and concurrency limits come from the saved configuration
+and the existing run service.
+
+Native execution reuses `createRunService` and the existing provider adapters. Edits use the
+existing worktree manager. The runtime does not add a parallel provider or orchestrator.
+
+## External workers
+
+`register_worker` returns a `workerId` and a credential scoped to one project and its capabilities.
+A worker credential can read accessible runs, claim work, checkpoint and submit. It cannot start
+runs or cancel them.
+
+A claim takes one eligible assignment and creates an attempt with a lease token and generation.
+An empty claim returns `retryAfterMs`. A short `waitMs` can be used instead of tight polling.
+
+`checkpoint_assignment` renews the lease and saves progress. `submit_result` is idempotent for the
+same attempt. A stale generation or lease token is refused, and the submitted text is kept as an
+artifact so useful work is not lost.
+
+Reassignment creates a new attempt and a new worktree. Results from the old attempt stay readable.
+
+## Cancellation and recovery
+
+`cancel_run` persists cancellation intent before it stops native work. Saved worktrees and
+artifacts remain.
+
+On startup the runtime reconciles state:
+
+- Runs that were active are marked interrupted with a reason.
+- Expired leases are released for reassignment.
+- A late result is kept as an artifact, never applied as the current result.
+
+Lease expiry also runs every ten seconds while the runtime is live. One runtime owns a data folder,
+so there is no competing writer.
+
+## Desktop integration
+
+The desktop starts or attaches to the runtime at launch and syncs its `config.json` into the
+runtime data folder. It reads canonical run state through IPC, shows the latest run in a dialog, and
+opens `honeycomb://runs/<id>` for a run link. Completion notifications are best effort.
+
+Closing the desktop window quits the desktop process only. The runtime keeps accepted work.
+
+## Credentials
+
+The runtime creates a random owner token and stores only its SHA-256 hash. Worker credentials are
+also stored as hashes and are scoped. The IPC listener accepts no owner string from the caller; the
+owner comes from the credential record.
+
+Provider secrets are never sent to MCP clients. Tool arguments with secret-looking field names are
+refused. Extra owner tokens can be supplied for tests through
+`HONEYCOMB_RUNTIME_OWNER_TOKENS`.
+
+## Tests
+
+`test/runtime.test.mjs` covers real subprocess and IPC behavior:
+
+- Persistence before acknowledgement and restart recovery.
+- Client exit and reattach, plus host process-tree kill.
+- Cross-owner denial and worker scoping.
+- Lease renewal, expiry, stale submissions and retained late results.
+- Replacement attempts with separate worktrees.
+- Budget waiting, cancellation, single ownership and deep-link parsing.
+
+Deterministic runs use `HONEYCOMB_RUNTIME_EXECUTOR=fixture`. A live Codex run is not part of the
+automated suite because it needs the signed-in CLI.
+
+## Limitations
+
+- Network access to the runtime is not offered. The endpoint is local and per user.
+- Reassignment relies on the runtime being alive. If the whole process is killed by the operating
+  system, accepted work is marked interrupted on the next start; it is not resumed automatically.
+- Notifications are best effort and depend on the desktop process being open.
+- The tool routes and budgets mirror saved desktop settings; the runtime does not add new routing
+  policy of its own.
