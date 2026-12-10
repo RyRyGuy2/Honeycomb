@@ -1135,6 +1135,23 @@ textarea.workflow-input { resize: vertical; line-height: 1.5; }
   margin-left: .35rem;
 }
 
+.smart-route-policy {
+  border: 1px solid var(--border, #454545);
+  border-radius: .5rem;
+  padding: .8rem;
+  margin: .5rem 0;
+}
+
+.smart-route-policy legend {
+  padding: 0 .35rem;
+  font-weight: 600;
+}
+
+#smart-route-controls {
+  display: grid;
+  gap: .6rem;
+}
+
 .smart-usage-card {
   border: 1px solid var(--border, #454545);
   border-radius: .5rem;

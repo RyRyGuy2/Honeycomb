@@ -2,6 +2,8 @@ import type {
   Connector, ConnectorQuota, FreebuffTerminalEvent, HoneycombApi, QuotaWindow, Run, RunUsage, SmartConnector, SmartSettings,
   SmartBilling, SmartStrength, UsageBudget, WorkflowRun,
 } from "../shared/contracts.js";
+import type { RouteBilling } from "../shared/model-routes.js";
+import type { RoutingPolicy } from "../shared/routing-policy.js";
 import { addRunUsage } from "../shared/workflows.js";
 import { isCliProvider } from "../shared/editing.js";
 import { groupWorkerOptions, quotaApplies } from "../shared/provider-usage.js";
@@ -493,6 +495,129 @@ export function createSmartUi(api: HoneycombApi, sources: {
         renderSettings();
       }),
     );
+
+    // Route order: the saved policy decides the worker and the coordinator chains.
+    const saved = state.routingPolicy;
+    const ensurePolicy = (): RoutingPolicy => {
+      if (!state.routingPolicy) {
+        state.routingPolicy = {
+          schemaVersion: 1, id: "default", revision: 1, name: "Default policy",
+          workerRoutes: [], coordinatorRoutes: [], fallback: "same-model",
+          allowedBilling: ["free", "included"], budgets: { maxRouteChanges: 8, maxTransientRetries: 2 },
+        };
+      }
+      return state.routingPolicy;
+    };
+    const routeLists = () => [ensurePolicy().workerRoutes, ensurePolicy().coordinatorRoutes];
+    const fallback = node("select", undefined, "connector-input");
+    for (const [id, label] of [["same-model", "Same model only"], ["cross-model", "Any saved route"], ["smart", "Honeycomb ranking"]] as const) {
+      const option = node("option", label);
+      option.value = id;
+      fallback.append(option);
+    }
+    fallback.value = saved?.fallback ?? "same-model";
+    fallback.addEventListener("change", () => { ensurePolicy().fallback = fallback.value as RoutingPolicy["fallback"]; });
+    const allowedBilling = new Set<RouteBilling>(saved?.allowedBilling ?? ["free", "included"]);
+    const billingRow = node("div", undefined, "workflow-actions");
+    for (const billing of ["free", "included", "metered", "unknown"] as const) {
+      const input = node("input");
+      input.type = "checkbox";
+      input.checked = allowedBilling.has(billing);
+      input.addEventListener("change", () => {
+        const target = ensurePolicy();
+        const chosen = new Set(target.allowedBilling);
+        if (input.checked) chosen.add(billing); else chosen.delete(billing);
+        target.allowedBilling = (["free", "included", "metered", "unknown"] as const).filter((entry) => chosen.has(entry));
+      });
+      const label = node("label");
+      label.append(input, document.createTextNode(` ${billing}`));
+      billingRow.append(label);
+    }
+    const routes = saved?.workerRoutes ?? [];
+    const routeList = node("ol", undefined, "smart-connector-order");
+    for (const [index, routeId] of routes.entries()) {
+      const row = node("li");
+      const move = (destination: number) => {
+        for (const list of routeLists()) {
+          const from = list.indexOf(routeId);
+          if (from < 0) continue;
+          list.splice(from, 1);
+          list.splice(Math.max(0, Math.min(list.length, destination)), 0, routeId);
+        }
+        renderSettings();
+      };
+      const up = button("↑", () => move(index - 1));
+      up.setAttribute("aria-label", `Move ${routeId} up`);
+      up.disabled = index === 0;
+      const down = button("↓", () => move(index + 1));
+      down.setAttribute("aria-label", `Move ${routeId} down`);
+      down.disabled = index === routes.length - 1;
+      row.append(node("span", routeId), up, down, button("Remove", () => {
+        for (const list of routeLists()) {
+          const at = list.indexOf(routeId);
+          if (at >= 0) list.splice(at, 1);
+        }
+        renderSettings();
+      }));
+      routeList.append(row);
+    }
+    const routeConnector = node("select", undefined, "connector-input");
+    for (const id of state.order) {
+      const option = node("option", connectorNames[id]);
+      option.value = id;
+      routeConnector.append(option);
+    }
+    const routeModel = node("select", undefined, "connector-input");
+    const freebuffModel = node("input", undefined, "connector-input");
+    freebuffModel.placeholder = "Freebuff model name";
+    freebuffModel.maxLength = 200;
+    async function loadRouteModels() {
+      const id = routeConnector.value as SmartConnector;
+      freebuffModel.hidden = id !== "freebuff";
+      routeModel.hidden = id === "freebuff";
+      routeModel.replaceChildren();
+      if (id === "freebuff") return;
+      const catalog = await api.listModels(id as Exclude<SmartConnector, "freebuff">).catch(() => undefined);
+      if (id !== routeConnector.value) return;
+      routeModel.replaceChildren(...(catalog?.models.filter((entry) => entry.available) ?? []).map((entry) => {
+        const option = node("option", entry.name || entry.id);
+        option.value = entry.id;
+        return option;
+      }));
+    }
+    routeConnector.addEventListener("change", () => void loadRouteModels());
+    void loadRouteModels();
+    const addRoute = button("Add route", () => {
+      const connector = routeConnector.value as SmartConnector;
+      const model = (connector === "freebuff" ? freebuffModel.value : routeModel.value).trim();
+      const status = elem("smart-settings-status");
+      if (!model) {
+        status.textContent = "Choose a model before you add a route.";
+        return;
+      }
+      const routeId = `${connector}/${model}`;
+      if (ensurePolicy().workerRoutes.includes(routeId)) {
+        status.textContent = `${routeId} is already in the route order.`;
+        return;
+      }
+      const target = ensurePolicy();
+      target.workerRoutes = [...target.workerRoutes, routeId];
+      target.coordinatorRoutes = [...target.coordinatorRoutes, routeId];
+      status.textContent = "Route added. Save Smart settings to apply the order.";
+      renderSettings();
+    });
+    elem("smart-route-controls").replaceChildren(
+      node("p", routes.length
+        ? "Saved routes run in this order. A fallback moves to the next route when a provider fails. The same order is used for workers and the coordinator."
+        : "No routes are saved, so Smart keeps its automatic ranking. Add a route to use a fixed order.", "connector-note"),
+      field("Fallback", fallback),
+      field("Allowed billing", billingRow),
+      routeList,
+      field("Add route: connector", routeConnector),
+      field("Add route: model", routeModel),
+      freebuffModel,
+      addRoute,
+    );
   }
 
   function renderBudgets() {
@@ -961,6 +1086,12 @@ export function createSmartUi(api: HoneycombApi, sources: {
     if (!settings || settingsBusy) return;
     settingsBusy = true;
     const status = elem("smart-settings-status");
+    // The saved policy keeps a rising revision, and an empty order is not saved.
+    if (settings.routingPolicy) {
+      settings.routingPolicy = settings.routingPolicy.workerRoutes.length
+        ? { ...settings.routingPolicy, revision: settings.routingPolicy.revision + 1 }
+        : undefined;
+    }
     void api.saveSmartSettings(settings).then((saved) => {
       settings = saved;
       status.textContent = "Smart settings saved.";
