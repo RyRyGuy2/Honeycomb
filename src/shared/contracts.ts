@@ -769,6 +769,8 @@ export interface IpcCalls {
   "runtime-run": (runId?: string) => import("./runtime.js").RuntimeRunView | undefined;
   "runtime-list": () => import("./runtime.js").RuntimeRunView[];
   "runtime-cancel": (runId: string) => import("./runtime.js").RuntimeRunView | undefined;
+  "mcp-setup-status": () => import("./mcp-setup.js").McpSetupStatus;
+  "mcp-setup-codex": () => import("./mcp-setup.js").McpSetupStatus;
 }
 
 type Invoke<Channel extends keyof IpcCalls> =
@@ -887,6 +889,8 @@ export interface HoneycombApi {
   runtimeRun: Invoke<"runtime-run">;
   runtimeList: Invoke<"runtime-list">;
   runtimeCancel: Invoke<"runtime-cancel">;
+  mcpSetupStatus: Invoke<"mcp-setup-status">;
+  setupCodexMcp: Invoke<"mcp-setup-codex">;
   onRuntimeRun(callback: (event: { runId: string }) => void): () => void;
   onFreebuffTerminal(callback: (event: FreebuffTerminalEvent) => void): () => void;
   onRunChanged(callback: (run: Run) => void): () => void;

@@ -10,6 +10,7 @@ import type { Checkpoint } from "../shared/checkpoints.js";
 import { buildContinuationPacket, continuationSource } from "../shared/continuation.js";
 import type { ContinuationOptions } from "../shared/continuation.js";
 import type { AgentRunSettings } from "../shared/agent-runs.js";
+import type { McpSetupStatus } from "../shared/mcp-setup.js";
 import type { CommitSettings } from "../shared/commit-attribution.js";
 import { isCliProvider, supportsWorktreeEditing } from "../shared/editing.js";
 import { chatPresets, isChatPreset } from "../shared/chat-presets.js";
@@ -295,6 +296,7 @@ function showView(name: string) {
     smartUi.openSettings();
     loadCommitSettings();
     loadAgentRunSettings();
+    loadMcpSetup();
   }
 }
 
@@ -4296,6 +4298,63 @@ get("agent-run-settings-form", HTMLFormElement).addEventListener("submit", (even
     status.textContent = actionMessage(error, "Could not save agent run settings.");
     status.dataset.error = "true";
   }).finally(() => { agentRunSettingsBusy = false; });
+});
+let mcpSetup: McpSetupStatus | undefined;
+let mcpSetupBusy = false;
+function showMcpSetup(status: McpSetupStatus) {
+  mcpSetup = status;
+  get("mcp-runtime-status").textContent = status.runtimeRunning
+    ? `Runtime: running. Data folder: ${status.dataDir}`
+    : "Runtime: not reachable yet. Honeycomb starts it when the app opens.";
+  get("mcp-codex-status").textContent = !status.codex.found
+    ? "Codex: not found. Install the Codex CLI first."
+    : status.codex.configured
+      ? "Codex: set up. Start a new Codex session to use Honeycomb."
+      : `Codex: found, not set up yet.${status.codex.detail ? ` ${status.codex.detail}` : ""}`;
+  get("mcp-setup-codex", HTMLButtonElement).disabled = mcpSetupBusy || !status.codex.found;
+}
+function loadMcpSetup() {
+  if (mcpSetupBusy) return;
+  mcpSetupBusy = true;
+  void api.mcpSetupStatus().then(showMcpSetup)
+    .catch((error) => { get("mcp-setup-status").textContent = actionMessage(error, "Could not read MCP setup status."); })
+    .finally(() => { mcpSetupBusy = false; });
+}
+get("mcp-setup-codex", HTMLButtonElement).addEventListener("click", async (event) => {
+  if (mcpSetupBusy) return;
+  const button = event.currentTarget as HTMLButtonElement;
+  const status = get("mcp-setup-status");
+  mcpSetupBusy = true;
+  button.disabled = true;
+  button.textContent = "Setting up…";
+  status.textContent = "";
+  status.dataset.error = "false";
+  try {
+    showMcpSetup(await api.setupCodexMcp());
+    status.textContent = "Codex is set up. Start a new Codex session to use Honeycomb.";
+  } catch (error) {
+    status.textContent = actionMessage(error, "Could not set up Codex.");
+    status.dataset.error = "true";
+  } finally {
+    mcpSetupBusy = false;
+    button.textContent = "Set up Codex";
+    button.disabled = !mcpSetup?.codex.found;
+  }
+});
+get("mcp-copy-setup", HTMLButtonElement).addEventListener("click", () => {
+  const status = get("mcp-setup-status");
+  if (!mcpSetup) {
+    status.textContent = "MCP setup is not ready yet.";
+    status.dataset.error = "true";
+    return;
+  }
+  void api.copyInstallCommand(mcpSetup.setupCommand).then(() => {
+    status.textContent = "Setup command copied.";
+    status.dataset.error = "false";
+  }).catch((error) => {
+    status.textContent = actionMessage(error, "Could not copy the setup command.");
+    status.dataset.error = "true";
+  });
 });
 get("factory-reset", HTMLButtonElement).addEventListener("click", async (event) => {
   const button = event.currentTarget as HTMLButtonElement;

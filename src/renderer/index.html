@@ -497,6 +497,18 @@
           <p id="agent-run-settings-status" class="chat-status" role="status"></p>
         </form>
       </section>
+      <section class="connector-card" aria-labelledby="mcp-setup-title">
+        <h2 id="mcp-setup-title">MCP server</h2>
+        <p class="connector-note">Honeycomb starts the background runtime when the app opens. Codex and other MCP clients start the small MCP adapter, which connects to that runtime.</p>
+        <p class="connector-note" id="mcp-runtime-status">Runtime: checking…</p>
+        <p class="connector-note" id="mcp-codex-status">Codex: checking…</p>
+        <p class="connector-note">Set up Codex to write the MCP entry for you. The entry launches Honeycomb's own executable, so it needs no global Node and no token.</p>
+        <div class="workflow-actions">
+          <button type="button" id="mcp-setup-codex" class="button button-primary">Set up Codex</button>
+          <button type="button" id="mcp-copy-setup" class="button">Copy command</button>
+        </div>
+        <p id="mcp-setup-status" class="chat-status" role="status"></p>
+      </section>
       <section class="connector-card" aria-labelledby="factory-reset-title">
         <h2 id="factory-reset-title">Factory reset</h2>
         <p class="connector-note" id="factory-reset-description">Clear Honeycomb’s local history, saved workflows, project list, connectors, and Copilot Web sign-in. Project files and Git worktrees stay on disk.</p>

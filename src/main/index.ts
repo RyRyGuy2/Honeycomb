@@ -40,6 +40,7 @@ import { parseSmartSettings } from "../service/smart-routing.js";
 import { ensureRuntime, type RuntimeHandle } from "../runtime/launcher.js";
 import { callRuntime } from "../runtime/ipc.js";
 import type { RuntimeRunView } from "../shared/runtime.js";
+import { codexMcpAddArgs, codexMcpGetArgs, codexMcpRemoveArgs, formatArgv, type McpLaunchSpec, type McpSetupStatus } from "../shared/mcp-setup.js";
 import { guardPolicyWrite } from "../service/routing-policy-store.js";
 import { parseContinuousRequest } from "../shared/continuous.js";
 import type { SmartCatalogEntry } from "../service/smart-routing.js";
@@ -126,7 +127,7 @@ const readOnlyCalls = new Set<keyof IpcCalls>([
   "list-agent-graphs", "read-agent-graph", "read-agent-graph-layout", "graph-templates",
   "read-workflow-graph-layout", "list-graph-executions", "read-graph-execution",
   "smart-settings", "commit-settings", "agent-run-settings", "connector-quotas", "connector-setup-info", "usage-history",
-  "runtime-run", "runtime-list",
+  "runtime-run", "runtime-list", "mcp-setup-status",
 ]);
 let kiloFreeOnly = true;
 const selectedModels = Object.fromEntries(CLI_PROVIDER_IDS.map((id) => [id, ""])) as Record<CliProviderId, string>;
@@ -468,6 +469,81 @@ async function runtimeHandleReady(): Promise<RuntimeHandle> {
 async function runtimeCall(method: string, params: Record<string, unknown> = {}): Promise<unknown> {
   const handle = await runtimeHandleReady();
   return callRuntime({ path: handle.endpoint }, handle.token, method, params);
+}
+
+/** The desktop, its MCP adapter and the runtime share one data folder and launch command. */
+function mcpLaunchSpec(): McpLaunchSpec {
+  return {
+    command: process.execPath,
+    args: [join(app.getAppPath(), "dist", "mcp", "server.js")],
+    env: { ELECTRON_RUN_AS_NODE: "1", HONEYCOMB_RUNTIME_DATA_DIR: runtimeDataDir() },
+  };
+}
+
+async function runCodexMcp(args: string[]): Promise<{ code: number | null; output: string }> {
+  const provider = providers.get("codex");
+  if (!provider) throw new Error("The Codex connector is not available in this build.");
+  const executable = await resolveExecutable(provider);
+  if (!executable) throw new Error("The Codex CLI was not found. Install it, then try again.");
+  const result = await runProcess({
+    file: executable.file,
+    args: [...executable.args, ...args],
+    env: providerEnvironment(provider),
+    timeoutMs: 20_000,
+    outputLimit: 100_000,
+    stderrLimit: 20_000,
+  });
+  if (result.stopped) throw new Error(`Codex did not answer in time (${result.stopped}).`);
+  if (result.error) throw new Error(result.error);
+  return { code: result.code, output: `${result.output}\n${result.stderr}`.trim() };
+}
+
+async function mcpSetupStatus(): Promise<McpSetupStatus> {
+  const launch = mcpLaunchSpec();
+  const status: McpSetupStatus = {
+    dataDir: runtimeDataDir(),
+    entry: launch.args[0] ?? "",
+    runtimeRunning: false,
+    codex: { found: false, configured: false },
+    setupCommand: `codex ${formatArgv(codexMcpAddArgs("honeycomb", launch))}`,
+  };
+  try {
+    const report = await runtimeCall("runtime_status") as { pid?: unknown };
+    status.runtimeRunning = typeof report.pid === "number";
+  } catch { /* The runtime can be starting or unavailable. */ }
+  try {
+    status.codex.found = Boolean(await resolveExecutable(providers.get("codex")!));
+  } catch (error) {
+    status.codex.detail = error instanceof Error ? error.message : String(error);
+  }
+  if (status.codex.found) {
+    try {
+      const result = await runCodexMcp(codexMcpGetArgs("honeycomb"));
+      status.codex.configured = result.code === 0;
+      if (!status.codex.configured) status.codex.detail = "The honeycomb entry is not in Codex yet.";
+    } catch (error) {
+      status.codex.detail = error instanceof Error ? error.message : String(error);
+    }
+  } else if (!status.codex.detail) {
+    status.codex.detail = "The Codex CLI was not found.";
+  }
+  return status;
+}
+
+async function setupCodexMcp(): Promise<McpSetupStatus> {
+  await runtimeHandleReady();
+  const launch = mcpLaunchSpec();
+  // Replace an older entry, including one that carries a stale app-bridge token.
+  await runCodexMcp(codexMcpRemoveArgs("honeycomb")).catch(() => undefined);
+  const added = await runCodexMcp(codexMcpAddArgs("honeycomb", launch));
+  if (added.code !== 0) {
+    throw new Error(added.output || "Codex did not accept the Honeycomb MCP entry.");
+  }
+  const status = await mcpSetupStatus();
+  if (!status.codex.configured) {
+    throw new Error(status.codex.detail || "Codex did not save the Honeycomb MCP entry.");
+  }
+  return status;
 }
 
 /** The runtime reads the same saved policy the desktop shows. A revision never goes backwards. */
@@ -1714,6 +1790,8 @@ function registerHandlers() {
     if (typeof runId !== "string" || !runId) throw new Error("Invalid run ID.");
     return await runtimeCall("cancel_run", { runId }) as RuntimeRunView | undefined;
   });
+  handle("mcp-setup-status", () => mcpSetupStatus());
+  handle("mcp-setup-codex", () => setupCodexMcp());
   handle("sidebar-menu", async (request, window) => {
     const { target, id, x, y } = asRecord(request) ?? {};
     if ((target !== "project" && target !== "chat" && target !== "workflow") || typeof id !== "string" ||

@@ -100,6 +100,9 @@ The desktop starts or attaches to the runtime at launch and syncs its `config.js
 runtime data folder. It reads canonical run state through IPC, shows the latest run in a dialog, and
 opens `honeycomb://runs/<id>` for a run link. Completion notifications are best effort.
 
+**Settings → MCP server** shows the runtime state and can write the Codex MCP entry with the app's
+own executable, runtime folder and no token. The MCP client still starts the adapter.
+
 Closing the desktop window quits the desktop process only. The runtime keeps accepted work.
 
 ## Credentials

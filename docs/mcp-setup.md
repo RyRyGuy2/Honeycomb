@@ -7,12 +7,28 @@ accepted work when the adapter or the desktop window exits.
 The runtime uses the same run service, provider adapters and worktree manager as the desktop. It is
 not a second provider implementation.
 
+## Set up from the app
+
+Open **Settings → MCP server**. The card shows whether the runtime is running, whether Codex was
+found, and whether Codex already has the Honeycomb entry.
+
+Choose **Set up Codex**. Honeycomb starts the runtime, replaces any old `honeycomb` entry, and
+writes a new one that launches Honeycomb's own executable with `ELECTRON_RUN_AS_NODE=1`. The entry
+also points at the same runtime data folder as the desktop. It needs no global Node and no token.
+
+Start a new Codex session after setup. If you move or reinstall Honeycomb, open Settings and choose
+**Set up Codex** again. **Copy command** copies the same `codex mcp add` command when you want to
+run it yourself.
+
+The app does not start the MCP adapter for you. An MCP client starts the adapter over stdio. The
+adapter then starts or joins the runtime, which the desktop also starts at launch.
+
 ## Build first
 
     npm run build
 
-The adapter entry point is `dist/mcp/server.js`. It needs no Electron and runs as a plain Node
-program. Protocol messages use stdout only; diagnostics go to stderr.
+The adapter entry point is `dist/mcp/server.js`. It needs no Electron when you run it with Node.
+Protocol messages use stdout only; diagnostics go to stderr.
 
 ## Start and connect
 
@@ -31,9 +47,9 @@ Optional environment variables:
 An old `HONEYCOMB_MCP_TOKEN` from the retired app-hosted bridge is safe to leave in place: the
 adapter warns and falls back. You can also remove it.
 
-## Codex
+## Codex manually
 
-Checked on this machine with `codex-cli 0.172.0`:
+Use this when you do not use the Settings card. Checked on this machine with `codex-cli 0.172.0`:
 
     codex mcp add honeycomb -- node "C:\path\to\Honeycomb\dist\mcp\server.js"
 
