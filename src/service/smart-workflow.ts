@@ -397,6 +397,11 @@ export function createSmartWorkflows(options: {
         : smart.settings.agentControl === 2 ? routes[0]
         : routes.find((candidate) => candidate.connector === task.connector && candidate.model === task.model);
       if (!route) {
+        if (usesPolicy && job) {
+          // A continuous job parks once when the saved chain has no route left. It never asks twice.
+          await park(activity, "blocked", "Every route the saved policy allows is exhausted, unavailable or skipped. Add a route to the policy or wait for a reset.");
+          return "waiting";
+        }
         await offerWorkers(activity, task, available, usesPolicy
           ? "Every route the saved policy allows for this step is unavailable, out of usage, or was skipped. Partial work has been kept. Which model would you like to use?"
           : `${task.connector ?? "The requested connector"} · ${task.model || "default model"} is unavailable or out of usage. Which model would you like to use?`);
