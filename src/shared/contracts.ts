@@ -765,6 +765,10 @@ export interface IpcCalls {
   "freebuff-terminal-input": (request: { id: string; data: string; enter: boolean }) => void;
   "resize-freebuff-terminal": (request: { id: string; cols: number; rows: number }) => void;
   "close-freebuff-terminal": (id: string) => void;
+  /** Canonical MCP/runtime state, read from the background runtime. */
+  "runtime-run": (runId?: string) => import("./runtime.js").RuntimeRunView | undefined;
+  "runtime-list": () => import("./runtime.js").RuntimeRunView[];
+  "runtime-cancel": (runId: string) => import("./runtime.js").RuntimeRunView | undefined;
 }
 
 type Invoke<Channel extends keyof IpcCalls> =
@@ -880,6 +884,10 @@ export interface HoneycombApi {
   freebuffTerminalInput: Invoke<"freebuff-terminal-input">;
   resizeFreebuffTerminal: Invoke<"resize-freebuff-terminal">;
   closeFreebuffTerminal: Invoke<"close-freebuff-terminal">;
+  runtimeRun: Invoke<"runtime-run">;
+  runtimeList: Invoke<"runtime-list">;
+  runtimeCancel: Invoke<"runtime-cancel">;
+  onRuntimeRun(callback: (event: { runId: string }) => void): () => void;
   onFreebuffTerminal(callback: (event: FreebuffTerminalEvent) => void): () => void;
   onRunChanged(callback: (run: Run) => void): () => void;
   onWorkflowChanged(callback: (change: WorkflowChange) => void): () => void;

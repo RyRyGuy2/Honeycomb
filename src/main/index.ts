@@ -37,8 +37,9 @@ import type { HistoryQuery } from "../shared/usage-journal.js";
 import { createRunService } from "../service/runs.js";
 import { createSmartWorkflows } from "../service/smart-workflow.js";
 import { parseSmartSettings } from "../service/smart-routing.js";
-import { createMcpHost } from "../service/mcp-host.js";
-import { createBridgeToken, createMcpBridge, defaultBridgePath, readBridgeToken, startBridgeServer } from "../service/mcpbridge.js";
+import { ensureRuntime, type RuntimeHandle } from "../runtime/launcher.js";
+import { callRuntime } from "../runtime/ipc.js";
+import type { RuntimeRunView } from "../shared/runtime.js";
 import { guardPolicyWrite } from "../service/routing-policy-store.js";
 import { parseContinuousRequest } from "../shared/continuous.js";
 import type { SmartCatalogEntry } from "../service/smart-routing.js";
@@ -78,6 +79,7 @@ const RENDERER_ASSETS = new Map<string, readonly [filename: string, contentType:
   ["/workflow-graph.js", ["workflow-graph.js", "text/javascript"]],
   ["/graph-layout-persistence.js", ["graph-layout-persistence.js", "text/javascript"]],
   ["/agent-graph-view.js", ["agent-graph-view.js", "text/javascript"]],
+  ["/runtime-view.js", ["runtime-view.js", "text/javascript"]],
   ["/xterm.js", ["xterm.js", "text/javascript"]],
   ["/xterm.css", ["xterm.css", "text/css"]],
   ["/shared/connectors.js", ["../shared/connectors.js", "text/javascript"]],
@@ -124,6 +126,7 @@ const readOnlyCalls = new Set<keyof IpcCalls>([
   "list-agent-graphs", "read-agent-graph", "read-agent-graph-layout", "graph-templates",
   "read-workflow-graph-layout", "list-graph-executions", "read-graph-execution",
   "smart-settings", "commit-settings", "agent-run-settings", "connector-quotas", "connector-setup-info", "usage-history",
+  "runtime-run", "runtime-list",
 ]);
 let kiloFreeOnly = true;
 const selectedModels = Object.fromEntries(CLI_PROVIDER_IDS.map((id) => [id, ""])) as Record<CliProviderId, string>;
@@ -448,61 +451,118 @@ const smartWorkflows = createSmartWorkflows({
 });
 
 /**
- * The MCP bridge is a thin client of this running service. Every launch goes through the same run
- * service, and every route question through the same resolver, so the bridge never opens a second
- * copy of the app data. The bridge stays off when its listener or token cannot be created.
+ * The background runtime owns MCP jobs. The desktop starts it with saved policy but never stops it
+ * when a window closes; only the runtime's explicit shutdown call ends accepted work.
  */
-const mcpLaunches = new Map<string, { connector: string; model: string; startedAt: string }>();
-const mcpHost = createMcpHost({
-  catalog: () => smartCatalog(smartSettings).catch(() => []),
-  policy: () => smartSettings.routingPolicy,
-  launch({ project, connector, model, prompt }) {
-    if (!isCliProvider(connector)) throw new Error("The MCP route is not a CLI connector.");
-    const startedAt = new Date().toISOString();
-    const id = runs.start(project, {
-      providerId: connector, mode: "chat", prompt, ...(model ? { modelOverride: model } : {}),
-    });
-    mcpLaunches.set(id, { connector, model, startedAt });
-    return id;
-  },
-  recordFailure({ runId, connector, model, text, timedOut, cancelled }) {
-    const known = mcpLaunches.get(runId);
-    if (!known || !isCliProvider(connector)) return;
-    const at = new Date().toISOString();
-    try {
-      usageCollector.recordRun({
-        id: runId, providerId: connector, model, status: "failed",
-        startedAt: known.startedAt, finishedAt: at, usage: {},
-        events: [{ type: "error", runId, sequence: 1, at,
-          text: text ?? (timedOut ? "The run reached its time limit." : cancelled ? "The run was stopped." : "The run failed.") }],
-      });
-    } catch (error) {
-      console.error("Could not journal the MCP failure", error);
-    }
-  },
-});
-let mcpBridge: { close: () => Promise<void> } | undefined;
+const runtimeDataDir = () => join(app.getPath("userData"), "runtime");
+let runtimeHandle: RuntimeHandle | undefined;
+let runtimeConfigRevision = 0;
+const runtimeNotifications = new Set<Notification>();
+const runtimeNotified = new Map<string, string>();
 
-async function startMcpBridge() {
-  if (mcpBridge) return;
+async function runtimeHandleReady(): Promise<RuntimeHandle> {
+  runtimeHandle ??= await ensureRuntime({ dataDir: runtimeDataDir() });
+  return runtimeHandle;
+}
+
+async function runtimeCall(method: string, params: Record<string, unknown> = {}): Promise<unknown> {
+  const handle = await runtimeHandleReady();
+  return callRuntime({ path: handle.endpoint }, handle.token, method, params);
+}
+
+/** The runtime reads the same saved policy the desktop shows. A revision never goes backwards. */
+async function syncRuntimeConfig(): Promise<void> {
   try {
-    const tokenFile = join(app.getPath("userData"), "mcp-token");
-    // A saved token keeps every client configured after a restart. Only a missing file makes a new one.
-    const saved = await readBridgeToken(tokenFile);
-    const endpoint = { path: defaultBridgePath(), token: saved ?? createBridgeToken() };
-    mcpBridge = await startBridgeServer({
-      bridge: createMcpBridge({ host: mcpHost, allowedProjects: () => projects.map((project) => project.path) }),
-      endpoint,
+    const catalog = await smartCatalog(smartSettings).catch(() => []);
+    const connectors = catalog.filter((entry) => isCliProvider(entry.connector)).flatMap((entry) => {
+      const models = entry.catalog.models.filter((model) => model.available).map((model) => model.id);
+      if (!models.length) return [];
+      return [{ connector: entry.connector, models, edit: supportsWorktreeEditing(entry.connector), billing: "unknown" }];
     });
-    if (!saved) {
-      await mkdir(app.getPath("userData"), { recursive: true });
-      await writeFile(tokenFile, `${endpoint.token}\n`, { mode: 0o600 });
+    for (const strength of smartSettings.strengths) {
+      if (!isCliProvider(strength.connector) || !strength.model) continue;
+      if (connectors.some((entry) => entry.connector === strength.connector)) continue;
+      connectors.push({ connector: strength.connector, models: [strength.model],
+        edit: supportsWorktreeEditing(strength.connector), billing: "unknown" });
     }
-    console.error(`Honeycomb MCP bridge is listening on ${endpoint.path}. Token file: ${tokenFile}`);
+    const allowed = connectors.flatMap((entry) => entry.models.map((model) => `${entry.connector}/${model}`));
+    const policy = smartSettings.routingPolicy;
+    const workerRoutes = policy?.workerRoutes.filter((route) => allowed.includes(route)) ?? allowed;
+    const coordinatorRoutes = policy?.coordinatorRoutes.filter((route) => allowed.includes(route)) ?? workerRoutes;
+    const budgets = (smartSettings.usageBudgets ?? []).map((budget) => ({
+      connector: budget.connector, model: budget.model || "*", limit: budget.limit, unit: budget.unit,
+      used: budget.used, since: budget.since, period: budget.period,
+      ...(budget.resetsAt ? { resetsAt: budget.resetsAt } : {}),
+    }));
+    runtimeConfigRevision = Math.max(runtimeConfigRevision + 1, Date.now());
+    await mkdir(runtimeDataDir(), { recursive: true });
+    const file = join(runtimeDataDir(), "config.json");
+    await writeFile(`${file}.tmp`, JSON.stringify({
+      schemaVersion: 1, revision: runtimeConfigRevision,
+      allowedProjects: projects.map((project) => project.path),
+      connectors,
+      coordinatorRoutes: coordinatorRoutes.length ? coordinatorRoutes : workerRoutes,
+      workerRoutes,
+      maxConcurrentAssignments: agentRunSettings.maxConcurrentRuns,
+      maxAssignmentsPerRun: 12,
+      maxAttemptsPerAssignment: 2,
+      leaseMs: 120_000,
+      externalClaimWindowMs: 5_000,
+      budgets,
+    }), { mode: 0o600 });
+    await rename(`${file}.tmp`, file);
+    if (runtimeHandle) await runtimeCall("reload_config").catch(() => undefined);
   } catch (error) {
-    mcpBridge = undefined;
-    console.error("Could not start the MCP bridge", error);
+    console.error("Could not publish the runtime configuration", error);
   }
+}
+
+function notifyRuntimeRun(run: RuntimeRunView): void {
+  if (!Notification.isSupported()) return;
+  const title = run.status === "completed" ? "Honeycomb run completed"
+    : run.status === "failed" ? "Honeycomb run failed"
+      : run.status === "waiting" ? "Honeycomb needs attention" : "Honeycomb run interrupted";
+  const body = `${run.goal.slice(0, 120)} — ${run.reason ?? run.summary ?? run.status}`;
+  const notice = new Notification({ title, body });
+  notice.on("click", () => openRuntimeRun(run.runId));
+  notice.on("close", () => runtimeNotifications.delete(notice));
+  runtimeNotifications.add(notice);
+  notice.show();
+}
+
+async function pollRuntimeRuns(): Promise<void> {
+  try {
+    const runs = await runtimeCall("runtime-list") as RuntimeRunView[];
+    for (const run of runs.slice(0, 20)) {
+      const previous = runtimeNotified.get(run.runId);
+      if (previous && previous !== run.status && ["waiting", "completed", "failed", "interrupted"].includes(run.status)) {
+        notifyRuntimeRun(run);
+      }
+      runtimeNotified.set(run.runId, run.status);
+    }
+  } catch { /* The runtime may not be starting or may be updating. */ }
+}
+
+function openRuntimeRun(runId?: string): void {
+  if (!mainWindow || mainWindow.isDestroyed()) createWindow();
+  const window = mainWindow;
+  if (!window) return;
+  const reveal = () => {
+    if (runId) send("honeycomb:runtime-run", { runId });
+    if (window.isMinimized()) window.restore();
+    window.show();
+    window.focus();
+  };
+  if (window.webContents.isLoading()) window.webContents.once("did-finish-load", reveal);
+  else reveal();
+}
+
+function handleRuntimeLink(value: string): void {
+  const runId = value.startsWith("honeycomb://runs/")
+    ? /^honeycomb:\/\/runs\/([A-Za-z0-9][A-Za-z0-9._:-]{0,127})$/.exec(value)?.[1]
+    : undefined;
+  if (runId) openRuntimeRun(runId);
+  else openRuntimeRun();
 }
 
 function workflowIsBusy() {
@@ -673,7 +733,10 @@ async function removeProject(path: string) {
   const wasSelected = folder?.path === path;
   projects.splice(index, 1);
   if (wasSelected) folder = undefined;
-  if (await workspace.save(workspaceState())) return true;
+  if (await workspace.save(workspaceState())) {
+    void syncRuntimeConfig();
+    return true;
+  }
 
   if (!projects.some((entry) => entry.path === path)) projects.splice(index, 0, project);
   if (wasSelected) folder ??= project;
@@ -991,6 +1054,7 @@ function registerHandlers() {
         projects.push(folder);
       }
       await workspace.save(workspaceState());
+      void syncRuntimeConfig();
     }
     return selection.canceled ? undefined : folder;
   });
@@ -1440,6 +1504,7 @@ function registerHandlers() {
     });
     settingsWrites = op.catch(() => undefined);
     await op;
+    void syncRuntimeConfig();
     return settings;
   });
   handle("commit-settings", () => commitSettings);
@@ -1470,6 +1535,7 @@ function registerHandlers() {
     await op;
     // Only a persisted limit is published; raising it admits queued turns that now fit.
     runs.wake();
+    void syncRuntimeConfig();
     return settings;
   });
   handle("connector-quotas", (force) => Promise.all(
@@ -1639,6 +1705,15 @@ function registerHandlers() {
     freebuffSessions.resize(id, cols, rows);
   });
   handle("close-freebuff-terminal", (id) => freebuffSessions.closeFromUser(id));
+  handle("runtime-run", async (runId) => {
+    if (runId !== undefined && (typeof runId !== "string" || runId.length > 128)) throw new Error("Invalid run ID.");
+    return await runtimeCall("get_run", runId ? { runId } : { latest: true }) as RuntimeRunView | undefined;
+  });
+  handle("runtime-list", async () => await runtimeCall("list_runs", { limit: 20 }) as RuntimeRunView[]);
+  handle("runtime-cancel", async (runId) => {
+    if (typeof runId !== "string" || !runId) throw new Error("Invalid run ID.");
+    return await runtimeCall("cancel_run", { runId }) as RuntimeRunView | undefined;
+  });
   handle("sidebar-menu", async (request, window) => {
     const { target, id, x, y } = asRecord(request) ?? {};
     if ((target !== "project" && target !== "chat" && target !== "workflow") || typeof id !== "string" ||
@@ -1812,7 +1887,14 @@ app.whenReady().then(async () => {
   session.defaultSession.setPermissionCheckHandler(() => false);
   serveRenderer();
   registerHandlers();
-  void startMcpBridge();
+  app.setAsDefaultProtocolClient("honeycomb");
+  // The runtime starts without a window and keeps accepted jobs after the window closes.
+  void runtimeHandleReady().then(() => syncRuntimeConfig()).catch((error) => {
+    console.error("Could not start the Honeycomb background runtime", error);
+  });
+  setInterval(() => void pollRuntimeRuns(), 5_000);
+  const initialLink = process.argv.find((value) => value.startsWith("honeycomb://"));
+  if (initialLink) setTimeout(() => handleRuntimeLink(initialLink), 500);
   createWindow();
   app.on("activate", () => {
     if (!mainWindow && !resetting && !quitting) createWindow();
@@ -1820,7 +1902,19 @@ app.whenReady().then(async () => {
 });
 
 app.on("window-all-closed", () => {
+  // The background runtime is a separate process, so window closure never cancels accepted jobs.
   if (process.platform !== "darwin") app.quit();
+});
+
+app.on("second-instance", (_event, argv) => {
+  const link = argv.find((value) => value.startsWith("honeycomb://"));
+  if (link) handleRuntimeLink(link);
+  else openRuntimeRun();
+});
+
+app.on("open-url", (event, url) => {
+  event.preventDefault();
+  handleRuntimeLink(url);
 });
 
 app.on("before-quit", (event) => {
@@ -1836,7 +1930,6 @@ app.on("before-quit", (event) => {
     connectorSetup.closeAll();
     freebuffSessions.closeAll();
     freebuffHelper.close();
-    await mcpBridge?.close().catch(() => undefined);
     await Promise.allSettled([workflowRuns.shutdown(), smartWorkflows.shutdown(), graphExecutions.shutdown()]);
     await Promise.allSettled([runs.shutdown(), ...connectorJobs, ...graphJobs]);
     await Promise.allSettled([workspace.flush(), workflowRunStore.flush(), smartRunStore.flush(), usageLedger.flush(), usageStore.flush(), settingsWrites]);

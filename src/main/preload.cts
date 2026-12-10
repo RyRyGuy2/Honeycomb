@@ -125,6 +125,14 @@ const api: HoneycombApi = {
   freebuffTerminalInput: (request) => invoke("freebuff-terminal-input", request),
   resizeFreebuffTerminal: (request) => invoke("resize-freebuff-terminal", request),
   closeFreebuffTerminal: (id) => invoke("close-freebuff-terminal", id),
+  runtimeRun: (runId) => invoke("runtime-run", runId),
+  runtimeList: () => invoke("runtime-list"),
+  runtimeCancel: (runId) => invoke("runtime-cancel", runId),
+  onRuntimeRun(callback) {
+    const listener = (_event: IpcRendererEvent, value: { runId: string }) => callback(value);
+    ipcRenderer.on("honeycomb:runtime-run", listener);
+    return () => ipcRenderer.removeListener("honeycomb:runtime-run", listener);
+  },
   onFreebuffTerminal(callback) {
     const listener = (_event: IpcRendererEvent, event: FreebuffTerminalEvent) => callback(event);
     ipcRenderer.on("honeycomb:freebuff-terminal", listener);

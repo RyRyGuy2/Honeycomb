@@ -21,6 +21,7 @@ import { continuousSummary, createSmartUi } from "./smart.js";
 import { createWorkflowGraphView } from "./workflow-graph.js";
 import { createGraphLayoutPersistence } from "./graph-layout-persistence.js";
 import { createAgentGraphView } from "./agent-graph-view.js";
+import { initRuntimeView } from "./runtime-view.js";
 import { workflowGraph } from "../shared/workflow-graph.js";
 import type { WorkflowGraphNode } from "../shared/workflow-graph.js";
 import { graphTemplate } from "../shared/agent-graph.js";
@@ -4917,3 +4918,6 @@ api.getState().then((state) => {
   void loadGraphTemplates();
   void refreshCheckpoints();
 }).catch(showError);
+
+// Deep links and notifications open the runtime's canonical run here.
+initRuntimeView(api);

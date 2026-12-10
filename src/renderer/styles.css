@@ -1261,3 +1261,56 @@ body.resizing-terminal { cursor: col-resize; user-select: none; }
 .connector-setup-command { display: block; overflow-wrap: anywhere; }
 .connector-setup-guidance summary, .connector-setup-output summary { cursor: pointer; color: var(--text); }
 .connector-setup-output .connector-setup-terminal { margin-top: 10px; }
+
+/* Canonical MCP/runtime run view, opened from a notification or a honeycomb://runs/<id> link. */
+.runtime-run-dialog {
+  width: min(860px, calc(100vw - 64px));
+  max-height: calc(100vh - 64px);
+  padding: 0;
+  border: 1px solid #3a3a3a;
+  border-radius: 12px;
+  background: #1e1e1e;
+  color: #e8e8e8;
+}
+.runtime-run-dialog::backdrop { background: rgba(0, 0, 0, 0.55); }
+.runtime-run-header {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 16px 20px;
+  border-bottom: 1px solid #333;
+}
+.runtime-run-header h2 { flex: 1; margin: 0; font-size: 16px; }
+.runtime-run-status {
+  padding: 2px 10px;
+  border-radius: 999px;
+  background: #2b2b2b;
+  font-size: 12px;
+  text-transform: capitalize;
+}
+.runtime-run-status[data-status="completed"] { background: #1f4d33; color: #c9f5d9; }
+.runtime-run-status[data-status="failed"],
+.runtime-run-status[data-status="interrupted"] { background: #4d2424; color: #f7d0d0; }
+.runtime-run-status[data-status="waiting"] { background: #4d3f1f; color: #f5e6c9; }
+.runtime-run-body { padding: 16px 20px; overflow: auto; max-height: calc(100vh - 210px); }
+.runtime-run-body h3 { margin: 18px 0 8px; font-size: 13px; text-transform: uppercase; letter-spacing: 0.06em; color: #9a9a9a; }
+.runtime-run-goal { margin: 0 0 6px; font-weight: 600; }
+.runtime-run-detail { margin: 2px 0; color: #b8b8b8; font-size: 12px; word-break: break-word; }
+.runtime-run-assignment { margin: 8px 0; padding: 10px 12px; border: 1px solid #333; border-radius: 8px; }
+.runtime-run-assignment h4 { margin: 0 0 6px; font-size: 13px; }
+.runtime-run-assignment[data-status="accepted"] { border-color: #2f6b46; }
+.runtime-run-attempt { margin: 4px 0; font-size: 12px; color: #b8b8b8; }
+.runtime-run-result {
+  margin: 6px 0;
+  padding: 10px;
+  max-height: 220px;
+  overflow: auto;
+  border-radius: 6px;
+  background: #141414;
+  color: #d6d6d6;
+  font-size: 12px;
+  white-space: pre-wrap;
+}
+.runtime-run-events ol { margin: 0; padding-left: 20px; font-size: 12px; color: #b8b8b8; }
+.runtime-run-footer { display: flex; justify-content: flex-end; gap: 8px; padding: 12px 20px; border-top: 1px solid #333; }
+.runtime-run-error { color: #f2b8b8; }
