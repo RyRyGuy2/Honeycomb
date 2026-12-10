@@ -277,3 +277,21 @@ test("stopping parks the job and starts no further provider run", async () => {
   assert.equal(requests.length, count);
   assert.equal(smart.busy(), false);
 });
+
+test("a continuous job parks once when the saved route chain is empty", async () => {
+  const policy = {
+    schemaVersion: 1, id: "default", revision: 1, name: "P",
+    workerRoutes: ["opencode/opencode-go/fast-flash"], coordinatorRoutes: ["opencode/opencode-go/fast-flash"],
+    fallback: "cross-model", allowedBilling: ["free", "included", "metered", "unknown"],
+  };
+  const { smart, requests } = service([
+    task(),
+    { run: { status: "failed", events: [{ type: "error", text: "Free usage limit reached." }] } },
+  ]);
+  const settings = parseSmartSettings({ agentControl: 2, routingPolicy: policy });
+  const id = smart.start({ ...request, access: "edit", continuous: continuous() }, project, "[]", settings);
+  await waitFor(() => smart.find(id)?.status === "waiting" && !smart.busy());
+  assert.equal(requests.length, 2, "one coordinator run and one worker attempt, then no launch");
+  assert.equal(smart.find(id).steps.length, 1);
+  assert.match(smart.find(id).smart.pending.question, /Every route the saved policy/);
+});
