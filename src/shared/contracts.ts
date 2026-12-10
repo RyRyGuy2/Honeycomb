@@ -1,3 +1,5 @@
+import type { RoutingPolicy } from "./routing-policy.js";
+
 export const CLI_PROVIDER_IDS = ["codex", "opencode", "claude", "antigravity", "github-copilot", "freecode", "kilo", "kiro", "codebuddy", "junie", "cline", "darce", "cursor", "devin", "vibe", "omi", "alysis", "clixad", "hermes", "nous"] as const;
 export type CliProviderId = typeof CLI_PROVIDER_IDS[number];
 export type ChatProfileId = `chat:${string}`;
@@ -465,6 +467,8 @@ export interface SmartSettings {
   allowOverage: boolean;
   usageBudgets?: UsageBudget[];
   workerTimeoutMs?: number;
+  /** The owner's saved route order. Absent until a policy is saved, so Smart keeps its legacy ranking. */
+  routingPolicy?: RoutingPolicy;
 }
 
 export interface UsageBudget {

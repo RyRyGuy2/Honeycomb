@@ -12,10 +12,21 @@ import { quotaApplies } from "../shared/provider-usage.js";
 import { resolveAccount } from "../shared/quota-registry.js";
 import { isEditOnlyAgent } from "../shared/free-agents.js";
 import { continuousPrompt } from "../shared/continuous.js";
+import { parseRoutingPolicy, type RoutingPolicy } from "../shared/routing-policy.js";
 
 export const MAX_SMART_ATTEMPTS = 5;
 export const SMART_CONNECTORS: readonly SmartConnector[] = ["opencode", "kilo", "kiro", "codebuddy", "junie", "cline", "darce", "cursor", "devin", "vibe", "omi", "alysis", "clixad", "hermes", "nous", "codex", "claude", "antigravity", "github-copilot", "freebuff"];
 const STRENGTHS: readonly SmartStrength[] = ["fast", "coding", "deep"];
+
+/** A saved policy that cannot be read is dropped, so a damaged or newer settings file still loads. */
+function optionalRoutingPolicy(value: unknown): RoutingPolicy | undefined {
+  if (value === undefined) return undefined;
+  try {
+    return parseRoutingPolicy(value);
+  } catch {
+    return undefined;
+  }
+}
 
 export function parseSmartSettings(value: unknown): SmartSettings {
   const raw = asRecord(value);
@@ -24,6 +35,7 @@ export function parseSmartSettings(value: unknown): SmartSettings {
   const order = list(raw?.order);
   const disabled = list(raw?.disabled);
   const freebuff = raw?.freebuff;
+  const routingPolicy = optionalRoutingPolicy(raw?.routingPolicy);
   const strengths = new Map<string, SmartSettings["strengths"][number]>();
   if (Array.isArray(raw?.strengths)) for (const item of raw.strengths.slice(0, 200)) {
     const entry = asRecord(item);
@@ -48,6 +60,7 @@ export function parseSmartSettings(value: unknown): SmartSettings {
     usageBudgets: parseUsageBudgets(raw?.usageBudgets),
     workerTimeoutMs: [5, 10, 15, 20, 30].map((minutes) => minutes * 60_000).includes(Number(raw?.workerTimeoutMs))
       ? Number(raw?.workerTimeoutMs) : 15 * 60_000,
+    ...(routingPolicy ? { routingPolicy } : {}),
   };
 }
 

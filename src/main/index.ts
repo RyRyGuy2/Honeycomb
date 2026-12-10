@@ -37,6 +37,7 @@ import type { HistoryQuery } from "../shared/usage-journal.js";
 import { createRunService } from "../service/runs.js";
 import { createSmartWorkflows } from "../service/smart-workflow.js";
 import { parseSmartSettings } from "../service/smart-routing.js";
+import { guardPolicyWrite } from "../service/routing-policy-store.js";
 import { parseContinuousRequest } from "../shared/continuous.js";
 import type { SmartCatalogEntry } from "../service/smart-routing.js";
 import { createWorkflowRunner } from "../service/workflow-runner.js";
@@ -1368,6 +1369,11 @@ function registerHandlers() {
     const file = smartSettingsPath();
     const op = settingsWrites.then(async () => {
       await mkdir(app.getPath("userData"), { recursive: true });
+      // A newer saved policy is never replaced by an older revision, and the first policy write keeps a backup.
+      await guardPolicyWrite({
+        file, backupDir: join(app.getPath("userData"), "usage-backups"),
+        policy: settings.routingPolicy, now: () => new Date(),
+      });
       await writeFile(`${file}.tmp`, JSON.stringify(settings), { mode: 0o600 });
       await rename(`${file}.tmp`, file);
       smartSettings = settings;
