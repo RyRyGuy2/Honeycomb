@@ -13,6 +13,9 @@ import {
   freebuffDirective, isAutomaticSmartConnector, MAX_SMART_ATTEMPTS, modelStrengths, parseSmartAction, smartCandidates, smartCoordinatorPrompt, smartEffort,
 } from "./smart-routing.js";
 import type { SmartCatalogEntry, SmartDelegation } from "./smart-routing.js";
+import { selectRouteForSmart } from "./smart-route-bridge.js";
+import { decideFailure } from "../shared/route-failures.js";
+import type { ModelRouteCapability } from "../shared/model-routes.js";
 import type { WorkflowRunService } from "./workflow-runner.js";
 import { remainingPercent } from "./connector-quota.js";
 import { restoreUsageClock, setUsageClock } from "../shared/usage-clock.js";
@@ -27,6 +30,8 @@ const QUOTA_ERROR = /rate.?limit|usage limit|too many requests|quota|insufficien
 // suggests switching models. It is a limit on one model, not on the whole connector.
 const MODEL_LIMIT_ERROR = /free usage limit reached/i;
 const RUNTIME_LIMIT_ERROR = /(?:run|worker) reached (?:its|the) .*?(?:minute|time).*?limit|timed out/i;
+// A transient retry never waits longer than this, even when the provider asked for more.
+const POLICY_MAX_WAIT_MS = 120_000;
 const UNAVAILABLE_ERROR = /\bunavailable\b|not (?:installed|found|available|connected|authenticated)|cannot (?:find|launch|start)|could not (?:find|launch|start)|enoent|\b(?:sign[ -]?in|log[ -]?in|authentication) required\b|\b(?:please |must )?(?:sign|log) in\b|\binvalid api key\b/i;
 
 function runError(run: Run) {
@@ -309,9 +314,19 @@ export function createSmartWorkflows(options: {
         const wantsDeep = selected && (/^(high|xhigh|max|ultra)$/.test(selected.effort) ||
           (strengths?.length ? strengths : modelStrengths(selected.model, "")).includes("deep"));
         const preferred = wantsDeep ? { ...COORDINATE, strength: "deep" as const } : COORDINATE;
-        const routing = { quotaLimited: activity.limited };
-        const route = smartCandidates(smart, automatic, preferred, routing)[0]
-          ?? (wantsDeep ? smartCandidates(smart, automatic, COORDINATE, routing)[0] : undefined);
+        const policy = smart.settings.routingPolicy;
+        let route: SmartChoice | undefined;
+        if (policy && policy.fallback !== "smart") {
+          // The saved coordinator chain decides. It is never reordered by price or billing.
+          route = selectRouteForSmart(policy, automatic, {
+            role: "coordinator", needs: ["coordinator"], allowOverage: smart.settings.allowOverage,
+            excluded: [...activity.limited],
+          }).choice;
+        } else {
+          const routing = { quotaLimited: activity.limited };
+          route = smartCandidates(smart, automatic, preferred, routing)[0]
+            ?? (wantsDeep ? smartCandidates(smart, automatic, COORDINATE, routing)[0] : undefined);
+        }
         if (!route || !isAutomaticSmartConnector(route.connector)) break;
         coordinator = { ...await withEffort(route, preferred), connector: route.connector };
       }
@@ -363,14 +378,35 @@ export function createSmartWorkflows(options: {
     const target = job ? job.milestones.find((milestone) => milestone.id === task.milestone) ?? openMilestone(job) : undefined;
     const excluded = excludedWorkers(run);
     let available = catalog;
-    for (let retry = 0; retry < 2 && (job || smart.attempts < MAX_SMART_ATTEMPTS); retry++) {
+    const policy = smart.settings.routingPolicy;
+    const usesPolicy = Boolean(policy && policy.fallback !== "smart");
+    const maxAttempts = policy ? Math.max(2, policy.budgets.maxRouteChanges + 1) : 2;
+    let transientRetries = 0;
+    let retryRoute = "";
+    for (let retry = 0; retry < maxAttempts && (job || smart.attempts < MAX_SMART_ATTEMPTS); retry++) {
+      const needs: ModelRouteCapability[] = [task.edit ? "edit" : "chat"];
+      const requested = task.connector ? available.filter((entry) => entry.connector === task.connector) : available;
+      const bridged = usesPolicy && policy
+        ? selectRouteForSmart(policy, requested, {
+            role: "worker", ...(task.model ? { model: task.model } : {}), needs,
+            excluded: [...excluded, ...activity.limited], allowOverage: smart.settings.allowOverage,
+          }).choice
+        : undefined;
       const routes = smartCandidates(smart, available, task, { excluded, quotaLimited: activity.limited });
-      const route = smart.settings.agentControl === 2 ? routes[0] : routes.find((candidate) => candidate.connector === task.connector && candidate.model === task.model);
+      const route = usesPolicy ? bridged
+        : smart.settings.agentControl === 2 ? routes[0]
+        : routes.find((candidate) => candidate.connector === task.connector && candidate.model === task.model);
       if (!route) {
-        await offerWorkers(activity, task, available, `${task.connector ?? "The requested connector"} · ${task.model || "default model"} is unavailable or out of usage. Which model would you like to use?`);
+        await offerWorkers(activity, task, available, usesPolicy
+          ? "Every route the saved policy allows for this step is unavailable, out of usage, or was skipped. Partial work has been kept. Which model would you like to use?"
+          : `${task.connector ?? "The requested connector"} · ${task.model || "default model"} is unavailable or out of usage. Which model would you like to use?`);
         return "waiting";
       }
       const choice = await withEffort(route, task);
+      if (usesPolicy && retryRoute !== `${choice.connector}:${choice.model}`) {
+        retryRoute = `${choice.connector}:${choice.model}`;
+        transientRetries = 0;
+      }
       if (activity.stopped) return "cancelled";
       if (job) {
         if (!target) return "continue";
@@ -449,16 +485,38 @@ export function createSmartWorkflows(options: {
         record.detail = boundedText(`${record.detail ?? ""}\nPartial changes: ${await options.inspectChanges(run)}`, 1_200);
       }
       const detail = record.detail ?? "";
-      const limited = record.status === "failed" && QUOTA_ERROR.test(detail);
       const timedOut = record.status === "failed" && RUNTIME_LIMIT_ERROR.test(detail);
-      const modelLimited = limited && MODEL_LIMIT_ERROR.test(detail);
+      // A saved policy replaces text matching with one classified decision per failure.
+      const decision = record.status === "failed" && policy
+        ? decideFailure({ text: detail, timedOut }, { transientRetries, maxTransientRetries: policy.budgets.maxTransientRetries })
+        : undefined;
+      const limited = decision ? decision.action === "rotate" : record.status === "failed" && QUOTA_ERROR.test(detail);
+      const modelLimited = !decision && limited && MODEL_LIMIT_ERROR.test(detail);
       if (limited) {
-        const blocked = modelLimited ? `${choice.connector}:${choice.model}` : choice.connector;
+        const blocked = decision
+          ? decision.action === "rotate" && decision.block === "route" ? `${choice.connector}:${choice.model}` : choice.connector
+          : modelLimited ? `${choice.connector}:${choice.model}` : choice.connector;
         activity.limited.add(blocked);
         (smart.blockedRoutes ??= []).push(blocked);
       }
       void touch(run);
       if (activity.stopped || record.status === "cancelled") return "cancelled";
+      if (decision?.action === "retry-same") {
+        transientRetries++;
+        await new Promise<void>((resolve) => setTimeout(resolve, Math.min(decision.backoffMs, POLICY_MAX_WAIT_MS)));
+        if (activity.stopped) return "cancelled";
+        continue;
+      }
+      if (decision?.action === "rotate") {
+        // The saved policy picks the next route for the same step, with no user prompt.
+        continue;
+      }
+      if (decision?.action === "reconnect") {
+        const refreshed = await options.available(smart.settings, true);
+        await offerWorkers(activity, { ...task, connector: undefined, model: "", inputs: [...new Set([...task.inputs, step.id])] }, refreshed,
+          `${choice.connector} needs a new sign-in before it can run this step. Reconnect it, or choose another model. Partial work has been kept.`);
+        return "waiting";
+      }
       if (job && record.status === "failed" && !limited && !timedOut) {
         const limit = job.budget.maxConsecutiveFailures ?? 3;
         if (job.consecutiveFailures >= limit) {

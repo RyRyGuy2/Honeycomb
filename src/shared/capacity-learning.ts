@@ -17,7 +17,7 @@ export const ESTIMATOR = {
   warningThresholds: [20, 10, 0],
 } as const;
 
-const QUOTA = /free usage limit reached|usage limit (?:reached|exceeded)|(?:quota|credits?|allowance|tokens?) (?:has been |have been |is |are )?(?:exceeded|exhausted|depleted|used up|spent)|out of (?:credits|quota|tokens)|insufficient (?:quota|credits|balance)|(?:daily|monthly|weekly) (?:limit|quota) (?:reached|exceeded|exhausted)|(?<!rate )limit reached for (?:your )?(?:account|plan|credits|quota|tokens)/i;
+const QUOTA = /free usage limit reached|usage limit (?:reached|exceeded)|(?:quota|credits?|allowance|tokens?) (?:has been |have been |is |are )?(?:exceeded|exhausted|depleted|used up|spent)|out of (?:credits|quota|tokens)|insufficient (?:quota|credits|balance)|(?:daily|monthly|weekly) (?:limit|quota) (?:reached|exceeded|exhausted)|(?<!rate )limit reached for (?:your )?(?:account|plan|credits|quota|tokens)|\bhit (?:your|the) (?:usage|plan|quota) limit\b/i;
 const BILLING = /unauthori[sz]ed|invalid api key|incorrect api key|authentication|payment|billing|forbidden|not signed in|please (?:log|sign) in|subscription (?:required|expired)/i;
 const RATE = /rate.?limit|too many requests|requests? per (?:second|minute|hour)|slow down|retry.after/i;
 const CAPACITY = /overloaded|at capacity|capacity|temporarily unavailable|service unavailable|high demand|try again later|bad gateway|gateway timeout/i;

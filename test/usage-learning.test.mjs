@@ -43,6 +43,7 @@ test("a rate-limit message is not mistaken for exhausted quota", () => {
   assert.equal(classifyFailure({ status: 429, text: "Rate limit reached for requests" }), "request_rate_limited");
   assert.equal(classifyFailure({ text: "Rate limit reached for gpt-x in organization" }), "request_rate_limited");
   assert.equal(classifyFailure({ text: "Limit reached for your account credits" }), "quota_exhausted");
+  assert.equal(classifyFailure({ text: "You've hit your usage limit." }), "quota_exhausted");
 });
 
 test("the plan's illustrative example: three exhausted days and 600K consumed is about 69% remaining", () => {

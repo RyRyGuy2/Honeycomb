@@ -613,6 +613,29 @@ test("restoring an orphaned worker-number question recovers provider choices and
   assert.equal(restored.requests.length, 0);
 });
 
+test("a saved routing policy keeps its order and rotates a worker without a prompt", async () => {
+  const policy = {
+    schemaVersion: 1, id: "default", revision: 1, name: "Default policy",
+    workerRoutes: ["opencode/opencode-go/fast-flash", "codex/codex-max"],
+    coordinatorRoutes: ["codex/codex-max", "opencode/opencode-go/fast-flash"],
+    fallback: "cross-model", allowedBilling: ["free", "included", "metered", "unknown"],
+  };
+  const { smart, requests } = service([
+    task(), { run: { status: "failed", events: [{ type: "error", text: "You've hit your usage limit." }] } },
+    "Verified.", { action: "finish", reply: "Done." },
+  ]);
+  const id = smart.start(request, undefined, "[]", parseSmartSettings({ agentControl: 2, routingPolicy: policy }));
+  await waitFor(() => smart.find(id)?.status === "completed");
+  // The policy order decides the worker, a quota failure rotates to the next route, and no question is asked.
+  assert.deepEqual(requests.map(({ providerId, modelOverride }) => [providerId, modelOverride]), [
+    ["opencode", "opencode-go/fast-flash"], ["opencode", "opencode-go/fast-flash"],
+    ["codex", "codex-max"], ["codex", "codex-max"],
+  ]);
+  assert.equal(smart.find(id).smart.pending, undefined);
+  assert.equal(smart.find(id).steps.length, 2);
+  assert.equal(smart.find(id).smart.reply, "Done.");
+});
+
 test("disabled agents cannot launch workers and direct answers need no approval", async () => {
   const { smart, requests } = service([task()]);
   const id = smart.start(request, undefined, "[]", parseSmartSettings({ agentControl: 0 }));
