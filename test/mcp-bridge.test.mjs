@@ -1,11 +1,11 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import { mkdtemp, mkdir, rm } from "node:fs/promises";
+import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import {
-  callBridge, createBridgeToken, createMcpBridge, runBridgeMethod, startBridgeServer,
+  callBridge, createBridgeToken, createMcpBridge, readBridgeToken, runBridgeMethod, startBridgeServer,
 } from "../dist/service/mcpbridge.js";
 
 const ROUTES = [
@@ -115,6 +115,18 @@ test("select_route asks the service and forwards a failure without a secret", as
   const recorded = await bridge.reportFailure("owner-1", { runId: "run-1", text: "Free usage limit reached" });
   assert.equal(recorded.recorded, true);
   await assert.rejects(bridge.reportFailure("owner-1", { runId: "run-1", token: "abc" }), /must not contain a secret field/);
+});
+
+test("a saved token is reused and a damaged token file is ignored", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "honeycomb-mcp-token-"));
+  t.after(() => rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 25 }));
+  const file = join(root, "mcp-token");
+  assert.equal(await readBridgeToken(file), undefined);
+  const token = createBridgeToken();
+  await writeFile(file, `${token}\n`);
+  assert.equal(await readBridgeToken(file), token);
+  await writeFile(file, "not-a-token\n");
+  assert.equal(await readBridgeToken(file), undefined);
 });
 
 test("the bridge answers only its token and only known methods", async (t) => {

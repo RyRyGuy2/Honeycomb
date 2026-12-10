@@ -1,5 +1,5 @@
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
-import { realpath } from "node:fs/promises";
+import { readFile, realpath } from "node:fs/promises";
 import { createServer, connect, type Server, type Socket } from "node:net";
 import { isAbsolute, join, resolve, sep } from "node:path";
 import { tmpdir } from "node:os";
@@ -247,6 +247,21 @@ export function defaultBridgePath(scope = process.env.USERNAME ?? process.env.US
 
 export function createBridgeToken(): string {
   return randomBytes(32).toString("hex");
+}
+
+const TOKEN_FILE_PATTERN = /^[a-f0-9]{64}$/;
+
+/**
+ * The app reuses the token it wrote earlier, so a client stays configured after a restart.
+ * A missing or malformed file means the app creates a new token instead.
+ */
+export async function readBridgeToken(path: string): Promise<string | undefined> {
+  try {
+    const token = (await readFile(path, "utf8")).trim();
+    return TOKEN_FILE_PATTERN.test(token) ? token : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 export interface BridgeEndpoint {

@@ -28,6 +28,7 @@ export function createMcpServer(endpoint: BridgeEndpoint, ownerId: string): McpS
   server.registerTool("list_routes", {
     description: "List the model routes the Honeycomb service knows, with availability and billing.",
     inputSchema: {},
+    annotations: { readOnlyHint: true, openWorldHint: false },
   }, async () => json(await call(endpoint, ownerId, "list_routes")));
 
   server.registerTool("select_route", {
@@ -37,6 +38,7 @@ export function createMcpServer(endpoint: BridgeEndpoint, ownerId: string): McpS
       needs: z.array(z.enum(["chat", "review", "edit", "coordinator"])).max(4).optional()
         .describe("Capabilities the step needs, such as edit for a writer."),
     },
+    annotations: { readOnlyHint: true, openWorldHint: false },
   }, async ({ model, needs }) => {
     const route = await call(endpoint, ownerId, "select_route", {
       ...(model ? { model } : {}), ...(needs ? { needs } : {}),
@@ -47,6 +49,7 @@ export function createMcpServer(endpoint: BridgeEndpoint, ownerId: string): McpS
   server.registerTool("scope_project", {
     description: "Turn an absolute project folder into an opaque project ID for start_run. Folders outside the allowed list are refused.",
     inputSchema: { path: z.string().min(1).max(1_000).describe("The absolute project folder path.") },
+    annotations: { readOnlyHint: true, openWorldHint: false },
   }, async ({ path }) => json(await call(endpoint, ownerId, "scope_project", { path })));
 
   server.registerTool("start_run", {
@@ -57,6 +60,7 @@ export function createMcpServer(endpoint: BridgeEndpoint, ownerId: string): McpS
       prompt: z.string().min(1).max(20_000).describe("The task for the worker."),
       requestId: z.string().min(1).max(120).describe("A stable ID for this request, reused on every retry."),
     },
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true },
   }, async ({ projectId, routeId, prompt, requestId }) =>
     json(await call(endpoint, ownerId, "start_run", { projectId, routeId, prompt, requestId })));
 
@@ -69,6 +73,7 @@ export function createMcpServer(endpoint: BridgeEndpoint, ownerId: string): McpS
       cancelled: z.boolean().optional(),
       timedOut: z.boolean().optional(),
     },
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   }, async ({ runId, text, status, cancelled, timedOut }) => json(await call(endpoint, ownerId, "report_failure", {
     runId, ...(text ? { text } : {}), ...(status !== undefined ? { status } : {}),
     ...(cancelled ? { cancelled } : {}), ...(timedOut ? { timedOut } : {}),

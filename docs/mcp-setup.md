@@ -24,6 +24,9 @@ folder, and it prints the endpoint path to stderr. Copy the token from that file
 client's environment. The bridge stays off when its listener or token cannot be created; the
 app log then says so.
 
+A restart keeps the same token, so you configure the client once. Delete `mcp-token` while the
+app is closed to force a new token, then update the client.
+
 Keep the token out of files you commit. Pass it through the client's environment setting.
 
 ## Tools
@@ -51,6 +54,12 @@ Repeat `--env` for each extra variable. Then check the entry with `codex mcp lis
 
 The removed `codex mcp-server` command is not used anywhere in this project.
 
+Codex asks for approval before a tool that starts or reports work (`start_run`,
+`report_failure`). The read tools (`list_routes`, `select_route`, `scope_project`) run without a
+prompt, because the server marks them read-only. In `codex exec` nobody can answer an approval
+prompt, so a run start fails with "MCP tool call requires approval". Use the interactive CLI and
+accept the prompt, or pass `--approve-for-me`.
+
 ## Claude Code
 
 The Claude Code CLI was not installed on this machine, so no command was run and no flag is
@@ -73,5 +82,19 @@ before you write a snippet.
 
 ## Live smoke results
 
-None recorded. No account was used and no real provider was started. The fixture tests in
-`test/mcp-worker.test.mjs` use a local fake MCP server only.
+Checked on 2026-12-10 against the running app and `codex-cli 0.172.0`:
+
+- `codex mcp add` wrote the entry, and `codex mcp get honeycomb` shows it.
+- A plain stdio client listed all five tools and read the routes.
+- Codex called `list_routes` with no approval prompt and printed three route IDs.
+- Codex called `scope_project` and `start_run` with `--approve-for-me`. The run finished in the
+  app with status `completed`.
+- A second call with the same `requestId`, from a new Codex session, returned the same run ID
+  and started no new run.
+- A restart of the app kept the same token, so the Codex entry stayed valid.
+
+Under `codex exec` with the default approval policy, `start_run` fails with "MCP tool call
+requires approval". The read tools work there, and the run starts with `--approve-for-me`.
+Codex also waits for stdin when it is a pipe; add `< /dev/null` to a scripted `codex exec`.
+
+Not checked: Claude Code, and any provider account beyond the local Codex login.

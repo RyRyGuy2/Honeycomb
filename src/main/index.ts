@@ -38,7 +38,7 @@ import { createRunService } from "../service/runs.js";
 import { createSmartWorkflows } from "../service/smart-workflow.js";
 import { parseSmartSettings } from "../service/smart-routing.js";
 import { createMcpHost } from "../service/mcp-host.js";
-import { createBridgeToken, createMcpBridge, defaultBridgePath, startBridgeServer } from "../service/mcpbridge.js";
+import { createBridgeToken, createMcpBridge, defaultBridgePath, readBridgeToken, startBridgeServer } from "../service/mcpbridge.js";
 import { guardPolicyWrite } from "../service/routing-policy-store.js";
 import { parseContinuousRequest } from "../shared/continuous.js";
 import type { SmartCatalogEntry } from "../service/smart-routing.js";
@@ -486,14 +486,18 @@ let mcpBridge: { close: () => Promise<void> } | undefined;
 async function startMcpBridge() {
   if (mcpBridge) return;
   try {
-    const endpoint = { path: defaultBridgePath(), token: createBridgeToken() };
     const tokenFile = join(app.getPath("userData"), "mcp-token");
+    // A saved token keeps every client configured after a restart. Only a missing file makes a new one.
+    const saved = await readBridgeToken(tokenFile);
+    const endpoint = { path: defaultBridgePath(), token: saved ?? createBridgeToken() };
     mcpBridge = await startBridgeServer({
       bridge: createMcpBridge({ host: mcpHost, allowedProjects: () => projects.map((project) => project.path) }),
       endpoint,
     });
-    await mkdir(app.getPath("userData"), { recursive: true });
-    await writeFile(tokenFile, `${endpoint.token}\n`, { mode: 0o600 });
+    if (!saved) {
+      await mkdir(app.getPath("userData"), { recursive: true });
+      await writeFile(tokenFile, `${endpoint.token}\n`, { mode: 0o600 });
+    }
     console.error(`Honeycomb MCP bridge is listening on ${endpoint.path}. Token file: ${tokenFile}`);
   } catch (error) {
     mcpBridge = undefined;
