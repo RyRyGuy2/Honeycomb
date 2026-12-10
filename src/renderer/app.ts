@@ -4343,12 +4343,7 @@ get("mcp-setup-codex", HTMLButtonElement).addEventListener("click", async (event
 });
 get("mcp-copy-setup", HTMLButtonElement).addEventListener("click", () => {
   const status = get("mcp-setup-status");
-  if (!mcpSetup) {
-    status.textContent = "MCP setup is not ready yet.";
-    status.dataset.error = "true";
-    return;
-  }
-  void api.copyInstallCommand(mcpSetup.setupCommand).then(() => {
+  void api.copyMcpSetupCommand().then(() => {
     status.textContent = "Setup command copied.";
     status.dataset.error = "false";
   }).catch((error) => {

@@ -130,6 +130,7 @@ const api: HoneycombApi = {
   runtimeCancel: (runId) => invoke("runtime-cancel", runId),
   mcpSetupStatus: () => invoke("mcp-setup-status"),
   setupCodexMcp: () => invoke("mcp-setup-codex"),
+  copyMcpSetupCommand: () => invoke("copy-mcp-setup-command"),
   onRuntimeRun(callback) {
     const listener = (_event: IpcRendererEvent, value: { runId: string }) => callback(value);
     ipcRenderer.on("honeycomb:runtime-run", listener);

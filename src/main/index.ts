@@ -505,7 +505,7 @@ async function mcpSetupStatus(): Promise<McpSetupStatus> {
     entry: launch.args[0] ?? "",
     runtimeRunning: false,
     codex: { found: false, configured: false },
-    setupCommand: `codex ${formatArgv(codexMcpAddArgs("honeycomb", launch))}`,
+    setupCommand: mcpSetupCommand(),
   };
   try {
     const report = await runtimeCall("runtime_status") as { pid?: unknown };
@@ -528,6 +528,11 @@ async function mcpSetupStatus(): Promise<McpSetupStatus> {
     status.codex.detail = "The Codex CLI was not found.";
   }
   return status;
+}
+
+/** The setup command is built here, so the renderer never supplies clipboard text. */
+function mcpSetupCommand(): string {
+  return `codex ${formatArgv(codexMcpAddArgs("honeycomb", mcpLaunchSpec()))}`;
 }
 
 async function setupCodexMcp(): Promise<McpSetupStatus> {
@@ -1792,6 +1797,7 @@ function registerHandlers() {
   });
   handle("mcp-setup-status", () => mcpSetupStatus());
   handle("mcp-setup-codex", () => setupCodexMcp());
+  handle("copy-mcp-setup-command", () => clipboard.writeText(mcpSetupCommand()));
   handle("sidebar-menu", async (request, window) => {
     const { target, id, x, y } = asRecord(request) ?? {};
     if ((target !== "project" && target !== "chat" && target !== "workflow") || typeof id !== "string" ||
