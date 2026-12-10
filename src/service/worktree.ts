@@ -423,7 +423,11 @@ export function createWorktreeManager(directory: () => string, onChanged: () => 
         await checkProjectCheckout(record.repository, review.targetCommit, mergedTree);
         const commit = await snapshotCommit(record.repository, mergedTree, review.targetCommit, `Apply changes from ${record.branch}`, commitSettings);
         // A local receive-pack checks the expected branch tip and updates its checked-out files and index.
-        const applied = await git(record.repository, ["send-pack", "--receive-pack=git -c receive.denyCurrentBranch=updateInstead receive-pack",
+        // Project hooks stay out of the apply: a pre-receive hook can refuse a reviewed change, and a
+        // post-receive hook can run side effects that the owner never approved. An empty device path
+        // disables hook lookup on Windows and on POSIX systems alike.
+        const applied = await git(record.repository, ["send-pack",
+          "--receive-pack=git -c core.hooksPath=/dev/null -c receive.denyCurrentBranch=updateInstead receive-pack",
           `--force-with-lease=${targetRef}:${review.targetCommit}`, ".", `${commit}:${targetRef}`]);
         if (applied.code !== 0) {
           const current = await prepareApply(id);

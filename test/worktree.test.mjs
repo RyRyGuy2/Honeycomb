@@ -403,6 +403,51 @@ test("applying commits exactly the reviewed contents and keeps the worktree and 
   await assert.rejects(manager.apply(record.id, review.token), /no longer available/);
 });
 
+test("a project hook cannot block or observe an applied review", async (t) => {
+  const { root, repository } = await repositoryWithCommit(t);
+  // A hook such as a policy check or a local Git LFS install must not decide whether an apply lands.
+  const hooks = join(repository, ".git", "hooks");
+  await mkdir(hooks, { recursive: true });
+  const pre = join(hooks, "pre-receive");
+  const post = join(hooks, "post-receive");
+  await writeFile(pre, "#!/bin/sh\necho refused >&2\nexit 1\n");
+  await writeFile(post, "#!/bin/sh\necho ran > \"$GIT_DIR/applied-by-hook\"\n");
+  await chmod(pre, 0o755);
+  await chmod(post, 0o755);
+  const manager = createWorktreeManager(() => join(root, "worktrees"));
+  const record = await manager.create(repository);
+  await writeFile(join(record.path, "app.txt"), "applied past the hook\n");
+  const review = await manager.reviewApply(record.id);
+  const result = await manager.apply(record.id, review.token);
+  assert.equal(result.status, "applied");
+  assert.equal(git(repository, "show", "HEAD:app.txt"), "applied past the hook\n");
+  assert.equal(await exists(join(repository, ".git", "applied-by-hook")), false);
+  assert.equal(git(repository, "status", "--porcelain"), "");
+});
+
+test("a project path with a space applies the reviewed change", async (t) => {
+  // Windows passes the project path to a nested Git command, so a space must survive as one argument.
+  const root = await mkdtemp(join(tmpdir(), "honeycomb-worktree-test-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const repository = join(root, "my project folder");
+  await mkdir(repository, { recursive: true });
+  git(repository, "init", "-q", "-b", "main");
+  git(repository, "config", "core.autocrlf", "false");
+  await writeFile(join(repository, "app.txt"), "hello\n");
+  git(repository, "add", "-A");
+  git(repository, "commit", "-q", "-m", "Initial commit");
+  const manager = createWorktreeManager(() => join(root, "work tree root"));
+  const record = await manager.create(repository);
+  await writeFile(join(record.path, "app.txt"), "spaced path\n");
+  await writeFile(join(record.path, "new file.txt"), "added\n");
+  const review = await manager.reviewApply(record.id);
+  const result = await manager.apply(record.id, review.token);
+  assert.equal(result.status, "applied");
+  assert.equal(git(repository, "show", "HEAD:app.txt"), "spaced path\n");
+  assert.equal(git(repository, "show", "HEAD:new file.txt"), "added\n");
+  assert.equal(git(repository, "status", "--porcelain"), "");
+});
+
 test("applying credits the configured Git identity alongside Honeycomb", async (t) => {
   const { root, repository } = await repositoryWithCommit(t);
   git(repository, "config", "user.name", "Ada Lovelace");
