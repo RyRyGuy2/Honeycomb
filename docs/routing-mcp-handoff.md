@@ -6,8 +6,9 @@ what has never been run, and how to finish the plan. The running log is
 
 ## 1. State of the branch
 
-- Base: `41939ff` on `dev`. `origin/dev` has since moved to `4444e00`. This branch has not
-  been updated against it, and nothing has been merged into `dev`.
+- Base: `41939ff` on `dev`. The branch is merged into `dev` on 2026-12-10, together with
+  `codex/usage-tracking-review` and the graph-replay test fix. On `dev`, `npm run typecheck`
+  passes and `npm test` passes with 381 tests and 0 failures.
 - Commits on this branch, oldest first:
 
 | Hash | Commit | Verified by execution? |
@@ -21,11 +22,13 @@ what has never been run, and how to finish the plan. The running log is
 
 Plus the commit that adds this file.
 
-Every code commit was checked by reading the source and tracing each test by hand. None has
-been compiled, typechecked or run. Treat them as unverified until section 2 passes.
+The "NOT RUN" cells above describe the branch as it was handed over. Every code commit is now
+compiled and run, and the tests pass.
 
-Plan commits not done: 02, 05, 06, 09 to 24. Commit 08 is committed, but its decision
-function is not yet called anywhere (section 4).
+Done since the handover: 05 (policy persistence), 06 (routes and quota pools), 08 (the failure
+decision is wired into the worker loop), and the saved policy order now drives worker and
+coordinator selection. Not done: 02 (needs the original failing log), 09, 12 to 24. The MCP
+server still needs a dependency approval, and the desktop UI still needs the app running.
 
 ## 2. First: verify what exists (needs a shell or CI)
 
@@ -216,15 +219,15 @@ the progress log with commit hashes and exact check results.
 
 ## 6. Known gaps in the committed code
 
-- Nothing calls `resolveRoute` or `decideFailure` yet. The launch path must call `resolveRoute`
-  and must not read the chain directly, or a vanished or unavailable route could be launched.
+- `resolveRoute` and `decideFailure` are called from `src/service/smart-workflow.ts` through
+  `src/service/smart-route-bridge.ts`. This happens only when a saved policy exists. Without a
+  policy, the legacy ranking and the text matching stay unchanged.
 - "Rate limit reached for your account credits" is classified as a throttle, not exhaustion.
   If a provider reports real credit exhaustion in that wording, the pool is not blocked for its
   sibling routes.
 - A dynamic router is excluded under a granted fallback (decision 5).
-- `src/service/smart-routing.ts` still uses the legacy sort, which puts billing and availability
-  ahead of connector order. The strict chain is not used by anything yet.
-- All test expectations were traced by reading only.
+- `src/service/smart-routing.ts` keeps the legacy sort for jobs with no saved policy. With a
+  saved policy, the saved order decides and billing never reorders it.
 
 ## 7. Rules for whoever continues
 

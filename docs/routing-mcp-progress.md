@@ -65,10 +65,10 @@ owner's request, for review. Nothing is merged or published; those stay with the
 |---|--------|--------|
 | 01 | docs: record routing and MCP implementation baseline | Committed as `d8eb06f` (docs only; no test run, nothing pushed) |
 | 02 | fix: make reviewed worktree apply reliable on Windows | Not started. Blocked: cannot reproduce or run tests without a shell or a pushed CI run |
-| 03 | feat: define versioned model routes and routing policies | Source-reviewed; commit made with this log entry. Tests written, NOT RUN |
-| 04 | feat: build a provider and model route registry | Source-reviewed; commit made with this log entry. Tests written, NOT RUN |
-| 07 | feat: explain deterministic ranked route selection | Source-reviewed; commit made with this log entry. Tests written, NOT RUN |
-| 08 | feat: classify route failures and bounded retries | Source-reviewed; commit made with this log entry. Tests written, NOT RUN. Call site not yet wired |
+| 03 | feat: define versioned model routes and routing policies | Verified on `dev`: `test/routing-policy.test.mjs` passes |
+| 04 | feat: build a provider and model route registry | Verified on `dev`: `test/route-registry.test.mjs` passes |
+| 07 | feat: explain deterministic ranked route selection | Verified on `dev`: `test/route-selection.test.mjs` passes |
+| 08 | feat: classify route failures and bounded retries | Verified on `dev`; `decideFailure` is now called by the worker loop |
 | 05, 06, 09–24 | see the plan | Not started. 05 and 06 need the settings store and quota code, which are not yet read |
 
 Commit 02 is blocked on reproduction. The plan requires reproducing the apply failure in
@@ -167,3 +167,24 @@ and the plan forbids committing one.
    is a test bug and not a code bug, before anyone edits either side.
 3. Confirm whether the renderer resource table should be generated from the renderer's imports,
    or patched one route at a time.
+
+## Continuation — 2026-12-10
+
+The branch is merged into `dev`, with `codex/usage-tracking-review`. The full suite passes on
+`dev`: `npm run typecheck` exits 0, and `npm test` reports 381 tests, 381 pass, 0 fail.
+
+- Commit 05 done. `src/service/routing-policy-store.ts` guards a policy save: it refuses an
+  older revision, copies `smart-settings.json` to a timestamped backup before the first policy
+  write, and writes a temporary file then renames it. `SmartSettings.routingPolicy` is additive
+  and a file without it loads unchanged. Tests: `test/routing-policy-store.test.mjs`.
+- Commit 06 done. `src/service/smart-route-bridge.ts` maps each saved route to the quota pool
+  from `resolveAccount`. One exhausted pool blocks all of its routes with one reason. Unknown
+  remaining never blocks. Tests: `test/smart-route-bridge.test.mjs`.
+- Commit 08 call site done. The worker loop in `src/service/smart-workflow.ts` calls
+  `decideFailure`: a spent quota rotates the pool, a throttle retries the same route with bounded
+  backoff, then rotates that route only. A saved policy also drives the coordinator chain.
+- The worker loop now rotates to the next policy route without a question. A test covers this:
+  "a saved routing policy keeps its order and rotates a worker without a prompt".
+- The classifier now treats "hit your usage limit" as quota exhaustion.
+- Still open: 02, 09, 12 to 24. Commit 09 (durable handoff) and 10 to 12 (recovery) are not
+  started. The UI commits need the app running. The MCP commits need an approved SDK dependency.
