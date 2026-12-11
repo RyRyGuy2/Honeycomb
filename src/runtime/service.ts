@@ -550,6 +550,15 @@ export function createRuntimeService(options: RuntimeServiceOptions) {
   async function dispatchNative(run: RunRecord, assignment: AssignmentRecord, route: { connector: string; model: string }): Promise<void> {
     const cfg = config();
     const editing = assignment.capabilities.includes("edit");
+    // Planning and dispatch are separate turns. A config reload can withdraw an explicit route
+    // in between, so check the saved order again before a provider launch.
+    const explicit = run.workerRoute ? { route: run.workerRoute, role: "worker" as const }
+      : run.routeId ? { route: run.routeId, role: "coordinator" as const } : undefined;
+    if (explicit && !explicitRoutePermitted(cfg, explicit.route, explicit.role)) {
+      await setWaiting(run, "authorization",
+        `The saved policy no longer includes ${explicit.route}. The assignment is kept; add the route back or start a new run.`);
+      return;
+    }
     if (!routeAllowed(cfg, `${route.connector}/${route.model}`, editing)) {
       await setWaiting(run, "authorization", "The saved policy no longer permits this assignment route.");
       return;

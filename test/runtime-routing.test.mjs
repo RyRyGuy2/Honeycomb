@@ -510,20 +510,61 @@ test("recorded sign-in evidence warns at acceptance and clears after a completed
   assert.equal(route.status, "ready", "a successful result clears the sign-in evidence");
 });
 
+test("a worker route removed after planning is not dispatched", async (t) => {
+  const ran = [];
+  const { service, projectId, config } = await serviceFixture(t, {
+    connectors: [
+      { connector: "codex", models: ["codex-max"], edit: true },
+      { connector: "nous", models: ["nous-1"], edit: true },
+    ],
+    coordinatorRoutes: ["codex/codex-max"],
+    workerRoutes: ["nous/nous-1"],
+    executor: {
+      async plan() {
+        // The plan starts while Nous is saved. A reload before dispatch removes it.
+        config.workerRoutes = ["codex/codex-max"];
+        return { summary: "One step.", assignments: [{ title: "Answer", goal: "Reply SMOKE_OK.",
+          acceptance: "The reply is SMOKE_OK.", dependsOn: [], capabilities: ["read"] }] };
+      },
+      async run(input) { ran.push(input); return { status: "completed", text: "SMOKE_OK" }; },
+    },
+  });
+  const started = await service.startRun({
+    ownerId: "owner", projectId, goal: "Reply SMOKE_OK.", prompt: "Reply SMOKE_OK.",
+    requestId: "dispatch-withdrawn-1", coordinator: "codex/codex-max", worker: "nous/nous-1",
+  });
+  const run = await waitFor(async () => {
+    const current = await service.get({ ownerId: "owner" }, { runId: started.run.id });
+    return current?.status === "waiting" ? current : undefined;
+  }, "the withdrawn route to stop dispatch");
+  assert.equal(ran.length, 0, "the withdrawn worker was never launched");
+  assert.equal(run.assignments[0].connector, "nous");
+  assert.equal(run.assignments[0].status, "ready");
+  assert.match(run.reason, /no longer includes nous\/nous-1/);
+});
+
 test("shutdown keeps a recorded cancellation as cancelled, not interrupted", async (t) => {
-  const { service, store, config } = await serviceFixture(t, {
-    connectors: [], coordinatorRoutes: [], workerRoutes: [],
+  const { service, store, projectId, project } = await serviceFixture(t, {
+    connectors: [{ connector: "codex", models: ["codex-max"], edit: true }],
+    coordinatorRoutes: ["codex/codex-max"], workerRoutes: ["codex/codex-max"],
     executor: { plan: async () => assert.fail("shutdown must not plan"), run: async () => assert.fail("shutdown must not run") },
   });
   const created = store.createRun({
-    id: "run-cancelled-at-shutdown", ownerId: "owner", projectId: "project-x",
-    projectPath: config.allowedProjects[0], goal: "Do it", prompt: "Do it",
+    id: "run-cancelled-at-shutdown", ownerId: "owner", projectId,
+    projectPath: project, goal: "Do it", prompt: "Do it",
     requestId: "shutdown-cancel-1", inputHash: "shutdown-cancel-1", configRevision: 1,
   });
+  store.storePlan(created.run.id, 1, { summary: "One step.", assignments: [{ title: "Work",
+    goal: "Do it", acceptance: "Done", dependsOn: [], capabilities: ["read"] }] },
+  () => ({ connector: "codex", model: "codex-max" }));
   store.updateRun(created.run.id, { status: "running", cancelRequested: true });
+  const assignment = store.assignments(created.run.id)[0];
+  const lease = store.claimNative(assignment.id, "native-owner", 5_000);
   await service.shutdown();
   const run = store.run(created.run.id);
   assert.equal(run.status, "cancelled");
   assert.match(run.reason, /cancellation was requested/);
+  assert.equal(store.assignment(assignment.id).status, "cancelled", "open assignments are closed");
+  assert.equal(store.attempt(lease.attempt.id).status, "cancelled", "open attempts are closed");
   assert.ok(store.events(run.id).some((event) => event.type === "cancelled"));
 });

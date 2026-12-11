@@ -53,7 +53,7 @@ In rough priority order:
 | Add a live edit smoke test for one editing-only connector | The read-only refusal is verified, but edit execution is not. This is the largest remaining correctness gap. | `test/` and the worktree path in `src/runtime/service.ts`. |
 | Make route health expire and clean up | `route_health` rows are ignored after 15 minutes but stay in the database. A cleanup pass keeps the table small. | `RuntimeStore.routeProblems` and `recordRouteProblem` in `src/runtime/store.ts`. |
 | Add `checkedAt` and probe detail to `list_routes` | Users cannot see when discovery last ran. A timestamp makes a stale `ready` easier to diagnose. | `SavedRouteView` and `routeList` in `src/runtime/service.ts`. |
-| Cover auth warning and clear paths in the protocol tests | The runtime tests cover the service, but the MCP response shape for `warning` is only checks by hand. | `test/runtime-routing.test.mjs`, `src/mcp/server.ts`. |
+| Cover auth warning and clear paths in the protocol tests | The runtime tests cover the service, but the MCP response shape for `warning` is only checked by hand. | `test/runtime-routing.test.mjs`, `src/mcp/server.ts`. |
 | Document and test Claude Code setup | Claude Code was not installed on this machine, so its MCP command is not verified. | `docs/mcp-setup.md`, then a live check on a machine with the CLI. |
 | Consider a per-model route status | Sign-in evidence is per connector, which fits one CLI login. A future connector with per-model entitlements would need finer evidence. | `RouteAvailability` and `routeHealth` design. |
 
