@@ -77,7 +77,11 @@ export const codebuddy: ProviderAdapter = {
 
 export const kiro: ProviderAdapter = {
   id: "kiro", name: freeAgentCatalog.kiro.name, executableName: "kiro-cli", override: "HONEYCOMB_KIRO_PATH", npmLaunchers: [],
-  installDirectories: process.platform === "win32" ? [join(process.env.ProgramFiles || "C:\\Program Files", "Kiro-Cli")] : [],
+  // The Windows installer uses the user-local folder; an administrator install uses Program Files.
+  installDirectories: process.platform === "win32"
+    ? [join(process.env.LOCALAPPDATA || join(homedir(), "AppData", "Local"), "Kiro-Cli"),
+      join(process.env.ProgramFiles || "C:\\Program Files", "Kiro-Cli")]
+    : [],
   authEnvironment: ["KIRO_API_KEY"], secretEnvironment: ["KIRO_API_KEY"], headless: true, parseVersion,
   helpArgs: ["chat", "--help"], requiredHelpFlags: ["--no-interactive", "--trust-tools", "--output-format", "--model", "--v3"],
   versionIssue(version) {

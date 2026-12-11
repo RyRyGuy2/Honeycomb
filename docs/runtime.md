@@ -62,8 +62,44 @@ A native coordinator plans the goal. The runtime saves the plan, then dispatches
 assignments. Routing, provider budgets and concurrency limits come from the saved configuration
 and the existing run service.
 
+`start_run` distinguishes two selections. `coordinator` names the route that plans the run.
+`worker` names the route that executes its assignments. With only `coordinator`, that route also
+does the work. An explicit selection is binding: a plan that names another route is refused, and
+a retry keeps the same route. Planning checks the saved order again, so a config reload that
+removes the explicit route fails the run with its name instead of substituting another route. A
+route the policy did not choose may rotate only after a failed attempt, and a route with no
+explicit requirement still fails clearly rather than using a different model silently.
+
+Capability is part of routing. An adapter that runs only with edit access cannot plan or review,
+so it is not a coordinator route and a read-only assignment for it is refused with that reason.
+
+The original request text reaches the coordinator and each worker, even when the goal is identical
+to it, so exact output, format and tool restrictions are not lost in planning.
+
 Native execution reuses `createRunService` and the existing provider adapters. Edits use the
-existing worktree manager. The runtime does not add a parallel provider or orchestrator.
+existing worktree manager. The runtime does not add a parallel provider or orchestrator. A turn
+waits in the run service's queue when another accepted turn holds its slot; it does not fail with
+an active-run error.
+
+Overlapping starts queue. The runtime never refuses a run because another run is active. Planning
+and native work share the saved concurrency limit, so extra runs wait in `queued` and start when a
+slot frees. When a slot frees, the runtime also advances any running run whose assignment is ready.
+
+## Discovery and availability
+
+Discovery runs in the runtime as well as the desktop, with the same managed install folders. The
+desktop writes `managedConnectorRoot` and, when present, `managedOpenCode` into `config.json`, so
+Kilo, Clixad, Cline, Darce, Omi, Vibe, Alysis and a downloaded OpenCode are found without being on
+PATH. `HONEYCOMB_*_PATH` overrides accept a native `.exe`; on Windows a `.cmd` or `.bat` override
+is resolved to its package entry so it runs without a shell.
+
+`routes` reports a per-route status: `ready`, `missing-executable`, `auth-required`,
+`unsupported-capability` or `excluded-by-policy`, with `roles`, `supportedRoles` and an `action`.
+A saved route is never reported as available only because it exists. A sign-in failure observed in
+planning or execution is stored as durable evidence and reported until a later attempt succeeds or
+15 minutes pass. `start_run` refuses a route with a missing executable or an unsupported role
+before it stores the run, and returns a `warning` for recorded sign-in evidence instead of assuming
+the account is still signed out.
 
 ## External workers
 
@@ -87,9 +123,12 @@ artifacts remain.
 
 On startup the runtime reconciles state:
 
-- Runs that were active are marked interrupted with a reason.
-- Expired leases are released for reassignment.
+- Runs that were active are marked interrupted with a reason and recovery instructions.
+- A run whose cancellation was already recorded becomes cancelled, not interrupted. An explicit
+  runtime shutdown applies the same rule.
+- Expired leases are released for reassignment, and the open attempt is recorded on the event.
 - A late result is kept as an artifact, never applied as the current result.
+- No ambiguous provider launch is replayed automatically.
 
 Lease expiry also runs every ten seconds while the runtime is live. One runtime owns a data folder,
 so there is no competing writer.

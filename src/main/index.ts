@@ -555,24 +555,32 @@ async function setupCodexMcp(): Promise<McpSetupStatus> {
 async function syncRuntimeConfig(): Promise<void> {
   try {
     const catalog = await smartCatalog(smartSettings).catch(() => []);
-    // Every connector this build can see becomes a route, including ones that list no models; those
-    // use the connector's own saved model. Freecode is interactive-only and Freebuff is a handoff.
+    // A route exists only for a connector that discovery found. A saved model alone must not make
+    // a missing CLI look available. Freecode is interactive-only and Freebuff is a handoff.
+    const detected = new Set(catalog.map((entry) => entry.connector));
     const connectors = catalog.filter((entry) => isCliProvider(entry.connector) && entry.connector !== "freecode")
       .flatMap((entry) => {
         const models = entry.catalog.models.filter((model) => model.available).map((model) => model.id);
         return [{ connector: entry.connector, models: models.length ? models : [CONNECTOR_DEFAULT_MODEL],
-          edit: supportsWorktreeEditing(entry.connector), billing: "unknown" }];
+          edit: supportsWorktreeEditing(entry.connector), coordinate: !isEditOnlyAgent(entry.connector), billing: "unknown" }];
       });
     for (const strength of smartSettings.strengths) {
       if (!isCliProvider(strength.connector) || strength.connector === "freecode" || !strength.model) continue;
-      if (connectors.some((entry) => entry.connector === strength.connector)) continue;
-      connectors.push({ connector: strength.connector, models: [strength.model],
-        edit: supportsWorktreeEditing(strength.connector), billing: "unknown" });
+      if (!detected.has(strength.connector)) continue;
+      const entry = connectors.find((candidate) => candidate.connector === strength.connector);
+      if (!entry || entry.models.includes(strength.model)) continue;
+      entry.models.push(strength.model);
     }
     const allowed = connectors.flatMap((entry) => entry.models.map((model) => `${entry.connector}/${model}`));
     const policy = smartSettings.routingPolicy;
     const workerRoutes = policy?.workerRoutes.filter((route) => allowed.includes(route)) ?? allowed;
-    const coordinatorRoutes = policy?.coordinatorRoutes.filter((route) => allowed.includes(route)) ?? workerRoutes;
+    // Coordinator routes must be able to plan and review. An editing-only adapter cannot.
+    const coordinatorCapable = (route: string) => {
+      const connector = route.slice(0, route.indexOf("/"));
+      return connectors.some((entry) => entry.connector === connector && entry.coordinate === true);
+    };
+    const coordinatorRoutes = (policy?.coordinatorRoutes.filter((route) => allowed.includes(route)) ?? workerRoutes)
+      .filter(coordinatorCapable);
     const budgets = (smartSettings.usageBudgets ?? []).map((budget) => ({
       connector: budget.connector, model: budget.model || "*", limit: budget.limit, unit: budget.unit,
       used: budget.used, since: budget.since, period: budget.period,
@@ -585,7 +593,10 @@ async function syncRuntimeConfig(): Promise<void> {
       schemaVersion: 1, revision: runtimeConfigRevision,
       allowedProjects: projects.map((project) => project.path),
       connectors,
-      coordinatorRoutes: coordinatorRoutes.length ? coordinatorRoutes : workerRoutes,
+      // The runtime uses the same managed installs the desktop discovers, including a downloaded OpenCode.
+      managedConnectorRoot: app.getPath("userData"),
+      ...(getOpenCodePath() ? { managedOpenCode: getOpenCodePath()! } : {}),
+      coordinatorRoutes,
       workerRoutes,
       maxConcurrentAssignments: agentRunSettings.maxConcurrentRuns,
       maxAssignmentsPerRun: 12,

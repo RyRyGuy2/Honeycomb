@@ -73,10 +73,10 @@ environment. Check `claude mcp add --help` for your installed version.
 
 | Tool | Purpose |
 | --- | --- |
-| `list_routes` | Connector and model routes the saved configuration permits. Every installed connector is listed; one that names no model appears with the model `cli-default`, which runs with the connector's own saved model. Freecode and Freebuff are not listed. |
-| `select_route` | The route the saved policy would choose. An exact model is binding. |
+| `list_routes` | Connector and model routes the saved configuration permits, with the role each route can serve and whether it can run. One that names no model appears with the model `cli-default`, which runs with the connector's own saved model. Freecode and Freebuff are not listed. |
+| `select_route` | The first ready route the saved policy would choose. An exact model is binding; a blocked or incapable route is never returned. |
 | `scope_project` | Validate an allowed project folder and return an opaque project ID. |
-| `start_run` | Persist and accept a run, then return `runId`, `status` and `runUrl` promptly. |
+| `start_run` | Persist and accept a run, then return `runId`, `status` and `runUrl` promptly. `coordinator` selects the planning route; `worker` selects the exact route that executes every assignment. |
 | `get_run` | Read one run or the latest accessible run, with bounded events and artifacts. |
 | `cancel_run` | Persist cancellation and stop native work. Saved worktrees stay. |
 | `register_worker` | Register an external session for one project and get a scoped worker token. |
@@ -89,11 +89,61 @@ Rules that clients must follow:
 
 - Call `scope_project` before `start_run`.
 - Reuse the same `requestId` on every retry. A reused ID with different input is a conflict.
+- Start every run you need. An overlapping `start_run` is accepted as `queued`; the runtime starts
+  it when a concurrency slot frees. Do not wait for an earlier run to finish first.
+- Pass `coordinator` to choose the route that plans the run, and `worker` to choose the route that
+  executes its assignments. With only `coordinator`, that route also does the work. An explicit
+  route is binding: the coordinator may not change it, and a retry keeps it. The runtime checks the
+  saved order again when planning starts; if a config reload removed the explicit route, the run
+  fails with its name instead of using another route.
+- `start_run` returns a `warning` when it has recorded sign-in evidence for an explicit route. It
+  still accepts the run because the owner may have signed in since the evidence was recorded.
+- A route that cannot launch is refused before the run is stored. The error names the missing
+  executable, the sign-in step, or the unsupported role.
 - A claim can return no work. Use the returned `retryAfterMs`; do not poll without a delay.
 - Keep the lease token and generation from the claim. A stale submission is refused, and its result
   is kept as an artifact.
 - Do not put provider API keys or other secrets in tool arguments. The runtime refuses
   secret-looking fields by name.
+
+## Route availability
+
+`list_routes` reports one status for each saved route. A route is never `ready` only because it
+is saved in the configuration.
+
+| Status | Meaning | What unblocks it |
+| --- | --- | --- |
+| `ready` | Honeycomb found the connector executable and has no recorded sign-in failure. | Nothing. This proves launch readiness, not account entitlement. |
+| `missing-executable` | Discovery did not find the CLI on PATH, in Honeycomb's managed install folder, or at its configured path. | Install the connector and refresh Connectors, or set its `HONEYCOMB_*_PATH` variable. |
+| `auth-required` | A recent native attempt failed with a sign-in or billing message. | Run the sign-in command in the connector's terminal. The note clears on the next accepted result, or after 15 minutes. |
+| `unsupported-capability` | Every role the saved policy gives the route is one its adapter cannot serve. Editing-only adapters cannot plan, coordinate or review. | Use the connector for editing work in a worktree, or choose a coordinator-capable route. |
+| `excluded-by-policy` | The route is configured but not in the saved worker or coordinator order. | Add it to the route order in Settings → Smart routing. |
+
+Each entry also reports `roles` (the saved roles), `supportedRoles`, `canEdit`, `canCoordinate`,
+and an `action` where one exists. A route that has one supported and one unsupported saved role
+reports `ready` for its supported role; check `supportedRoles` and `canCoordinate` before asking
+it to coordinate. `select_route` applies those checks, so a returned route can serve the requested
+role. Capability comes from the adapter as well as the saved config, so an older config without
+`coordinate` flags cannot make an editing-only adapter a coordinator.
+The runtime finds connectors that the desktop installed into Honeycomb's managed storage, so Kilo,
+Clixad, Cline, Darce, Omi, Vibe and Alysis are not reported as missing only because their npm or
+uv shims are not on PATH.
+
+Editing-only adapters (Cline, Darce, Cursor / Grok Build, Devin, Mistral Vibe, Omi, Alysis Code,
+Hermes Agent and Nous Portal via Hermes) are editing workers only. This is an adapter limitation:
+Honeycomb runs their headless edit mode and does not claim a verified read-only mode. To check one,
+use a normal Code chat with **Edit in worktree**, not a read-only run.
+
+## Concurrency and recovery
+
+Overlapping `start_run` calls are accepted as `queued`. Planning and native work share the saved
+concurrency limit; a turn waits in the run scheduler instead of failing because another accepted
+run is active. Cancellation removes a queued turn before it launches.
+
+After a runtime restart, a run that was mid-launch is `interrupted`, its open attempts are `expired`,
+and the event and `get_run` recovery field say that Honeycomb did not replay it. A run whose
+cancellation was already recorded becomes `cancelled`, not `interrupted`. Start a new run to
+continue; Honeycomb never relaunches non-idempotent work automatically.
 
 ## Runtime lifetime
 
@@ -116,8 +166,9 @@ Checked on 2026-12-10:
 - The runtime survived `taskkill /T /F` on a test host that had started it. This is covered by
   `test/runtime.test.mjs`.
 
-Not checked: Claude Code, the Freebuff desktop MCP client, and provider accounts other than the
-local Codex login.
+Not checked: Claude Code, the Freebuff desktop MCP client, and provider accounts other than the local Codex login.
+
+For the checks that still need a person, and the follow-up engineering work, see [next steps](next-steps.md).
 
 ## Files and logs
 

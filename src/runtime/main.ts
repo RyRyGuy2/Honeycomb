@@ -2,6 +2,8 @@ import { appendFileSync, openSync, closeSync, writeSync } from "node:fs";
 import { mkdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
+import { configureManagedConnectorPaths, managedConnectorRoot } from "../providers/index.js";
+import { managedOpenCodePath } from "../providers/opencode-install.js";
 import { createWorktreeManager } from "../service/worktree.js";
 import { DEFAULT_RUNTIME_CONFIG, parseRuntimeConfig, type RuntimeConfig } from "../shared/runtime.js";
 import { createExecutor } from "./executor.js";
@@ -129,10 +131,24 @@ async function main(): Promise<void> {
 
   let config = fallbackConfig();
   const configFile = join(dataDir, CONFIG_FILE);
+  /**
+   * The managed installs live beside the runtime folder in the default layout. The desktop also
+   * writes the root explicitly, so an MCP-only data folder finds the same connectors.
+   */
+  function connectorRoot(current: RuntimeConfig): string | undefined {
+    return managedConnectorRoot(current.managedConnectorRoot, dataDir);
+  }
+  function applyConnectorDiscovery(current: RuntimeConfig): void {
+    const root = connectorRoot(current);
+    if (root) configureManagedConnectorPaths(root);
+  }
   async function reloadConfig(): Promise<RuntimeConfig> {
     try {
       const parsed = parseRuntimeConfig(JSON.parse(await readFile(configFile, "utf8")));
-      if (parsed.revision >= config.revision) config = parsed;
+      if (parsed.revision >= config.revision) {
+        config = parsed;
+        applyConnectorDiscovery(config);
+      }
       return config;
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
@@ -145,7 +161,10 @@ async function main(): Promise<void> {
   log(`Runtime owns ${dataDir}. Configuration revision ${config.revision}. Allowed projects: ${config.allowedProjects.length}.`);
 
   const worktrees = createWorktreeManager(() => join(dataDir, "worktrees"));
-  const executor = createExecutor({ worktrees, config: () => config });
+  const executor = createExecutor({
+    worktrees, config: () => config,
+    managedOpenCode: () => config.managedOpenCode ?? (connectorRoot(config) ? managedOpenCodePath(connectorRoot(config)!) : undefined),
+  });
   const service = createRuntimeService({
     store, config: () => config, executor, worktrees,
     log,

@@ -294,6 +294,23 @@ test("a replacement editing attempt gets a different worktree and the old one is
   assert.ok(completed.artifacts.some((artifact) => artifact.kind === "worktree"));
 });
 
+test("overlapping starts queue and all complete within the saved limit", async (t) => {
+  const context = await fixture(t, {
+    config: { maxConcurrentAssignments: 2 },
+    env: { HONEYCOMB_RUNTIME_FIXTURE_DELAY_MS: "30" },
+  });
+  const { projectId } = await scoped(context);
+  const started = await Promise.all(Array.from({ length: 6 }, (_, index) =>
+    context.call("start_run", { projectId, prompt: `Smoke test ${index}.`, requestId: `queue-${index}` })));
+  for (const entry of started) {
+    const run = await waitFor(async () => {
+      const current = await context.call("get_run", { runId: entry.run.id });
+      return current.status === "completed" ? current : undefined;
+    }, `run ${entry.run.id} to complete`, 20_000);
+    assert.match(run.result, /Fixture result/);
+  }
+});
+
 test("the saved request budget stops further assignments and reports waiting", async (t) => {
   const context = await fixture(t, {
     config: { budgets: [{ connector: "codex", model: "codex-max", limit: 1, unit: "requests",

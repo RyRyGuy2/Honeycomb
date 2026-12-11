@@ -29,8 +29,33 @@ export interface RuntimeConnector {
   models: string[];
   /** True when this connector may edit a Git worktree. */
   edit?: boolean;
+  /**
+   * False when the adapter can only run with edit access, so the connector cannot plan a run or do
+   * read-only work. Absent means the connector can coordinate.
+   */
+  coordinate?: boolean;
   /** A human label for billing. Never used for authorization. */
   billing?: string;
+}
+
+/** Why a saved route can or cannot run. A saved route is never "ready" only because it exists. */
+export const ROUTE_STATUSES = ["ready", "missing-executable", "auth-required", "unsupported-capability", "excluded-by-policy"] as const;
+export type RouteStatus = typeof ROUTE_STATUSES[number];
+
+export interface RouteAvailability {
+  status: RouteStatus;
+  /** What Honeycomb observed, in the user's words. */
+  detail?: string;
+  /** The exact step that unblocks the route, when there is one. */
+  action?: string;
+}
+
+/** What an executor could discover about one connector before it launches work. */
+export interface ConnectorProbe extends RouteAvailability {
+  status: "ready" | "missing-executable" | "unsupported-capability";
+  /** False when the adapter has no verified read-only mode. The saved config is not the only source. */
+  canCoordinate?: boolean;
+  canEdit?: boolean;
 }
 
 /**
@@ -58,6 +83,10 @@ export interface RuntimeConfig {
   revision: number;
   allowedProjects: string[];
   connectors: RuntimeConnector[];
+  /** Honeycomb-owned install root. The runtime finds connectors the desktop installed here. */
+  managedConnectorRoot?: string;
+  /** A managed OpenCode executable, when the desktop downloaded one. */
+  managedOpenCode?: string;
   /** Route IDs in policy order. A route is `connector/model`. */
   coordinatorRoutes: string[];
   workerRoutes: string[];
@@ -131,7 +160,9 @@ function parseConnector(value: unknown): RuntimeConnector {
   const connector = text(entry.connector, "Connector ID", 64);
   const models = stringList(entry.models, `Models for ${connector}`, MAX_MODELS, 200);
   if (entry.edit !== undefined && typeof entry.edit !== "boolean") throw new Error("Connector edit must be true or false.");
+  if (entry.coordinate !== undefined && typeof entry.coordinate !== "boolean") throw new Error("Connector coordinate must be true or false.");
   return { connector, models, ...(entry.edit === true ? { edit: true } : {}),
+    ...(entry.coordinate === false ? { coordinate: false } : {}),
     ...(typeof entry.billing === "string" ? { billing: text(entry.billing, "Connector billing", 32) } : {}) };
 }
 
@@ -173,6 +204,8 @@ export function parseRuntimeConfig(value: unknown): RuntimeConfig {
     revision: integer(entry.revision, "Configuration revision", 1, Number.MAX_SAFE_INTEGER),
     allowedProjects: stringList(entry.allowedProjects, "Allowed projects", MAX_PROJECTS, 2_000).map((path) => pathText(path, "An allowed project")),
     connectors: parsed,
+    ...(typeof entry.managedConnectorRoot === "string" ? { managedConnectorRoot: pathText(entry.managedConnectorRoot, "Managed connector root") } : {}),
+    ...(typeof entry.managedOpenCode === "string" ? { managedOpenCode: pathText(entry.managedOpenCode, "Managed OpenCode path") } : {}),
     coordinatorRoutes: stringList(entry.coordinatorRoutes ?? [], "Coordinator routes", MAX_ROUTES, 300),
     workerRoutes: stringList(entry.workerRoutes ?? [], "Worker routes", MAX_ROUTES, 300),
     maxConcurrentAssignments: integer(entry.maxConcurrentAssignments ?? 2, "Concurrency", 1, 16),
@@ -190,6 +223,11 @@ export function isModelAllowed(config: RuntimeConfig, connector: string, model: 
 
 export function isEditingAllowed(config: RuntimeConfig, connector: string): boolean {
   return config.connectors.some((entry) => entry.connector === connector && entry.edit === true);
+}
+
+/** A connector that runs only with edit access cannot plan or review. Absent means it can. */
+export function isCoordinationAllowed(config: RuntimeConfig, connector: string): boolean {
+  return config.connectors.some((entry) => entry.connector === connector && entry.coordinate !== false);
 }
 
 export function parseRouteId(value: string): { connector: string; model: string } | undefined {
@@ -242,7 +280,13 @@ export interface RuntimeRunView {
   result?: string;
   resultJson?: unknown;
   coordinator?: string;
+  coordinatorModel?: string;
+  /** The caller's requested coordinator route, when one was given. */
   routeId?: string;
+  /** The caller's requested worker route, when one was given. */
+  workerRoute?: string;
+  /** Set when a run was interrupted or cancelled by a restart, never replayed. */
+  recovery?: { state: "interrupted" | "cancelled"; replayed: false; action: string };
   cancelRequested: boolean;
   assignments: Array<{
     id: string;
@@ -259,6 +303,9 @@ export interface RuntimeRunView {
       status: string;
       workerKind: string;
       workerId: string;
+      /** The route this attempt actually ran on, recorded when it was claimed. */
+      connector?: string;
+      model?: string;
       deadlineAt: string;
       submittedAt?: string;
       outcome?: string;
@@ -323,19 +370,30 @@ export function parsePlan(value: unknown): RuntimePlan {
 /** Summary text a coordinator must produce. The prompt asks for one JSON object only. */
 export function coordinatorPrompt(input: {
   goal: string;
+  /** The caller's full request. It can carry output, format or command rules the goal leaves out. */
+  request?: string;
   projectPath: string;
   maxAssignments: number;
   connectors: RuntimeConnector[];
+  /** A route the caller requires for every assignment. The coordinator may not replace it. */
+  requiredRoute?: { connector: string; model: string };
 }): string {
+  const required = input.requiredRoute;
   return [
     "You are the Honeycomb coordinator. Make a short plan for the goal below and return only one JSON object.",
+    "Honour the original request. Copy any exact output, format or command it requires into an assignment goal so the worker keeps it.",
+    "When the request asks for exact text or a short answer, plan one assignment whose goal is that request word for word. Do not plan file inspection or edits for it.",
     'The object is {"summary":"one or two sentences","assignments":[{"title":"short title","goal":"what the worker must do","acceptance":"how the result is checked","dependsOn":[],"capabilities":["read"],"connector":"optional","model":"optional"}]}.',
     "Use the fewest assignments that finish the goal. Dependencies hold earlier assignment indexes. Use only the connectors and models listed.",
     "Use the edit capability only when the assignment must change project files. Do not plan more work than the goal needs.",
+    ...(required ? [`The caller requires the exact route ${required.connector}/${required.model} for every assignment. Set connector and model on every assignment to exactly that route. Do not use another connector or model.`] : []),
     "Do not include credentials, account names or any other fields.",
     `Project: ${input.projectPath}`,
-    `Allowed connectors and models: ${JSON.stringify(input.connectors.map(({ connector, models, edit }) => ({ connector, models, edit: edit === true })))}`,
+    `Allowed connectors and models: ${JSON.stringify(input.connectors.map(({ connector, models, edit, coordinate }) => ({
+      connector, models, edit: edit === true, coordinate: coordinate !== false,
+    })))}`,
     `At most ${input.maxAssignments} assignments.`,
+    ...(input.request ? [`Original request:\n${input.request}`] : []),
     `Goal:\n${input.goal}`,
   ].join("\n\n");
 }

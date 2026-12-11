@@ -91,6 +91,8 @@ export function createRunService(
    */
   options: {
     maxActiveRuns?: number; maxRunsPerProvider?: number; parallelCode?: boolean; parallelRuns?: () => number;
+    /** Read-only Code runs may overlap. Only a caller that schedules them itself, such as the runtime, sets this. */
+    parallelReads?: boolean;
     /** Connectors that share one session or handoff state, which run one turn at a time. */
     serialProviders?: readonly string[];
   } = {},
@@ -131,13 +133,14 @@ export function createRunService(
   /**
    * Code runs share the scheduler only when the app allows parallel Code, and only when each
    * one writes in its own worktree: an editing run creates one, and a workflow step brings a lease.
-   * A plain read of the project checkout stays exclusive.
+   * A plain read of the project checkout stays exclusive unless the caller schedules read-only
+   * work itself, as the background runtime does.
    */
   function canShareActiveRuns(payload: Record<string, unknown> | undefined) {
     if (!active.size) return true;
     if ((payload?.mode ?? "code") === "code") {
       if (options.parallelCode !== true) return false;
-      if (payload?.edit !== true && typeof payload?.worktreeId !== "string") return false;
+      if (payload?.edit !== true && typeof payload?.worktreeId !== "string" && options.parallelReads !== true) return false;
     }
     return ![...active.values()].some((activity) => !activity.parallelCodeSafe);
   }

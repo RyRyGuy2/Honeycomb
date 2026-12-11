@@ -133,6 +133,7 @@ export function createRuntimeIpc(options: {
             prompt: text(params.prompt, "The prompt", 20_000),
             requestId: text(params.requestId, "The request ID", 120),
             ...(typeof params.coordinator === "string" ? { coordinator: params.coordinator } : {}),
+            ...(typeof params.worker === "string" ? { worker: params.worker } : {}),
           });
         case "get_run": {
           const run = await options.service.get(access, {

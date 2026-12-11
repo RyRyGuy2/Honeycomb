@@ -31,13 +31,13 @@ export function createMcpServer(handle: Pick<RuntimeHandle, "endpoint" | "token"
   });
 
   server.registerTool("list_routes", {
-    description: "List the connector and model routes that Honeycomb's saved configuration permits.",
+    description: "List the connector and model routes that Honeycomb's saved configuration permits, with the role each route can serve and why it is not ready. Status is ready, missing-executable, auth-required, unsupported-capability or excluded-by-policy; detail and action say what Honeycomb observed and what unblocks the route.",
     inputSchema: {},
     annotations: { readOnlyHint: true, openWorldHint: false },
   }, async () => json(await call("routes")));
 
   server.registerTool("select_route", {
-    description: "Ask the saved routing policy which route would run a step. An exact model is binding.",
+    description: "Ask the saved routing policy which route would run a step. An exact model is binding. Only a route that supports the requested role is returned: an editing-only adapter is never returned for coordinator, chat or review, and a route without edit support is never returned for edit.",
     inputSchema: {
       model: z.string().max(200).optional().describe("An exact model ID the caller needs."),
       needs: z.array(z.enum(["chat", "review", "edit", "coordinator"])).max(4).optional()
@@ -55,29 +55,32 @@ export function createMcpServer(handle: Pick<RuntimeHandle, "endpoint" | "token"
   }, async ({ path }) => json(await call("scope_project", { path })));
 
   server.registerTool("start_run", {
-    description: "Accept a durable Honeycomb job and return runId, status and runUrl promptly. Planning and execution continue in the background even if this client exits. The same requestId returns the same run; different input with the same requestId is a conflict.",
+    description: "Accept a durable Honeycomb job and return runId, status and runUrl promptly. Planning and execution continue in the background even if this client exits. coordinator selects the route that plans the run; worker selects the exact route that executes every assignment. An explicit route is binding. The same requestId returns the same run; different input with the same requestId is a conflict. A route that cannot launch is refused with the step that unblocks it.",
     inputSchema: {
       projectId: z.string().min(1).max(128).describe("The project ID from scope_project."),
       prompt: z.string().min(1).max(20_000).describe("The task for Honeycomb."),
       requestId: z.string().min(1).max(120).describe("A stable ID for this request, reused on every retry."),
       goal: z.string().max(2_000).optional().describe("A short goal. Defaults to the prompt."),
-      coordinator: z.string().max(300).optional().describe("A coordinator route ID from the saved policy."),
+      coordinator: z.string().max(300).optional().describe("The exact route ID that plans the run, from the saved coordinator order."),
+      worker: z.string().max(300).optional().describe("The exact route ID that executes every assignment, from the saved worker order. Defaults to the coordinator route when coordinator is given."),
     },
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true },
-  }, async ({ projectId, prompt, requestId, goal, coordinator }) => {
+  }, async ({ projectId, prompt, requestId, goal, coordinator, worker }) => {
     const started = await call("start_run", {
-      projectId, prompt, requestId, ...(goal ? { goal } : {}), ...(coordinator ? { coordinator } : {}),
-    }) as { run: { id: string; status: string }; created: boolean };
+      projectId, prompt, requestId, ...(goal ? { goal } : {}),
+      ...(coordinator ? { coordinator } : {}), ...(worker ? { worker } : {}),
+    }) as { run: { id: string; status: string }; created: boolean; warning?: string };
     return json({
       runId: started.run.id,
       status: started.run.status,
       runUrl: `honeycomb://runs/${started.run.id}`,
       created: started.created,
+      ...(started.warning ? { warning: started.warning } : {}),
     });
   });
 
   server.registerTool("get_run", {
-    description: "Retrieve one run by ID, or the latest accessible run. Includes status, reason, summary, result, artifact references and bounded events. A cursor returns only newer events.",
+    description: "Retrieve one run by ID, or the latest accessible run. Includes status, reason, summary, result, the requested coordinator and worker routes, the route each attempt used, recovery state, artifact references and bounded events. A cursor returns only newer events.",
     inputSchema: {
       runId: z.string().min(1).max(128).optional().describe("The run ID. Omit to read the latest run."),
       latest: z.boolean().optional().describe("Read the latest accessible run. Defaults to true when runId is absent."),

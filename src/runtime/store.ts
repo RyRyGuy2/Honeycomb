@@ -23,6 +23,7 @@ export interface RunRecord {
   inputHash: string;
   configRevision: number;
   routeId?: string;
+  workerRoute?: string;
   coordinator?: string;
   coordinatorModel?: string;
   status: RunStatus;
@@ -71,6 +72,9 @@ export interface AttemptRecord {
   workerId: string;
   workerKind: "native" | "external";
   generation: number;
+  /** The route this attempt ran on. The assignment route can change on a later attempt. */
+  connector?: string;
+  model?: string;
   status: AttemptStatus;
   worktreeId?: string;
   worktreePath?: string;
@@ -134,8 +138,17 @@ export interface NewRun {
   inputHash: string;
   configRevision: number;
   routeId?: string;
+  workerRoute?: string;
   coordinator?: string;
   coordinatorModel?: string;
+}
+
+export interface RouteProblem {
+  connector: string;
+  status: "auth-required";
+  detail: string;
+  action?: string;
+  observedAt: string;
 }
 
 export interface ClaimRequest {
@@ -195,6 +208,7 @@ CREATE TABLE IF NOT EXISTS runs (
   input_hash TEXT NOT NULL,
   config_revision INTEGER NOT NULL,
   route_id TEXT,
+  worker_route TEXT,
   coordinator TEXT,
   coordinator_model TEXT,
   status TEXT NOT NULL,
@@ -251,6 +265,8 @@ CREATE TABLE IF NOT EXISTS attempts (
   worker_id TEXT NOT NULL,
   worker_kind TEXT NOT NULL,
   generation INTEGER NOT NULL,
+  connector TEXT,
+  model TEXT,
   lease_token_hash TEXT NOT NULL,
   status TEXT NOT NULL,
   worktree_id TEXT,
@@ -295,8 +311,18 @@ CREATE TABLE IF NOT EXISTS artifacts (
   bytes INTEGER,
   created_at TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS route_health (
+  connector TEXT PRIMARY KEY,
+  status TEXT NOT NULL,
+  detail TEXT NOT NULL,
+  action TEXT,
+  observed_at TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 `;
+
+/** A stored sign-in failure is evidence for list_routes and the next start, not a guess. */
+const AUTH_HOLD_MS = 15 * 60_000;
 
 function parseJson(value: unknown, fallback: unknown): unknown {
   if (typeof value !== "string") return fallback;
@@ -334,6 +360,18 @@ export class RuntimeStore {
     this.database.exec("PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL; PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000;");
     this.database.exec(SCHEMA);
     this.database.exec("PRAGMA user_version = 1;");
+    this.migrate();
+  }
+
+  /** Additive columns for databases created before route evidence was recorded. */
+  private migrate(): void {
+    const columns = (table: string) => new Set(this.database.prepare(`PRAGMA table_info(${table})`).all()
+      .map((row) => String((row as Record<string, unknown>).name)));
+    const runs = columns("runs");
+    if (!runs.has("worker_route")) this.database.exec("ALTER TABLE runs ADD COLUMN worker_route TEXT");
+    const attempts = columns("attempts");
+    if (!attempts.has("connector")) this.database.exec("ALTER TABLE attempts ADD COLUMN connector TEXT");
+    if (!attempts.has("model")) this.database.exec("ALTER TABLE attempts ADD COLUMN model TEXT");
   }
 
   close(): void {
@@ -365,6 +403,7 @@ export class RuntimeStore {
       inputHash: String(row.input_hash),
       configRevision: Number(row.config_revision),
       ...(text(row.route_id) ? { routeId: String(row.route_id) } : {}),
+      ...(text(row.worker_route) ? { workerRoute: String(row.worker_route) } : {}),
       ...(text(row.coordinator) ? { coordinator: String(row.coordinator) } : {}),
       ...(text(row.coordinator_model) ? { coordinatorModel: String(row.coordinator_model) } : {}),
       status: String(row.status) as RunStatus,
@@ -411,6 +450,8 @@ export class RuntimeStore {
       workerId: String(row.worker_id),
       workerKind: String(row.worker_kind) as "native" | "external",
       generation: Number(row.generation),
+      ...(text(row.connector) ? { connector: String(row.connector) } : {}),
+      ...(text(row.model) ? { model: String(row.model) } : {}),
       status: String(row.status) as AttemptStatus,
       ...(text(row.worktree_id) ? { worktreeId: String(row.worktree_id) } : {}),
       ...(text(row.worktree_path) ? { worktreePath: String(row.worktree_path) } : {}),
@@ -439,11 +480,11 @@ export class RuntimeStore {
       const at = new Date().toISOString();
       this.database.prepare(`INSERT INTO runs
         (id, owner_id, project_id, project_path, goal, prompt, request_id, input_hash, config_revision,
-         route_id, coordinator, coordinator_model, status, created_at, updated_at, started_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'queued', ?, ?, ?)`).run(
+         route_id, worker_route, coordinator, coordinator_model, status, created_at, updated_at, started_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'queued', ?, ?, ?)`).run(
         input.id, input.ownerId, input.projectId, input.projectPath, input.goal, input.prompt, input.requestId,
-        input.inputHash, input.configRevision, input.routeId ?? null, input.coordinator ?? null,
-        input.coordinatorModel ?? null, at, at, at,
+        input.inputHash, input.configRevision, input.routeId ?? null, input.workerRoute ?? null,
+        input.coordinator ?? null, input.coordinatorModel ?? null, at, at, at,
       );
       this.insertEvent(input.id, "accepted", { text: "Honeycomb accepted this run.", projectId: input.projectId });
       this.insertEvent(input.id, "queued", { text: "The run is queued for planning." });
@@ -490,13 +531,14 @@ export class RuntimeStore {
 
   updateRun(id: string, patch: Partial<Pick<RunRecord,
     "status" | "waitingReason" | "reason" | "summary" | "result" | "resultJson" | "error" | "cancelRequested"
-    | "startedAt" | "finishedAt" | "coordinator" | "coordinatorModel" | "routeId">>): RunRecord {
+    | "startedAt" | "finishedAt" | "coordinator" | "coordinatorModel" | "routeId" | "workerRoute">>): RunRecord {
     const columns: string[] = [];
     const values: Array<string | number | null> = [];
     const mapping: Record<string, string> = {
       status: "status", waitingReason: "waiting_reason", reason: "reason", summary: "summary", result: "result",
       resultJson: "result_json", error: "error", cancelRequested: "cancel_requested", startedAt: "started_at",
       finishedAt: "finished_at", coordinator: "coordinator", coordinatorModel: "coordinator_model", routeId: "route_id",
+      workerRoute: "worker_route",
     };
     for (const [key, column] of Object.entries(mapping)) {
       if (!Object.hasOwn(patch, key)) continue;
@@ -685,10 +727,11 @@ export class RuntimeStore {
     const leaseToken = newToken();
     const id = newId("attempt");
     this.database.prepare(`INSERT INTO attempts
-      (id, assignment_id, run_id, worker_id, worker_kind, generation, lease_token_hash, status, worktree_id,
+      (id, assignment_id, run_id, worker_id, worker_kind, generation, connector, model, lease_token_hash, status, worktree_id,
        worktree_path, base_commit, started_at, deadline_at, last_seen_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, 'leased', ?, ?, ?, ?, ?, ?)`).run(
-      id, assignment.id, assignment.runId, workerId, kind, generation, tokenHash(leaseToken), null, null, null,
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'leased', ?, ?, ?, ?, ?, ?)`).run(
+      id, assignment.id, assignment.runId, workerId, kind, generation, assignment.connector ?? null,
+      assignment.model ?? null, tokenHash(leaseToken), null, null, null,
       startedAt, new Date(deadline).toISOString(), startedAt,
     );
     const attempt = this.attempt(id)!;
@@ -926,6 +969,33 @@ export class RuntimeStore {
     };
   }
 
+  /** Sign-in evidence for one connector. It is cleared by the next accepted result. */
+  routeProblems(now = Date.now()): RouteProblem[] {
+    return this.database.prepare("SELECT * FROM route_health ORDER BY observed_at DESC").all().flatMap((raw) => {
+      const row = raw as Record<string, unknown>;
+      const observedAt = String(row.observed_at);
+      if (!Number.isFinite(Date.parse(observedAt)) || now - Date.parse(observedAt) > AUTH_HOLD_MS) return [];
+      const problem: RouteProblem = {
+        connector: String(row.connector), status: "auth-required", detail: String(row.detail), observedAt,
+        ...(text(row.action) ? { action: String(row.action) } : {}),
+      };
+      return [problem];
+    });
+  }
+
+  recordRouteProblem(input: { connector: string; detail: string; action?: string }): void {
+    const at = new Date().toISOString();
+    this.database.prepare(`INSERT INTO route_health (connector, status, detail, action, observed_at)
+      VALUES (?, 'auth-required', ?, ?, ?)
+      ON CONFLICT(connector) DO UPDATE SET status = excluded.status, detail = excluded.detail,
+        action = excluded.action, observed_at = excluded.observed_at`)
+      .run(input.connector, input.detail.slice(0, 1_000), input.action ?? null, at);
+  }
+
+  clearRouteProblem(connector: string): void {
+    this.database.prepare("DELETE FROM route_health WHERE connector = ?").run(connector);
+  }
+
   setMeta(key: string, value: string): void {
     this.database.prepare("INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)").run(key, value);
   }
@@ -947,10 +1017,22 @@ export class RuntimeStore {
       for (const raw of inflight) {
         const run = this.runRow(raw as Record<string, unknown>);
         if (!run) continue;
+        const openAttempts = this.attemptsForRun(run.id).filter((attempt) => attempt.status === "leased");
+        if (run.cancelRequested || run.status === "cancelling") {
+          // Cancellation already reached the durable record. Do not report it as an interruption.
+          this.database.prepare("UPDATE runs SET status = 'cancelled', reason = ?, finished_at = ?, updated_at = ? WHERE id = ?")
+            .run("The runtime stopped after cancellation was requested. No further provider work was started.", now, now, run.id);
+          this.insertEvent(run.id, "cancelled", { text: "The run was cancelled across a runtime restart. Saved worktrees and results are kept." });
+          continue;
+        }
         this.database.prepare("UPDATE runs SET status = 'interrupted', reason = ?, error = ?, finished_at = ?, updated_at = ? WHERE id = ?")
           .run("The Honeycomb runtime stopped while this run was in progress. Honeycomb did not replay the provider launch automatically; review the saved attempts and start a new run if needed.",
             "The runtime stopped during this run.", now, now, run.id);
-        this.insertEvent(run.id, "interrupted", { text: "The runtime stopped during this run. Saved work is kept; an ambiguous launch is not replayed." });
+        this.insertEvent(run.id, "interrupted", {
+          text: "The runtime stopped during this run. Saved work is kept; an ambiguous launch is not replayed.",
+          attempts: openAttempts.map((attempt) => ({ attemptId: attempt.id, connector: attempt.connector, model: attempt.model,
+            worktreePath: attempt.worktreePath })),
+        });
         interrupted.push(run.id);
       }
       const expired = this.database.prepare("UPDATE attempts SET status = 'expired' WHERE status = 'leased'").run();

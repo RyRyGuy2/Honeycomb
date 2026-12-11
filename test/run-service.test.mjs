@@ -322,6 +322,20 @@ test("a connector that shares one session runs one turn at a time", async () => 
   await service.shutdown();
 });
 
+test("a caller that schedules read-only Code work may overlap its runs", async () => {
+  const project = { name: "Example", path: process.cwd() };
+  const code = { providerId: "codex", mode: "code", prompt: "Inspect the project" };
+  const service = createRunService(() => {}, () => ({ executable: "/nonexistent/honeycomb-test-codex" }), undefined, undefined, {
+    maxActiveRuns: 2, parallelCode: true, parallelReads: true,
+  });
+  const first = service.start(project, code);
+  const second = service.start(project, { ...code, prompt: "Also inspect the project" });
+  assert.notEqual(first, second);
+  assert.equal(service.runById(first).status, "running");
+  assert.equal(service.runById(second).status, "running");
+  await service.shutdown();
+});
+
 test("a Code run without a leased worktree stays exclusive", async () => {
   const project = { name: "Example", path: process.cwd() };
   const code = { providerId: "codex", mode: "code", prompt: "Inspect the project" };

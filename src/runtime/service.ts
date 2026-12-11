@@ -2,10 +2,11 @@ import { createHash } from "node:crypto";
 import { realpath } from "node:fs/promises";
 import { resolve } from "node:path";
 import type { WorktreeManager } from "../service/worktree.js";
+import { classifyFailure } from "../shared/capacity-learning.js";
 import {
-  claimRetryAfterMs, inputHash, isEditingAllowed, isModelAllowed, parseRouteId, runUrl, sameProject,
-  selectConfiguredRoute, type AssignmentCapability, type RuntimeConfig, type RuntimePlan, type RuntimeRunView as RunView,
-  type WaitingReason,
+  claimRetryAfterMs, inputHash, isCoordinationAllowed, isEditingAllowed, isModelAllowed, parseRouteId, runUrl, sameProject,
+  selectConfiguredRoute, type AssignmentCapability, type ConnectorProbe, type RouteAvailability,
+  type RuntimeConfig, type RuntimePlan, type RuntimeRunView as RunView, type WaitingReason,
 } from "../shared/runtime.js";
 import type { RuntimeExecutor } from "./executor.js";
 import {
@@ -46,6 +47,8 @@ export interface StartRunInput {
   requestId: string;
   /** A route the caller prefers as coordinator. Saved policy can refuse it. */
   coordinator?: string;
+  /** A route that executes every assignment. Defaults to the coordinator route when one is given. */
+  worker?: string;
 }
 
 export interface ClaimView {
@@ -62,6 +65,21 @@ export interface ClaimView {
     worktree?: { id: string; path: string; branch: string; baseCommit: string };
   } | null;
   retryAfterMs: number;
+}
+
+export interface SavedRouteView extends RouteAvailability {
+  id: string;
+  connector: string;
+  model: string;
+  kind: "exact";
+  billing: string;
+  role: "coordinator" | "worker" | "none";
+  /** Roles the saved policy gives this route. */
+  roles: Array<"coordinator" | "worker">;
+  /** Roles this connector can actually serve. */
+  supportedRoles: Array<"coordinator" | "worker">;
+  canEdit: boolean;
+  canCoordinate: boolean;
 }
 
 export interface RuntimeServiceOptions {
@@ -112,9 +130,13 @@ export function createRuntimeService(options: RuntimeServiceOptions) {
   const advancing = new Set<string>();
   const advanceAgain = new Set<string>();
   const dispatching = new Set<string>();
+  const planning = new Set<string>();
   const controllers = new Map<string, AbortController>();
   const nativeTasks = new Map<string, { runId: string; edit: boolean }>();
   const timers = new Set<NodeJS.Timeout>();
+  let probeCache: { at: number; key: string; values: Map<string, ConnectorProbe> } | undefined;
+  /** Set by shutdown. No queued pump or timer may touch the store after it closes. */
+  let stopped = false;
 
   const log = options.log ?? ((message: string) => console.error(message));
   const config = () => options.config();
@@ -123,9 +145,18 @@ export function createRuntimeService(options: RuntimeServiceOptions) {
     try { options.notify?.(notification); } catch (error) { log(`Could not notify: ${error instanceof Error ? error.message : String(error)}`); }
   }
 
+  /** A sign-in failure is durable evidence. It clears on the next accepted result. */
+  function noteRouteProblem(connector: string, text: string | undefined): void {
+    if (!connector || !text) return;
+    if (classifyFailure({ text }) !== "billing_or_auth") return;
+    store.recordRouteProblem({ connector, detail: text.slice(0, 1_000),
+      action: "Sign in with the connector's CLI in a terminal, then refresh Connectors." });
+  }
+
   function schedule(runId: string, ms: number): void {
     const timer = setTimeout(() => {
       timers.delete(timer);
+      if (stopped) return;
       void advance(runId);
     }, ms);
     timer.unref();
@@ -159,7 +190,15 @@ export function createRuntimeService(options: RuntimeServiceOptions) {
       ...(run.result ? { result: run.result } : {}),
       ...(run.resultJson ? { resultJson: run.resultJson } : {}),
       ...(run.coordinator ? { coordinator: run.coordinator } : {}),
+      ...(run.coordinatorModel ? { coordinatorModel: run.coordinatorModel } : {}),
       ...(run.routeId ? { routeId: run.routeId } : {}),
+      ...(run.workerRoute ? { workerRoute: run.workerRoute } : {}),
+      ...(run.status === "interrupted" ? { recovery: { state: "interrupted" as const, replayed: false as const,
+        action: "Review the saved attempts and start a new run to continue. Honeycomb did not replay the provider launch." } }
+        : run.status === "cancelled" && /across a runtime restart|cancellation was requested/i.test(run.reason ?? "")
+          ? { recovery: { state: "cancelled" as const, replayed: false as const,
+            action: "The run was cancelled across a restart. Start a new run if you still need it." } }
+          : {}),
       cancelRequested: run.cancelRequested,
       assignments: assignments.map((assignment) => {
         const attempts = store.attemptsForAssignment(assignment.id);
@@ -179,6 +218,8 @@ export function createRuntimeService(options: RuntimeServiceOptions) {
             status: attempt.status,
             workerKind: attempt.workerKind,
             workerId: attempt.workerId,
+            ...(attempt.connector ? { connector: attempt.connector } : {}),
+            ...(attempt.model ? { model: attempt.model } : {}),
             deadlineAt: attempt.deadlineAt,
             ...(attempt.submittedAt ? { submittedAt: attempt.submittedAt } : {}),
             ...(attempt.outcome ? { outcome: attempt.outcome } : {}),
@@ -202,21 +243,108 @@ export function createRuntimeService(options: RuntimeServiceOptions) {
     };
   }
 
+  /**
+   * Resolves an explicit route requirement. Both parts must match exactly. A connector without a
+   * model uses that connector's first saved worker route; a model without a connector must match an
+   * exact model in the worker order. Nothing here substitutes another connector or model.
+   */
   function resolveWorkerRoute(cfg: RuntimeConfig, connector?: string, model?: string): { connector: string; model: string } | undefined {
     if (connector && model) {
       return isModelAllowed(cfg, connector, model) ? { connector, model } : undefined;
     }
+    if (connector) {
+      for (const route of cfg.workerRoutes) {
+        const parsed = parseRouteId(route);
+        if (parsed && parsed.connector === connector && isModelAllowed(cfg, parsed.connector, parsed.model)) return parsed;
+      }
+      // A configuration without a saved worker order uses the connector's catalog order only.
+      if (!cfg.workerRoutes.length) {
+        const models = cfg.connectors.find((entry) => entry.connector === connector)?.models ?? [];
+        return models[0] ? { connector, model: models[0] } : undefined;
+      }
+      return undefined;
+    }
+    if (model) {
+      for (const route of cfg.workerRoutes) {
+        const parsed = parseRouteId(route);
+        if (parsed && parsed.model === model && isModelAllowed(cfg, parsed.connector, parsed.model)) return parsed;
+      }
+      return undefined;
+    }
     for (const route of cfg.workerRoutes) {
       const parsed = parseRouteId(route);
-      if (!parsed || !isModelAllowed(cfg, parsed.connector, parsed.model)) continue;
-      if (connector && parsed.connector !== connector) continue;
-      return parsed;
-    }
-    if (connector) {
-      const models = cfg.connectors.find((entry) => entry.connector === connector)?.models ?? [];
-      return models[0] ? { connector, model: models[0] } : undefined;
+      if (parsed && isModelAllowed(cfg, parsed.connector, parsed.model)) return parsed;
     }
     return undefined;
+  }
+
+  function capabilityBlock(cfg: RuntimeConfig, connector: string, role: "coordinator" | "worker",
+    probe?: ConnectorProbe): RouteAvailability | undefined {
+    const entry = cfg.connectors.find((candidate) => candidate.connector === connector);
+    if (!entry) {
+      return { status: "unsupported-capability", detail: `${connector} is not in the saved connector list.`,
+        action: "Choose a connector that the saved configuration lists." };
+    }
+    if (role === "coordinator" && (entry.coordinate === false || probe?.canCoordinate === false)) {
+      return { status: "unsupported-capability",
+        detail: `${connector} runs only with edit access in Honeycomb, so it cannot plan a run or do read-only work.`,
+        action: "Choose a coordinator-capable connector. Use this connector only for editing work in a worktree." };
+    }
+    return undefined;
+  }
+
+  /** The route every assignment must use when the caller named one. */
+  function requiredAssignmentRoute(cfg: RuntimeConfig, run: RunRecord): { connector: string; model: string } | undefined {
+    const requested = run.workerRoute ?? run.routeId;
+    if (!requested) return undefined;
+    const parsed = parseRouteId(requested);
+    return parsed && isModelAllowed(cfg, parsed.connector, parsed.model) ? parsed : undefined;
+  }
+
+  /**
+   * A route the caller chose explicitly must still be in the saved order that admitted it. A config
+   * reload can remove a route, so planning checks again instead of running a withdrawn route or
+   * silently substituting another one.
+   */
+  function explicitRoutePermitted(cfg: RuntimeConfig, route: string, role: "coordinator" | "worker"): boolean {
+    const parsed = parseRouteId(route);
+    if (!parsed || !isModelAllowed(cfg, parsed.connector, parsed.model)) return false;
+    const order = role === "coordinator" ? cfg.coordinatorRoutes : cfg.workerRoutes;
+    return order.includes(route) || (!order.length && routeAllowed(cfg, route, false));
+  }
+
+  async function probeConnectors(cfg: RuntimeConfig): Promise<Map<string, ConnectorProbe>> {
+    const availability = executor.availability;
+    if (!availability) return new Map();
+    const key = `${cfg.revision}:${cfg.connectors.map((entry) => entry.connector).join(",")}`;
+    if (probeCache && probeCache.key === key && Date.now() - probeCache.at < 5_000) return probeCache.values;
+    const entries = await Promise.all(cfg.connectors.map(async (entry): Promise<[string, ConnectorProbe]> => {
+      try {
+        return [entry.connector, await availability.call(executor, entry.connector)];
+      } catch (error) {
+        return [entry.connector, { status: "missing-executable",
+          detail: error instanceof Error ? error.message : String(error) }];
+      }
+    }));
+    const values = new Map(entries);
+    probeCache = { at: Date.now(), key, values };
+    return values;
+  }
+
+  /** Availability of one saved route for one role, from discovery and recorded sign-in evidence. */
+  async function routeAvailability(cfg: RuntimeConfig, route: string, role: "coordinator" | "worker"): Promise<RouteAvailability | undefined> {
+    const parsed = parseRouteId(route);
+    if (!parsed) return undefined;
+    const probe = (await probeConnectors(cfg)).get(parsed.connector);
+    const capability = capabilityBlock(cfg, parsed.connector, role, probe);
+    if (capability) return capability;
+    if (probe && probe.status !== "ready") return probe;
+    const problem = store.routeProblems().find((entry) => entry.connector === parsed.connector);
+    if (problem) {
+      return { status: "auth-required", detail: problem.detail,
+        action: problem.action ?? "Sign in with the connector's CLI in a terminal, then retry." };
+    }
+    return { status: "ready" };
   }
 
   function routeAllowed(cfg: RuntimeConfig, route: string, editing: boolean): boolean {
@@ -224,7 +352,12 @@ export function createRuntimeService(options: RuntimeServiceOptions) {
     return Boolean(parsed && isModelAllowed(cfg, parsed.connector, parsed.model) && (!editing || isEditingAllowed(cfg, parsed.connector)));
   }
 
-  function nextRouteFor(cfg: RuntimeConfig, assignment: AssignmentRecord): { connector: string; model: string } | undefined {
+  /**
+   * A retry never changes an explicit route requirement. Rotation is only allowed for a route the
+   * saved policy chose, so a caller who named a connector/model keeps that exact route.
+   */
+  function nextRouteFor(cfg: RuntimeConfig, assignment: AssignmentRecord, run: RunRecord): { connector: string; model: string } | undefined {
+    if (run.routeId || run.workerRoute) return undefined;
     const current = assignment.connector && assignment.model ? `${assignment.connector}/${assignment.model}` : "";
     const index = cfg.workerRoutes.indexOf(current);
     const editing = assignment.capabilities.includes("edit");
@@ -253,10 +386,16 @@ export function createRuntimeService(options: RuntimeServiceOptions) {
     return [...nativeTasks.values()].some((task) => task.runId === runId);
   }
 
-  function hasCapacity(editing: boolean): boolean {
-    if (nativeTasks.size >= config().maxConcurrentAssignments) return false;
-    if (!editing && [...nativeTasks.values()].some((task) => !task.edit)) return false;
-    return true;
+  /**
+   * Planning and native work share one limit, so the runtime never asks the run service for more
+   * concurrent connector turns than the saved configuration allows. Extra runs wait as queued.
+   */
+  function freeSlots(): number {
+    return config().maxConcurrentAssignments - planning.size - nativeTasks.size;
+  }
+
+  function hasCapacity(): boolean {
+    return freeSlots() > 0;
   }
 
   async function setWaiting(run: RunRecord, reason: WaitingReason, text: string): Promise<void> {
@@ -290,14 +429,45 @@ export function createRuntimeService(options: RuntimeServiceOptions) {
     const cfg = config();
     store.updateRun(run.id, { status: "planning" });
     store.insertEvent(run.id, "planning", { text: "Planning the run." });
+    const refuse = (reason: string, message: string) => {
+      store.updateRun(run.id, { status: "failed", reason: reason.slice(0, 500), error: message,
+        finishedAt: new Date().toISOString() });
+      store.insertEvent(run.id, "failed", { text: message });
+      notify({ type: "failed", runId: run.id, title: "Honeycomb refused the plan", body: message });
+    };
+    // A saved route can be removed while the run waits for a slot. Fail with the route name;
+    // never run a withdrawn route and never substitute one the caller did not choose.
+    if (run.routeId && !explicitRoutePermitted(cfg, run.routeId, "coordinator")) {
+      refuse("The requested coordinator is no longer permitted by the saved routing policy.",
+        `${run.routeId} is not in the saved coordinator order. Add it to the route order, or start a new run without that coordinator.`);
+      return;
+    }
+    if (run.workerRoute && !explicitRoutePermitted(cfg, run.workerRoute, "worker")) {
+      refuse("The requested worker route is no longer permitted by the saved routing policy.",
+        `${run.workerRoute} is not in the saved worker order. Add it to the route order, or start a new run with a route that is still saved.`);
+      return;
+    }
     let plan: RuntimePlan;
     const coordinator = selectConfiguredRoute(cfg, cfg.coordinatorRoutes, run.routeId);
+    const required = requiredAssignmentRoute(cfg, run);
     if (coordinator) {
+      const blocked = capabilityBlock(cfg, coordinator.connector, "coordinator",
+        (await probeConnectors(cfg)).get(coordinator.connector));
+      if (blocked) {
+        refuse("The requested coordinator cannot plan this run.",
+          `${blocked.detail}${blocked.action ? ` ${blocked.action}` : ""}`.trim());
+        return;
+      }
       store.updateRun(run.id, { coordinator: coordinator.connector, coordinatorModel: coordinator.model });
       try {
-        plan = await executor.plan({ goal: run.goal, projectPath: run.projectPath, config: cfg });
+        plan = await executor.plan({
+          goal: run.goal, prompt: run.prompt, projectPath: run.projectPath, route: coordinator, config: cfg,
+          ...(required ? { requiredRoute: required } : {}),
+        });
+        store.clearRouteProblem(coordinator.connector);
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error);
+        noteRouteProblem(coordinator.connector, message);
         store.updateRun(run.id, { status: "failed", error: message,
           reason: `Planning failed: ${message}`.slice(0, 500), finishedAt: new Date().toISOString() });
         store.insertEvent(run.id, "failed", { text: `Planning failed: ${message}` });
@@ -305,6 +475,12 @@ export function createRuntimeService(options: RuntimeServiceOptions) {
         return;
       }
     } else {
+      // A caller who named a coordinator must not silently get another planner.
+      if (run.routeId) {
+        refuse("The requested coordinator is not permitted by the saved routing policy.",
+          `The saved coordinator order does not include ${run.routeId}. Update the saved route order, or start the run without that coordinator.`);
+        return;
+      }
       const route = resolveWorkerRoute(cfg);
       if (!route) {
         store.updateRun(run.id, { status: "failed", reason: "No permitted route is configured.", error: "No permitted route is configured.",
@@ -320,35 +496,55 @@ export function createRuntimeService(options: RuntimeServiceOptions) {
       };
     }
     if (plan.assignments.length > cfg.maxAssignmentsPerRun) {
-      store.updateRun(run.id, { status: "failed", reason: "The plan exceeds the saved assignment limit.",
-        error: `The plan has ${plan.assignments.length} assignments; the limit is ${cfg.maxAssignmentsPerRun}.`,
-        finishedAt: new Date().toISOString() });
-      store.insertEvent(run.id, "failed", { text: "The coordinator plan was refused because it exceeds the saved assignment limit." });
-      notify({ type: "failed", runId: run.id, title: "Honeycomb refused the plan", body: "The plan exceeds the saved assignment limit." });
+      refuse("The plan exceeds the saved assignment limit.",
+        `The plan has ${plan.assignments.length} assignments; the limit is ${cfg.maxAssignmentsPerRun}.`);
       return;
     }
+    const probes = await probeConnectors(cfg);
     for (const assignment of plan.assignments) {
-      const route = resolveWorkerRoute(cfg, assignment.connector, assignment.model);
-      if (!route) {
-        const message = `The plan chose a connector or model that the saved policy does not permit: ${assignment.connector ?? "saved route"}${assignment.model ? `/${assignment.model}` : ""}.`;
-        store.updateRun(run.id, { status: "failed", reason: "The plan used a route outside policy.", error: message,
-          finishedAt: new Date().toISOString() });
-        store.insertEvent(run.id, "failed", { text: message });
-        notify({ type: "failed", runId: run.id, title: "Honeycomb refused the plan", body: message });
+      const editing = assignment.capabilities.includes("edit");
+      let route: { connector: string; model: string } | undefined;
+      if (required) {
+        // An explicit coordinator or worker route is binding. Refuse a changed plan instead of
+        // running another connector that the caller did not choose.
+        if ((assignment.connector && assignment.connector !== required.connector) ||
+            (assignment.model && assignment.model !== required.model)) {
+          refuse("The plan changed the route the caller required.",
+            `The caller required ${required.connector}/${required.model}, but the plan named ` +
+            `${assignment.connector ?? "(saved route)"}${assignment.model ? `/${assignment.model}` : ""}. Honeycomb did not run a different route.`);
+          return;
+        }
+        route = required;
+      } else {
+        route = resolveWorkerRoute(cfg, assignment.connector, assignment.model);
+        if (!route) {
+          refuse("The plan used a route outside policy.",
+            `The plan chose a connector or model that the saved policy does not permit: ${assignment.connector ?? "saved route"}${assignment.model ? `/${assignment.model}` : ""}.`);
+          return;
+        }
+        if (cfg.workerRoutes.length && !cfg.workerRoutes.includes(`${route.connector}/${route.model}`)) {
+          refuse("The plan used a route outside the saved worker order.",
+            `${route.connector}/${route.model} is not in the saved worker order. Add it to the route order, or let the plan use a saved route.`);
+          return;
+        }
+      }
+      if (editing && !isEditingAllowed(cfg, route.connector)) {
+        refuse("The plan used an editing route without edit access.",
+          `The plan asked ${route.connector} to edit, but that connector has no worktree edit access in the saved policy.`);
         return;
       }
-      if (assignment.capabilities.includes("edit") && !isEditingAllowed(cfg, route.connector)) {
-        const message = `The plan asked ${route.connector} to edit, but that connector has no worktree edit access in the saved policy.`;
-        store.updateRun(run.id, { status: "failed", reason: "The plan used an editing route outside policy.", error: message,
-          finishedAt: new Date().toISOString() });
-        store.insertEvent(run.id, "failed", { text: message });
-        notify({ type: "failed", runId: run.id, title: "Honeycomb refused the plan", body: message });
+      if (!editing && (probes.get(route.connector)?.canCoordinate === false || !isCoordinationAllowed(cfg, route.connector))) {
+        refuse("The plan used an editing-only connector for read-only work.",
+          `${route.connector} runs only with edit access in Honeycomb, so it cannot carry out a read-only assignment. Choose a connector that supports review, or request an editing task in a worktree.`);
         return;
       }
+      assignment.connector = route.connector;
+      assignment.model = route.model;
     }
     store.storePlan(run.id, 1, plan, (connector, model) => resolveWorkerRoute(cfg, connector, model));
     store.updateRun(run.id, { status: "running", startedAt: run.startedAt ?? new Date().toISOString(), summary: plan.summary });
-    store.insertEvent(run.id, "planned", { text: plan.summary, assignments: plan.assignments.length });
+    store.insertEvent(run.id, "planned", { text: plan.summary, assignments: plan.assignments.length,
+      ...(required ? { requiredRoute: `${required.connector}/${required.model}` } : {}) });
   }
 
   async function dispatchNative(run: RunRecord, assignment: AssignmentRecord, route: { connector: string; model: string }): Promise<void> {
@@ -364,7 +560,7 @@ export function createRuntimeService(options: RuntimeServiceOptions) {
         `The saved ${route.connector}/${route.model} budget is used up.`);
       return;
     }
-    if (!hasCapacity(editing)) return;
+    if (!hasCapacity()) return;
     dispatching.add(assignment.id);
     let claim;
     try {
@@ -401,11 +597,15 @@ export function createRuntimeService(options: RuntimeServiceOptions) {
       connector: route.connector, model: route.model, text: `Assigned “${assignment.title}” to ${route.connector}/${route.model}.`,
     });
     const dependencies = claim.dependencyResults.map((entry) => `Earlier result “${entry.title}”:\n${entry.result}`).join("\n\n");
+    // The caller's full request always reaches the worker. A coordinator cannot drop an exact output,
+    // format or tool restriction by paraphrasing the goal.
     const prompt = [
       `Assignment: ${assignment.title}`,
       `Goal: ${assignment.goal}`,
       `Acceptance: ${assignment.acceptance}`,
       `Project: ${run.projectPath}`,
+      `Original request:\n${run.prompt}`,
+      "The original request is binding. Keep every output, format, scope and tool restriction it states. Do not inspect files, run commands or edit anything unless the assignment needs it.",
       ...(dependencies ? [`Context from accepted earlier assignments:\n${dependencies}`] : []),
       "Do the assignment. Finish with a short summary of what you did and any evidence the acceptance criteria are met.",
     ].join("\n\n").slice(0, MAX_PROMPT);
@@ -417,6 +617,8 @@ export function createRuntimeService(options: RuntimeServiceOptions) {
         nativeTasks.delete(claim.attempt.id);
         const attempt = store.attempt(claim.attempt.id);
         if (!attempt || attempt.status !== "leased" || controller.signal.aborted) return;
+        if (result.status === "completed") store.clearRouteProblem(route.connector);
+        else noteRouteProblem(route.connector, result.text);
         const usage = { ...result.usage, model: route.model, source: "native" };
         const submitted = store.submit({
           attemptId: claim.attempt.id, leaseToken: claim.leaseToken, generation: claim.attempt.generation,
@@ -440,6 +642,7 @@ export function createRuntimeService(options: RuntimeServiceOptions) {
         nativeTasks.delete(claim.attempt.id);
         const message = error instanceof Error ? error.message : String(error);
         log(`Native assignment ${assignment.id} failed to start: ${message}`);
+        noteRouteProblem(route.connector, message);
         const attempt = store.attempt(claim.attempt.id);
         if (attempt?.status === "leased") {
           store.submit({ attemptId: claim.attempt.id, leaseToken: claim.leaseToken, generation: claim.attempt.generation,
@@ -454,10 +657,20 @@ export function createRuntimeService(options: RuntimeServiceOptions) {
   }
 
   async function advanceOnce(runId: string): Promise<void> {
+    if (stopped) return;
     let run = store.run(runId);
     if (!run || terminal(run.status) || run.status === "cancelling") return;
     if (run.status === "queued") {
-      await planRun(run);
+      // Planning runs a connector, so it takes a shared slot. Extra runs stay queued and start
+      // when a slot frees; a concurrent start never throws an active-run error.
+      if (!hasCapacity()) return;
+      planning.add(run.id);
+      try {
+        await planRun(run);
+      } finally {
+        planning.delete(run.id);
+        setImmediate(pump);
+      }
       run = store.run(runId);
       if (!run || run.status !== "running") return;
     }
@@ -472,17 +685,29 @@ export function createRuntimeService(options: RuntimeServiceOptions) {
     for (const assignment of assignments.filter((entry) => entry.status === "failed" || entry.status === "expired")) {
       const failedAttempts = store.attemptsForAssignment(assignment.id)
         .filter((attempt) => attempt.status === "failed" || attempt.status === "expired");
+      const last = failedAttempts.at(-1);
+      const usedRoute = last?.connector && last.model ? `${last.connector}/${last.model}`
+        : assignment.connector ? `${assignment.connector}/${assignment.model}` : "the saved route";
       if (failedAttempts.length >= cfg.maxAttemptsPerAssignment) {
         await setWaiting(store.run(runId) ?? run, "worker availability",
-          `“${assignment.title}” used its ${cfg.maxAttemptsPerAssignment} allowed attempts. Review the saved failure and start or resume the work.`);
+          `“${assignment.title}” used its ${cfg.maxAttemptsPerAssignment} allowed attempts on ${usedRoute}. ` +
+          `Last failure: ${(last?.result ?? "no message").slice(0, 300)}`);
         return;
       }
-      const next = nextRouteFor(cfg, assignment);
+      // A sign-in or billing failure needs the owner, not another identical launch.
+      if (last && classifyFailure({ text: last.result }) === "billing_or_auth") {
+        noteRouteProblem(assignment.connector ?? "", last.result ?? "");
+        await setWaiting(store.run(runId) ?? run, "worker availability",
+          `“${assignment.title}” on ${usedRoute} needs sign-in or billing access. ${(last.result ?? "").slice(0, 300)}`.trim());
+        return;
+      }
+      const next = nextRouteFor(cfg, assignment, run);
       if (next) store.setAssignmentRoute(assignment.id, next.connector, next.model);
-      store.reassign(assignment.id, `Replacing attempt ${failedAttempts.length} for “${assignment.title}”.`);
+      const retryRoute = next ? `${next.connector}/${next.model}` : usedRoute;
+      store.reassign(assignment.id, `Replacing attempt ${failedAttempts.length} for “${assignment.title}” on ${retryRoute}.`);
       store.updateRun(runId, { status: "running", reason: undefined });
       notify({ type: "reassigned", runId, title: "Honeycomb replaced a worker",
-        body: `“${assignment.title}” will use ${next ? `${next.connector}/${next.model}` : "another attempt"}. Earlier work is kept.` });
+        body: `“${assignment.title}” will use ${retryRoute}. Earlier work is kept.` });
       assignments = store.assignments(runId);
     }
     if (assignments.length && assignments.every((assignment) => assignment.status === "accepted")) {
@@ -511,12 +736,13 @@ export function createRuntimeService(options: RuntimeServiceOptions) {
           `The ${assignment.connector}/${assignment.model} budget is used up.`);
         return;
       }
-      if (!hasCapacity(assignment.capabilities.includes("edit"))) return;
+      if (!hasCapacity()) return;
       await dispatchNative(run, assignment, { connector: assignment.connector, model: assignment.model });
     }
   }
 
   async function advance(runId: string): Promise<void> {
+    if (stopped) return;
     if (advancing.has(runId)) {
       advanceAgain.add(runId);
       return;
@@ -529,7 +755,69 @@ export function createRuntimeService(options: RuntimeServiceOptions) {
     } finally {
       advancing.delete(runId);
       if (advanceAgain.delete(runId)) void advance(runId);
+      else if (hasCapacity()) setImmediate(pump);
     }
+  }
+
+  /**
+   * Starts queued runs and resumes runs with ready work while a shared slot is free. A run never
+   * fails only because another accepted run is active.
+   */
+  function pump(): void {
+    if (stopped) return;
+    if (freeSlots() <= 0) return;
+    const queued = store.database.prepare("SELECT id FROM runs WHERE status = 'queued' ORDER BY created_at, rowid LIMIT 16").all();
+    for (const raw of queued) {
+      if (freeSlots() <= 0) break;
+      void advance(String((raw as Record<string, unknown>).id));
+    }
+    const free = freeSlots();
+    if (free <= 0) return;
+    const ready = store.database.prepare(`SELECT DISTINCT r.id FROM runs r JOIN assignments a ON a.run_id = r.id
+      WHERE r.status = 'running' AND a.status = 'ready' ORDER BY r.created_at, r.rowid LIMIT ?`).all(free);
+    for (const raw of ready) void advance(String((raw as Record<string, unknown>).id));
+  }
+
+  /** One saved route with its capability and discovery evidence. */
+  async function routeList(cfg: RuntimeConfig): Promise<SavedRouteView[]> {
+    const coordinatorRoutes = new Set(cfg.coordinatorRoutes);
+    const workerRoutes = new Set(cfg.workerRoutes);
+    const probes = await probeConnectors(cfg);
+    const problems = new Map(store.routeProblems().map((problem) => [problem.connector, problem]));
+    const list: SavedRouteView[] = [];
+    for (const connector of cfg.connectors) {
+      for (const model of connector.models) {
+        const id = `${connector.connector}/${model}`;
+        const roles: Array<"coordinator" | "worker"> = [];
+        if (coordinatorRoutes.has(id)) roles.push("coordinator");
+        if (workerRoutes.has(id)) roles.push("worker");
+        const probe = probes.get(connector.connector);
+        const supportedRoles = roles.filter((role) => !capabilityBlock(cfg, connector.connector, role, probe));
+        let availability: RouteAvailability;
+        if (!roles.length) {
+          availability = { status: "excluded-by-policy",
+            detail: "The saved route order does not include this route.",
+            action: "Add it to the saved route order in Settings → Smart routing." };
+        } else if (!supportedRoles.length) {
+          availability = capabilityBlock(cfg, connector.connector, roles[0]!, probe)!;
+        } else {
+          const problem = problems.get(connector.connector);
+          if (probe && probe.status !== "ready") availability = probe;
+          else if (problem) availability = { status: "auth-required", detail: problem.detail,
+            action: problem.action ?? "Sign in with the connector's CLI in a terminal, then retry." };
+          else availability = { status: "ready" };
+        }
+        // Capability comes from the adapter probe too. An old config without coordinate flags
+        // must not make an editing-only adapter look like a coordinator.
+        const canCoordinate = connector.coordinate !== false && probe?.canCoordinate !== false;
+        const canEdit = connector.edit === true && probe?.canEdit !== false;
+        list.push({ id, connector: connector.connector, model, kind: "exact",
+          billing: connector.billing ?? "unknown",
+          role: roles.includes("coordinator") ? "coordinator" : roles.includes("worker") ? "worker" : "none",
+          roles, supportedRoles, canEdit, canCoordinate, ...availability });
+      }
+    }
+    return list;
   }
 
   const service = {
@@ -540,9 +828,10 @@ export function createRuntimeService(options: RuntimeServiceOptions) {
     },
 
     resume(): void {
-      for (const run of (store.database.prepare("SELECT id FROM runs WHERE status IN ('queued', 'waiting')").all())) {
+      for (const run of (store.database.prepare("SELECT id FROM runs WHERE status = 'waiting'").all())) {
         void advance(String((run as Record<string, unknown>).id));
       }
+      pump();
     },
 
     /** A config reload can unblock a run that waited for a route or a budget. */
@@ -569,7 +858,7 @@ export function createRuntimeService(options: RuntimeServiceOptions) {
       return { projectId: service.projectIdFor(ownerId, candidate), path: candidate };
     },
 
-    async startRun(input: StartRunInput): Promise<{ run: RunRecord; created: boolean }> {
+    async startRun(input: StartRunInput): Promise<{ run: RunRecord; created: boolean; warning?: string }> {
       const cfg = config();
       const goal = bounded(input.goal ?? input.prompt, "Goal", MAX_GOAL);
       const prompt = bounded(input.prompt, "Prompt", MAX_PROMPT);
@@ -585,21 +874,44 @@ export function createRuntimeService(options: RuntimeServiceOptions) {
       if (!projectPath) throw new Error("The project is not in Honeycomb's allowed project list. Call scope_project first.");
       let coordinator: string | undefined;
       if (input.coordinator) {
-        const permitted = cfg.coordinatorRoutes.includes(input.coordinator) || (!cfg.coordinatorRoutes.length && routeAllowed(cfg, input.coordinator, false));
-        if (!permitted) throw new Error("The requested coordinator is not permitted by the saved routing policy.");
+        if (!explicitRoutePermitted(cfg, input.coordinator, "coordinator")) {
+          throw new Error("The requested coordinator is not permitted by the saved routing policy.");
+        }
         coordinator = input.coordinator;
       }
-      const hash = inputHash({ project: projectPath.toLowerCase(), goal, prompt, coordinator: coordinator ?? "" });
+      let worker: string | undefined;
+      if (input.worker) {
+        if (!explicitRoutePermitted(cfg, input.worker, "worker")) {
+          throw new Error("The requested worker route is not permitted by the saved routing policy.");
+        }
+        worker = input.worker;
+      }
+      // A route that cannot launch is refused before a run is stored, with the step that unblocks it.
+      // A recorded sign-in failure is a warning: the owner may have signed in since it was observed.
+      let warning: string | undefined;
+      for (const [route, role] of [[coordinator, "coordinator"], [worker, "worker"]] as const) {
+        if (!route) continue;
+        const availability = await routeAvailability(cfg, route, role);
+        if (!availability || availability.status === "ready") continue;
+        const text = `${availability.detail ?? "The requested route cannot run."}${availability.action ? ` ${availability.action}` : ""}`.trim();
+        if (availability.status === "auth-required") { warning = text; continue; }
+        throw new Error(text);
+      }
+      const hash = inputHash({ project: projectPath.toLowerCase(), goal, prompt,
+        coordinator: coordinator ?? "", worker: worker ?? "" });
       const run = store.createRun({
         id: newId("run"), ownerId: input.ownerId, projectId: input.projectId, projectPath,
         goal, prompt, requestId, inputHash: hash, configRevision: cfg.revision,
         ...(coordinator ? { routeId: coordinator } : {}),
+        ...(worker ? { workerRoute: worker } : {}),
       });
       if (run.created) {
-        store.insertEvent(run.run.id, "dispatch-scheduled", { text: "Planning starts in the background." });
+        store.insertEvent(run.run.id, "dispatch-scheduled", { text: "Planning starts in the background.",
+          ...(coordinator ? { coordinator } : {}), ...(worker ? { workerRoute: worker } : {}),
+          ...(warning ? { warning } : {}) });
         setImmediate(() => void advance(run.run.id));
       }
-      return run;
+      return { ...run, ...(warning ? { warning } : {}) };
     },
 
     async get(access: RunAccess, query: { runId?: string; latest?: boolean; projectId?: string; eventsAfter?: number; eventLimit?: number }):
@@ -621,37 +933,27 @@ export function createRuntimeService(options: RuntimeServiceOptions) {
       return store.listRuns(ownerId, Math.min(Math.max(limit, 1), 50)).map((run) => view(run, false));
     },
 
-    async routes(ownerId: string): Promise<Array<{ id: string; connector: string; model: string; kind: string;
-      billing: string; status: string; role: string }>> {
-      const cfg = config();
-      const coordinatorRoutes = new Set(cfg.coordinatorRoutes);
-      return cfg.connectors.flatMap((connector) => connector.models.map((model) => {
-        const id = `${connector.connector}/${model}`;
-        return {
-          id, connector: connector.connector, model, kind: "exact",
-          billing: connector.billing ?? "unknown", status: "available",
-          role: coordinatorRoutes.has(id) ? "coordinator" : "worker",
-        };
-      }));
+    async routes(_ownerId: string): Promise<SavedRouteView[]> {
+      return routeList(config());
     },
 
+    /** The first ready route in the saved order that can serve every requested need. */
     async selectRoute(_ownerId: string, request: { model?: string; needs?: readonly string[] }) {
       const cfg = config();
-      if (request.needs?.includes("coordinator")) {
-        const route = selectConfiguredRoute(cfg, cfg.coordinatorRoutes);
-        if (!route) return undefined;
-        return { id: `${route.connector}/${route.model}`, connector: route.connector, model: route.model,
-          kind: "exact", billing: cfg.connectors.find((entry) => entry.connector === route.connector)?.billing ?? "unknown",
-          status: "available" };
+      const needs = request.needs ?? [];
+      const ordered = needs.includes("coordinator") ? cfg.coordinatorRoutes : cfg.workerRoutes;
+      const ready = new Map((await routeList(cfg)).filter((entry) => entry.status === "ready")
+        .map((entry) => [entry.id, entry]));
+      for (const id of ordered) {
+        const entry = ready.get(id);
+        if (!entry) continue;
+        if (request.model && entry.model !== request.model) continue;
+        // An edit-only adapter cannot plan, coordinate or do a read-only chat or review.
+        if ((needs.includes("coordinator") || needs.includes("chat") || needs.includes("review")) && !entry.canCoordinate) continue;
+        if (needs.includes("edit") && !entry.canEdit) continue;
+        return entry;
       }
-      const chosen = request.model
-        ? cfg.connectors.flatMap((connector) => connector.models.map((model) => ({ connector: connector.connector, model })))
-            .find((route) => route.model === request.model && isModelAllowed(cfg, route.connector, route.model))
-        : selectConfiguredRoute(cfg, cfg.workerRoutes);
-      if (!chosen) return undefined;
-      return { id: `${chosen.connector}/${chosen.model}`, connector: chosen.connector, model: chosen.model,
-        kind: "exact", billing: cfg.connectors.find((entry) => entry.connector === chosen.connector)?.billing ?? "unknown",
-        status: "available" };
+      return undefined;
     },
 
     async registerWorker(ownerId: string, input: { name?: string; capabilities?: readonly string[]; projectId: string }): Promise<{
@@ -831,15 +1133,26 @@ export function createRuntimeService(options: RuntimeServiceOptions) {
     },
 
     async shutdown(): Promise<void> {
+      stopped = true;
       for (const timer of timers) clearTimeout(timer);
       timers.clear();
       for (const controller of controllers.values()) controller.abort();
       controllers.clear();
       nativeTasks.clear();
+      planning.clear();
       const inflight = store.database.prepare("SELECT * FROM runs WHERE status IN ('planning', 'running', 'cancelling')").all();
       for (const raw of inflight) {
         const run = raw as Record<string, unknown>;
         const id = String(run.id);
+        // A recorded cancellation stays cancelled across an explicit shutdown, as it does across
+        // restart reconciliation. Do not relabel it as an ambiguous interruption.
+        if (Number(run.cancel_requested) === 1 || String(run.status) === "cancelling") {
+          store.updateRun(id, { status: "cancelled", reason: "The Honeycomb runtime shut down after cancellation was requested. No further provider work was started.",
+            summary: "The run was cancelled.", finishedAt: new Date().toISOString() });
+          store.cancelOpenWork(id);
+          store.insertEvent(id, "cancelled", { text: "The runtime shut down after cancellation was requested. Saved worktrees and artifacts are kept." });
+          continue;
+        }
         store.updateRun(id, { status: "interrupted", reason: "The Honeycomb runtime shut down explicitly. Saved work is kept.",
           error: "The runtime shut down during this run.", finishedAt: new Date().toISOString() });
         store.insertEvent(id, "interrupted", { text: "The background runtime shut down. Accepted jobs remain in the store." });

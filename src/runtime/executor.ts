@@ -1,11 +1,11 @@
 import { basename } from "node:path";
-import { providers } from "../providers/index.js";
+import { providers, resolveExecutable } from "../providers/index.js";
 import { createRunService } from "../service/runs.js";
 import type { WorktreeManager } from "../service/worktree.js";
 import type { CliProviderId, ProjectFolder, Run } from "../shared/contracts.js";
 import {
   CONNECTOR_DEFAULT_MODEL, coordinatorPrompt, coordinatorReply, parsePlan,
-  type RuntimeConfig, type RuntimePlan, type RuntimePlanAssignment,
+  type ConnectorProbe, type RuntimeConfig, type RuntimePlan, type RuntimePlanAssignment,
 } from "../shared/runtime.js";
 import type { RunRecord } from "./store.js";
 
@@ -16,8 +16,13 @@ import type { RunRecord } from "./store.js";
 
 export interface ExecutorPlanInput {
   goal: string;
+  prompt: string;
   projectPath: string;
+  /** The coordinator route the run selected. Policy already permitted it. */
+  route: { connector: string; model: string };
   config: RuntimeConfig;
+  /** The route the caller requires for every assignment. The plan may not replace it. */
+  requiredRoute?: { connector: string; model: string };
 }
 
 export interface ExecutorRunInput {
@@ -40,6 +45,11 @@ export interface ExecutorRunResult {
 export interface RuntimeExecutor {
   plan(input: ExecutorPlanInput): Promise<RuntimePlan>;
   run(input: ExecutorRunInput): Promise<ExecutorRunResult>;
+  /**
+   * Reports whether this build can launch the connector. The fixture executor omits it, so
+   * protocol tests do not need an installed CLI.
+   */
+  availability?(connector: string): Promise<ConnectorProbe>;
 }
 
 function messageText(run: Run): string {
@@ -58,25 +68,40 @@ function project(path: string): ProjectFolder {
 export function createNativeExecutor(options: {
   worktrees: WorktreeManager;
   config: () => RuntimeConfig;
+  /** A Honeycomb-downloaded OpenCode executable, which discovery does not find on PATH. */
+  managedOpenCode?: () => string | undefined;
 }): RuntimeExecutor {
   const runs = createRunService(
     () => undefined,
-    undefined,
+    (provider) => ({ ...(provider === "opencode" && options.managedOpenCode?.() ? { executable: options.managedOpenCode() } : {}) }),
     options.worktrees,
     undefined,
     {
       parallelRuns: () => options.config().maxConcurrentAssignments,
       parallelCode: true,
+      // The runtime does its own scheduling, so read-only assignments may overlap.
+      parallelReads: true,
     },
   );
 
+  /**
+   * The runtime scheduler admits work, so a turn waits in the run service's queue instead of
+   * failing when another accepted turn is active. Cancellation removes it from the queue.
+   */
   async function runToCompletion(request: Parameters<typeof runs.start>[1], folder: ProjectFolder,
     signal: AbortSignal, timeoutMs: number) {
     const payload = { ...request as Record<string, unknown>, timeoutMs };
-    const runId = runs.start(folder, payload);
-    const abort = () => runs.stop(runId);
+    if (signal.aborted) throw new Error("The run was cancelled before the connector started.");
+    let runId = "";
+    const abort = () => { if (runId) runs.stop(runId); };
     signal.addEventListener("abort", abort, { once: true });
     try {
+      try {
+        runId = await runs.schedule(folder, payload, signal);
+      } catch (error) {
+        if (signal.aborted) throw new Error("The run was cancelled before the connector started.");
+        throw error;
+      }
       return await runs.waitForRun(runId);
     } finally {
       signal.removeEventListener("abort", abort);
@@ -93,19 +118,36 @@ export function createNativeExecutor(options: {
     return model && model !== CONNECTOR_DEFAULT_MODEL ? { modelOverride: model } : {};
   }
 
+  async function availability(connector: string): Promise<ConnectorProbe> {
+    const provider = providers.get(connector);
+    if (!provider) {
+      return { status: "unsupported-capability", detail: `${connector} is not a CLI connector in this build.`,
+        action: "Choose a connector that Honeycomb can launch." };
+    }
+    const canCoordinate = provider.editOnly !== true;
+    const canEdit = true;
+    const action = `Install ${provider.name} and choose Refresh in Connectors, or set ${provider.override} to the absolute path of its executable.`;
+    try {
+      const executable = await resolveExecutable(provider, options.managedOpenCode?.());
+      return executable ? { status: "ready", canCoordinate, canEdit }
+        : { status: "missing-executable", detail: `${provider.name} was not found on PATH or in Honeycomb's managed install folder.`, action, canCoordinate, canEdit };
+    } catch (error) {
+      return { status: "missing-executable", detail: error instanceof Error ? error.message : String(error), action, canCoordinate, canEdit };
+    }
+  }
+
   return {
-    async plan({ goal, projectPath, config }) {
-      const coordinator = config.coordinatorRoutes[0];
-      if (!coordinator) throw new Error("No coordinator route is configured.");
-      const slash = coordinator.indexOf("/");
-      const connector = coordinator.slice(0, slash);
-      const model = coordinator.slice(slash + 1);
+    availability,
+    async plan({ goal, prompt, projectPath, route, config, requiredRoute }) {
+      if (!route.connector || !route.model) throw new Error("No coordinator route is configured.");
       const controller = new AbortController();
       const run = await runToCompletion({
-        providerId: providerId(connector),
+        providerId: providerId(route.connector),
         mode: "code",
-        prompt: coordinatorPrompt({ goal, projectPath, maxAssignments: config.maxAssignmentsPerRun, connectors: config.connectors }),
-        ...modelOverride(model),
+        prompt: coordinatorPrompt({ goal, request: prompt, projectPath,
+          maxAssignments: config.maxAssignmentsPerRun, connectors: config.connectors,
+          ...(requiredRoute ? { requiredRoute } : {}) }),
+        ...modelOverride(route.model),
       }, project(projectPath), controller.signal, 5 * 60_000);
       if (run.status !== "completed") throw new Error(errorText(run));
       return parsePlan(coordinatorReply(messageText(run)));
@@ -179,6 +221,7 @@ export function createFixtureExecutor(): RuntimeExecutor {
 export function createExecutor(options: {
   worktrees: WorktreeManager;
   config: () => RuntimeConfig;
+  managedOpenCode?: () => string | undefined;
 }): RuntimeExecutor {
   return process.env.HONEYCOMB_RUNTIME_EXECUTOR === "fixture"
     ? createFixtureExecutor()
