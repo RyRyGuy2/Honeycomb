@@ -4,7 +4,8 @@ import { createRunService } from "../service/runs.js";
 import type { WorktreeManager } from "../service/worktree.js";
 import type { CliProviderId, ProjectFolder, Run } from "../shared/contracts.js";
 import {
-  coordinatorPrompt, coordinatorReply, parsePlan, type RuntimeConfig, type RuntimePlan, type RuntimePlanAssignment,
+  CONNECTOR_DEFAULT_MODEL, coordinatorPrompt, coordinatorReply, parsePlan,
+  type RuntimeConfig, type RuntimePlan, type RuntimePlanAssignment,
 } from "../shared/runtime.js";
 import type { RunRecord } from "./store.js";
 
@@ -87,6 +88,11 @@ export function createNativeExecutor(options: {
     return connector as CliProviderId;
   }
 
+  /** A default route runs with whatever model the connector saved; it sends no model override. */
+  function modelOverride(model: string) {
+    return model && model !== CONNECTOR_DEFAULT_MODEL ? { modelOverride: model } : {};
+  }
+
   return {
     async plan({ goal, projectPath, config }) {
       const coordinator = config.coordinatorRoutes[0];
@@ -99,7 +105,7 @@ export function createNativeExecutor(options: {
         providerId: providerId(connector),
         mode: "code",
         prompt: coordinatorPrompt({ goal, projectPath, maxAssignments: config.maxAssignmentsPerRun, connectors: config.connectors }),
-        ...(model ? { modelOverride: model } : {}),
+        ...modelOverride(model),
       }, project(projectPath), controller.signal, 5 * 60_000);
       if (run.status !== "completed") throw new Error(errorText(run));
       return parsePlan(coordinatorReply(messageText(run)));
@@ -109,7 +115,7 @@ export function createNativeExecutor(options: {
         providerId: providerId(connector),
         mode: "code",
         prompt,
-        ...(model ? { modelOverride: model } : {}),
+        ...modelOverride(model),
         ...(worktree ? { edit: true, worktreeId: worktree.id } : {}),
       }, project(projectPath), signal, 10 * 60_000);
       const usage = Object.fromEntries(Object.entries(result.usage).filter(([, value]) => typeof value === "number")) as Record<string, number>;

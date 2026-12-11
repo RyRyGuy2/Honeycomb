@@ -73,7 +73,7 @@ environment. Check `claude mcp add --help` for your installed version.
 
 | Tool | Purpose |
 | --- | --- |
-| `list_routes` | Connector and model routes the saved configuration permits. |
+| `list_routes` | Connector and model routes the saved configuration permits. Every installed connector is listed; one that names no model appears with the model `cli-default`, which runs with the connector's own saved model. Freecode and Freebuff are not listed. |
 | `select_route` | The route the saved policy would choose. An exact model is binding. |
 | `scope_project` | Validate an allowed project folder and return an opaque project ID. |
 | `start_run` | Persist and accept a run, then return `runId`, `status` and `runUrl` promptly. |

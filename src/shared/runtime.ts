@@ -33,6 +33,12 @@ export interface RuntimeConnector {
   billing?: string;
 }
 
+/**
+ * A route model that means "use the connector's own saved model". Some connectors list no models,
+ * so their only route names this value; the executor then sends no model override.
+ */
+export const CONNECTOR_DEFAULT_MODEL = "cli-default";
+
 export interface RuntimeBudget {
   connector: string;
   model: string;

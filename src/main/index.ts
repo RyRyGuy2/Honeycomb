@@ -39,7 +39,7 @@ import { createSmartWorkflows } from "../service/smart-workflow.js";
 import { parseSmartSettings } from "../service/smart-routing.js";
 import { ensureRuntime, type RuntimeHandle } from "../runtime/launcher.js";
 import { callRuntime } from "../runtime/ipc.js";
-import type { RuntimeRunView } from "../shared/runtime.js";
+import { CONNECTOR_DEFAULT_MODEL, type RuntimeRunView } from "../shared/runtime.js";
 import { codexMcpAddArgs, codexMcpGetArgs, codexMcpRemoveArgs, formatArgv, type McpLaunchSpec, type McpSetupStatus } from "../shared/mcp-setup.js";
 import { guardPolicyWrite } from "../service/routing-policy-store.js";
 import { parseContinuousRequest } from "../shared/continuous.js";
@@ -555,13 +555,16 @@ async function setupCodexMcp(): Promise<McpSetupStatus> {
 async function syncRuntimeConfig(): Promise<void> {
   try {
     const catalog = await smartCatalog(smartSettings).catch(() => []);
-    const connectors = catalog.filter((entry) => isCliProvider(entry.connector)).flatMap((entry) => {
-      const models = entry.catalog.models.filter((model) => model.available).map((model) => model.id);
-      if (!models.length) return [];
-      return [{ connector: entry.connector, models, edit: supportsWorktreeEditing(entry.connector), billing: "unknown" }];
-    });
+    // Every connector this build can see becomes a route, including ones that list no models; those
+    // use the connector's own saved model. Freecode is interactive-only and Freebuff is a handoff.
+    const connectors = catalog.filter((entry) => isCliProvider(entry.connector) && entry.connector !== "freecode")
+      .flatMap((entry) => {
+        const models = entry.catalog.models.filter((model) => model.available).map((model) => model.id);
+        return [{ connector: entry.connector, models: models.length ? models : [CONNECTOR_DEFAULT_MODEL],
+          edit: supportsWorktreeEditing(entry.connector), billing: "unknown" }];
+      });
     for (const strength of smartSettings.strengths) {
-      if (!isCliProvider(strength.connector) || !strength.model) continue;
+      if (!isCliProvider(strength.connector) || strength.connector === "freecode" || !strength.model) continue;
       if (connectors.some((entry) => entry.connector === strength.connector)) continue;
       connectors.push({ connector: strength.connector, models: [strength.model],
         edit: supportsWorktreeEditing(strength.connector), billing: "unknown" });
