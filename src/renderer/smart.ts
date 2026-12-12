@@ -1026,6 +1026,18 @@ export function createSmartUi(api: HoneycombApi, sources: {
   renderTerminalTabs();
   elem("usage-period").addEventListener("change", renderUsage);
   elem("refresh-quotas").addEventListener("click", () => void refreshQuota(true));
+  const usagePlan = elem("usage-plan");
+  usagePlan.addEventListener("click", (event) => {
+    const link = (event.target as Element | null)?.closest<HTMLAnchorElement>("a[href]");
+    if (!link) return;
+    event.preventDefault();
+    if (/^https?:$/.test(link.protocol)) void api.openReplyLink(link.href).catch((error) => { elem("quota-status").textContent = errorText(error); });
+  });
+  void api.usagePlan().then((text) => {
+    const markdown = window.markdownit({ html: false });
+    markdown.disable("image");
+    usagePlan.innerHTML = markdown.render(text);
+  }).catch((error) => { usagePlan.textContent = errorText(error); });
   const exportStatus = elem("usage-export-status");
   elem("export-usage-json").addEventListener("click", () => {
     void api.exportUsage("json").then((saved) => { exportStatus.textContent = saved ? "Usage history exported." : ""; }).catch((error) => { exportStatus.textContent = errorText(error); });

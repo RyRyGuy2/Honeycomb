@@ -127,7 +127,7 @@ const readOnlyCalls = new Set<keyof IpcCalls>([
   "list-agent-graphs", "read-agent-graph", "read-agent-graph-layout", "graph-templates",
   "read-workflow-graph-layout", "list-graph-executions", "read-graph-execution",
   "smart-settings", "commit-settings", "agent-run-settings", "connector-quotas", "connector-setup-info", "usage-history",
-  "runtime-run", "runtime-list", "mcp-setup-status",
+  "runtime-run", "runtime-list", "mcp-setup-status", "usage-plan",
 ]);
 let kiloFreeOnly = true;
 const selectedModels = Object.fromEntries(CLI_PROVIDER_IDS.map((id) => [id, ""])) as Record<CliProviderId, string>;
@@ -1636,6 +1636,7 @@ function registerHandlers() {
   handle("connector-quotas", (force) => Promise.all(
     [...CLI_PROVIDER_IDS, "freebuff" as const].map((connector) => connectorUsage(connector, force === true)),
   ));
+  handle("usage-plan", async () => readFile(new URL("../renderer/usage-plan.md", import.meta.url), "utf8"));
   handle("usage-history", (value) => {
     const raw = asRecord(value) ?? {};
     const number = (key: string) => typeof raw[key] === "number" && Number.isFinite(raw[key]) ? raw[key] as number : undefined;

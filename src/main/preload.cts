@@ -24,6 +24,7 @@ const api: HoneycombApi = {
   },
   freebuffUsageTimer: (request) => invoke("freebuff-usage-timer", request),
   usageHistory: (query) => invoke("usage-history", query),
+  usagePlan: () => invoke("usage-plan"),
   exportUsage: (format) => invoke("usage-export", format),
   importUsage: () => invoke("usage-import"),
   recordManualUsage: (request) => invoke("usage-record-manual", request),

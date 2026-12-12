@@ -749,6 +749,7 @@ export interface IpcCalls {
   "connector-quotas": (refresh: boolean) => ConnectorQuota[];
   "freebuff-usage-timer": (request: { runId: string; stepId?: string; active: boolean }) => void;
   "usage-history": (query: import("./usage-journal.js").HistoryQuery) => import("./usage-journal.js").DailyRollup[];
+  "usage-plan": () => string;
   "usage-export": (format: "json" | "csv") => boolean;
   "usage-import": () => { added: number; rejected: number } | undefined;
   "usage-record-manual": (request: ManualUsageObservation) => void;
@@ -871,6 +872,7 @@ export interface HoneycombApi {
   connectorQuotas: Invoke<"connector-quotas">;
   freebuffUsageTimer: Invoke<"freebuff-usage-timer">;
   usageHistory: Invoke<"usage-history">;
+  usagePlan: Invoke<"usage-plan">;
   exportUsage: Invoke<"usage-export">;
   importUsage: Invoke<"usage-import">;
   recordManualUsage: Invoke<"usage-record-manual">;
