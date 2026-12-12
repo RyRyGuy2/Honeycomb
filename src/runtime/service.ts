@@ -923,6 +923,21 @@ export function createRuntimeService(options: RuntimeServiceOptions) {
       return { ...run, ...(warning ? { warning } : {}) };
     },
 
+    async worktreeDiff(access: RunAccess, runId: string, attemptId: string) {
+      const run = accessible(access, store.run(bounded(runId, "Run ID", 128)));
+      const attempt = store.attempt(bounded(attemptId, "Attempt ID", 128));
+      if (!run || !attempt || attempt.runId !== run.id) throw new Error("The run or attempt was not found.");
+      if (attempt.status === "leased" || nativeTasks.has(attempt.id)) {
+        throw new Error("Wait for the attempt to finish before reviewing its changes.");
+      }
+      if (!attempt.worktreeId || !attempt.worktreePath || !attempt.baseCommit) {
+        throw new Error("This attempt has no recorded worktree to review.");
+      }
+      const diff = await worktrees.diff({ id: attempt.worktreeId, path: attempt.worktreePath,
+        baseCommit: attempt.baseCommit, branch: "", state: "kept" });
+      return { runId: run.id, attemptId: attempt.id, worktreePath: attempt.worktreePath, ...diff };
+    },
+
     async get(access: RunAccess, query: { runId?: string; latest?: boolean; projectId?: string; eventsAfter?: number; eventLimit?: number }):
       Promise<RunView | undefined> {
       const after = Number.isSafeInteger(query.eventsAfter) && (query.eventsAfter ?? 0) >= 0 ? query.eventsAfter! : 0;

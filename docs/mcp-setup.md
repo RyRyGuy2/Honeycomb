@@ -78,6 +78,7 @@ environment. Check `claude mcp add --help` for your installed version.
 | `scope_project` | Validate an allowed project folder and return an opaque project ID. |
 | `start_run` | Persist and accept a run, then return `runId`, `status` and `runUrl` promptly. `coordinator` selects the planning route; `worker` selects the exact route that executes every assignment. |
 | `get_run` | Read one run or the latest accessible run, with bounded events and artifacts. |
+| `get_worktree_diff` | Read the recorded changes for a finished editing attempt, including new files. |
 | `cancel_run` | Persist cancellation and stop native work. Saved worktrees stay. |
 | `register_worker` | Register an external session for one project and get a scoped worker token. |
 | `claim_assignment` | Atomically claim one assignment with a lease and accept the criteria. |
@@ -105,6 +106,20 @@ Rules that clients must follow:
   is kept as an artifact.
 - Do not put provider API keys or other secrets in tool arguments. The runtime refuses
   secret-looking fields by name.
+
+### Delegate an edit from Codex
+
+After connecting Honeycomb and starting a new Codex session, ask Codex to delegate a change to
+Honeycomb. Codex can scope the project, start the run, and use `get_run` to follow its status.
+Specify a worker route if you want a particular connector. When an editing attempt finishes,
+`get_run` includes its attempt ID and worktree path; `get_worktree_diff` returns the changed files
+against that attempt's base commit. Review the actual diff and any test evidence before bringing the
+changes into the project.
+
+The diff is a bounded view of the worktree at the time of the call, not an approval or an apply
+operation. The result reports truncated patches when limits are reached. A cancelled or expired
+external worker might still change its files, so recheck before using them. MCP does not currently
+provide a reviewed-apply operation for runtime worktrees.
 
 ## Route availability
 

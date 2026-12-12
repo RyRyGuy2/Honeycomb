@@ -15,7 +15,7 @@ import type { RunAccess, RuntimeService } from "./service.js";
 
 const MAX_LINE = 2 * 1024 * 1024;
 const OWNER_ONLY = new Set([
-  "routes", "select_route", "scope_project", "start_run", "cancel_run", "register_worker",
+  "routes", "select_route", "scope_project", "start_run", "cancel_run", "register_worker", "worktree_diff",
   "list_runs", "runtime_status", "shutdown_runtime", "report_failure",
 ]);
 
@@ -145,6 +145,8 @@ export function createRuntimeIpc(options: {
           });
           return run ?? null;
         }
+        case "worktree_diff":
+          return options.service.worktreeDiff(access, text(params.runId, "The run ID", 128), text(params.attemptId, "The attempt ID", 128));
         case "list_runs":
           return options.service.list(access.ownerId, typeof params.limit === "number" ? params.limit : 20);
         case "cancel_run":

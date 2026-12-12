@@ -60,6 +60,40 @@ test("Antigravity passes prompts through JSON stdin and reports its result and u
   ]);
 });
 
+test("Antigravity streams answer fragments and uses the final response as authoritative", async () => {
+  const provider = providers.get("antigravity");
+  const events = [];
+  const script = `
+    process.stdin.resume();
+    process.stdin.on("end", () => {
+      for (const text_delta of ["Hello", " ", "world\\n"]) {
+        console.log(JSON.stringify({ event: "step_update", step_update: { step_type: "agent_response", text_delta } }));
+      }
+      console.log(JSON.stringify({ event: "result", result: { status: "SUCCESS", response: "Hello world\\n" } }));
+    });
+  `;
+  await streamHeadlessCli(provider, { file: process.execPath, args: ["-e", script, "--"], env: process.env, timeoutMs: 5000 },
+    "Hello", undefined, "chat", (event) => events.push(event));
+  assert.deepEqual(events.filter((event) => event.type === "delta").map((event) => event.text), ["Hello", " ", "world\n"]);
+  assert.equal(events.at(-1).text, "Hello world\n");
+});
+
+test("Antigravity keeps a partial response visible and fails if the final response is empty", async () => {
+  const provider = providers.get("antigravity");
+  const events = [];
+  const script = `
+    process.stdin.resume();
+    process.stdin.on("end", () => {
+      console.log(JSON.stringify({ event: "step_update", step_update: { step_type: "agent_response", text_delta: "Checking..." } }));
+      console.log(JSON.stringify({ event: "result", result: { status: "SUCCESS", response: "" } }));
+    });
+  `;
+  await assert.rejects(streamHeadlessCli(provider, { file: process.execPath, args: ["-e", script, "--"], env: process.env, timeoutMs: 5000 },
+    "Hello", undefined, "review", (event) => events.push(event)), /no final reply.*may be incomplete/);
+  assert.equal(events[0].text, "Checking...");
+  assert.equal(events.some((event) => event.type === "message"), false);
+});
+
 test("GitHub Copilot sends a review prompt over stdin with read tools and reports authentication failures", async () => {
   const provider = providers.get("github-copilot");
   const events = [];

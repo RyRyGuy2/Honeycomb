@@ -25,6 +25,7 @@ export function createMcpServer(handle: Pick<RuntimeHandle, "endpoint" | "token"
       "Honeycomb accepts durable jobs and runs them in a background runtime. Call scope_project before start_run.",
       "start_run returns a run ID at once; it does not wait for planning or execution.",
       "Ask get_run with latest=true to find the newest accessible run. Reuse the same requestId on every retry.",
+      "For an editing attempt, call get_worktree_diff with the run and attempt IDs after it finishes. Review the returned changes before applying them.",
       "An external session may register_worker, claim_assignment, checkpoint_assignment and submit_result.",
       "An empty claim returns retryAfterMs. Do not poll in a tight loop.",
     ].join(" "),
@@ -98,6 +99,15 @@ export function createMcpServer(handle: Pick<RuntimeHandle, "endpoint" | "token"
     });
     return json(run ?? { run: null, reason: "No accessible run was found." });
   });
+
+  server.registerTool("get_worktree_diff", {
+    description: "Read the current changes in a finished editing attempt's recorded worktree, compared with its base commit. Use run and attempt IDs from get_run. Includes new files and reports truncated patches. The worktree may change after this call; review again before applying changes.",
+    inputSchema: {
+      runId: z.string().min(1).max(128).describe("The run containing the attempt."),
+      attemptId: z.string().min(1).max(128).describe("The finished editing attempt to review."),
+    },
+    annotations: { readOnlyHint: true, openWorldHint: false },
+  }, async ({ runId, attemptId }) => json(await call("worktree_diff", { runId, attemptId })));
 
   server.registerTool("cancel_run", {
     description: "Persist cancellation intent for a run and stop its native work. Saved worktrees and artifacts are kept.",

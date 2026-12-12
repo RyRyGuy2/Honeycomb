@@ -36,6 +36,7 @@ export async function streamHeadlessCli(
   const json = provider.jsonOutput === true || provider.id === "antigravity";
   let failure: string | undefined;
   let reply: string | undefined;
+  let receivedDelta = false;
   const parts: string[] = [];
   const stdout = json ? readJsonLines((line) => {
     const update = provider.decode(line);
@@ -45,6 +46,11 @@ export async function streamHeadlessCli(
         if (typeof event.text === "string" && event.text.trim()) {
           if (update?.completed) reply = event.text;
           else parts.push(event.text);
+        }
+      } else if (event.type === "delta") {
+        if (typeof event.text === "string" && event.text) {
+          receivedDelta = true;
+          publish({ type: "delta", id: provider.id, text: event.text });
         }
       } else if (event.type === "usage") {
         publish(event);
@@ -80,7 +86,9 @@ export async function streamHeadlessCli(
       reply = provider.id === "junie" ? cleanJunieOutput(result.output) : result.output;
     }
     else reply ??= parts.join("\n\n");
-    if (!reply?.trim()) throw new Error(provider.name + " returned no reply.");
+    if (!reply?.trim()) throw new Error(provider.id === "antigravity"
+      ? `${provider.name} returned no final reply.${receivedDelta ? " The displayed response may be incomplete." : " Try the request again or check the CLI for errors."}`
+      : provider.name + " returned no reply.");
     publish({ type: "message", id: provider.id, text: reply });
   } finally {
     if (filesDirectory) await rm(filesDirectory, { recursive: true, force: true });
