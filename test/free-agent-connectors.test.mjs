@@ -115,10 +115,13 @@ test("Cline refuses read-only runs and surfaces its final result and errors", as
   assert.throws(() => validateWorkflow({ id: "test", name: "Review", steps: [
     { id: "review", kind: "agent", title: "Review", providerId: "cline", mode: "code", edit: false, prompt: "Review" },
   ] }), /editing-only connector/);
+  const command = cline.command("Task", undefined, undefined, "edit");
+  assert.ok(command.args.at(-1).includes("Task"));
+  assert.equal(command.input, "");
   const events = [];
-  await streamHeadlessCli(cline, transport(`require('node:fs').readFileSync(0);console.log(JSON.stringify({type:'run_result',text:'Done'}));`), "Task", undefined, "edit", (event) => events.push(event));
+  await streamHeadlessCli(cline, transport(`const argv=process.argv.slice(1);if(!argv.at(-1).includes('Task'))process.exit(2);console.log(JSON.stringify({type:'run_result',text:'Done'}));`), "Task", undefined, "edit", (event) => events.push(event));
   assert.equal(events.at(-1).text, "Done");
-  await assert.rejects(streamHeadlessCli(cline, transport(`require('node:fs').readFileSync(0);console.log(JSON.stringify({type:'run_result',success:false,error:'Limit reached'}));`), "Task", undefined, "edit", () => {}), /Limit reached/);
+  await assert.rejects(streamHeadlessCli(cline, transport(`console.log(JSON.stringify({type:'run_result',success:false,error:'Limit reached'}));`), "Task", undefined, "edit", () => {}), /Limit reached/);
 });
 
 test("each new agent has a runnable adapter, install guidance, Smart routing and shared budgets", () => {

@@ -124,7 +124,9 @@ export const cline: ProviderAdapter = {
   requiredHelpFlags: ["--json", "--auto-approve", "--model"],
   command(prompt, model, _version, mode = "review", effort) {
     if (mode !== "edit") throw new Error("Cline is available for editing tasks only. Read-only and coordinator runs are not supported by this adapter.");
-    return { args: ["--json", "--auto-approve", "true", ...(model ? ["--model", model] : []), ...(effort ? ["--thinking", effort] : [])], input: promptFor(prompt, mode) };
+    // JSON mode needs the prompt as its argument; piped stdin alone is only context for Cline.
+    return { args: ["--json", "--auto-approve", "true", ...(model ? ["--model", model] : []),
+      ...(effort ? ["--thinking", effort] : []), promptFor(prompt, mode)], input: "" };
   },
   decode(event) {
     if (event.type !== "run_result") return;
