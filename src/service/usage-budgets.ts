@@ -97,22 +97,15 @@ export function estimatedQuota(connector: SmartConnector, reported: ConnectorQuo
     ];
   });
   const observations: NonNullable<ConnectorQuota["observations"]> = [];
-  // Keep an observed OpenCode free-model exhaustion until a configured reset or manual acknowledgement.
+  // A past failure is history, not a current balance: its reset time and scope are unknown.
   if (connector === "opencode") for (const run of runs) {
     const model = run.model ?? run.modelOverride ?? "";
     if (run.providerId !== connector || run.status !== "failed" || !run.events.some((event) =>
         event.type === "error" && /free usage limit reached/i.test(event.text))) continue;
     const at = Date.parse(run.finishedAt ?? run.startedAt);
-    const budget = budgets.find((entry) => entry.connector === connector && (entry.model === model ||
-      (!entry.model && (!entry.provider || entry.provider === usageProvider(connector, model)))));
     const laterSuccess = runs.filter((entry) => entry.providerId === connector && (entry.model ?? entry.modelOverride) === model &&
       entry.status === "completed" && Date.parse(entry.startedAt) > at).sort((a, b) => Date.parse(a.startedAt) - Date.parse(b.startedAt))[0];
     observations.push({ model, exhaustedAt: at, resetObservedAt: laterSuccess ? Date.parse(laterSuccess.startedAt) : undefined });
-    if (laterSuccess || (budget && (budget.since > at || (budget.period !== "manual" && interval(budget, now).start > at) || (budget.resetsAt !== undefined && budget.resetsAt <= now)))) continue;
-    if (!windows.some((window) => window.id === `observed:${model}`)) windows.push({
-      id: `observed:${model}`, label: `${model} · daily limit reached; reset ${budget?.resetsAt ? "configured" : "unknown"}`,
-      remaining: 0, unit: "percent", models: [model], source: "reported", resetsAt: budget?.resetsAt,
-    });
   }
   return { ...reported, observations, status: windows.length ? "available" : reported.status,
     checkedAt: windows.length ? now : reported.checkedAt,
