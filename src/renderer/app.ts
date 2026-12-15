@@ -16,7 +16,6 @@ import { isCliProvider, supportsWorktreeEditing } from "../shared/editing.js";
 import { chatPresets, isChatPreset } from "../shared/chat-presets.js";
 import { freeAgentCatalog, freeAgentNames, isEditOnlyAgent, isFreeAgentId } from "../shared/free-agents.js";
 import { cleanJunieOutput } from "../shared/junie-output.js";
-import { copilotClipboardMarkdown, copilotCodeBlock } from "./copilot-clipboard.js";
 import { createConnectorSetupUi } from "./connector-setup.js";
 import { continuousSummary, createSmartUi } from "./smart.js";
 import { createWorkflowGraphView } from "./workflow-graph.js";
@@ -177,8 +176,6 @@ let profilePreset: ChatPresetId | undefined;
 let profiles: ChatProfile[] = [];
 let profileRevision = 0;
 let profileMessage = "";
-let copilotWebSignInPending = false;
-let copilotWebSignInMessage = "";
 let catalogOpen = false;
 const modelCatalogs: Partial<Record<ProviderId, ModelCatalog>> = {};
 const modelRequests: Partial<Record<ProviderId, Promise<void>>> = {};
@@ -416,8 +413,6 @@ function renderControls() {
   freecodeOption.disabled = smartSelected || mode !== "code";
   const freebuff = !smartSelected && handoffProvider() !== undefined;
   const handoffName = handoffProvider() === "freecode" ? "Freecode" : "Freebuff";
-  const copilot = isCopilotProvider(providerId);
-  const webSigningIn = providerId === "copilot-web" && copilotWebSignInPending;
   const modelRequired = providerId.startsWith("chat:") || (providerId === "kilo" && modelCatalogs.kilo?.freeOnly !== false);
   const workflowInvocation = workflowCommand(promptField.value) !== undefined;
   const resumeFreebuff = freebuff && Boolean(latestActiveFreebuff());
@@ -430,8 +425,8 @@ function renderControls() {
     : "Freebuff context included";
   removeAttachment.hidden = smartSelected || freebuff || !attachment;
   removeAttachment.disabled = busy;
-  get("chat-model-control").hidden = freebuff || copilot;
-  thinkingField.hidden = freebuff || copilot || modelRequired;
+  get("chat-model-control").hidden = freebuff;
+  thinkingField.hidden = freebuff || modelRequired;
   providerField.setAttribute("aria-label", smartSelected ? "Orchestrator connector" : "Connector");
   chatModelField.setAttribute("aria-label", smartSelected ? "Orchestrator model" : "Model");
   const smartMode = get("smart-mode", HTMLButtonElement);
@@ -451,7 +446,7 @@ function renderControls() {
   runButton.disabled = workflowInvocation ? busy || workflowBusy || navigating : needsProject || busy || navigating || smartBlocked || capacityFull ||
     !promptField.value.trim() ||
     (smartSelected ? !isCliProvider(providerField.value) || modelPending || provider?.status !== "detected" || (modelRequired && !chatModelField.value)
-      : webSigningIn || (!freebuff && (modelPending || provider?.status !== "detected" || (modelRequired && !chatModelField.value))));
+      : (!freebuff && (modelPending || provider?.status !== "detected" || (modelRequired && !chatModelField.value))));
   const freshFreebuff = document.querySelector<HTMLButtonElement>("[data-freebuff-fresh]");
   if (freshFreebuff) freshFreebuff.disabled = !freebuff || runButton.disabled;
   const canEdit = mode === "code" && (smartSelected || supportsWorktreeEditing(providerId));
@@ -496,7 +491,6 @@ function renderControls() {
   if (!message && provider?.status === "checking") message = `Checking for ${provider.name}…`;
   if (!message && provider?.status !== "detected") message = `${provider?.name ?? "The connector"} is unavailable. See Connectors for details.`;
   if (!message && modelPending) message = saving ? `Saving ${provider?.name} model…` : `Loading ${provider?.name} models…`;
-  if (!message && webSigningIn) message = "Finish signing in in the Copilot window.";
   if (!message && modelRequired && !chatModelField.value) message = providerId === "kilo" ? "Choose a verified free Kilo model in Connectors." : "Choose a model or enter a model ID in Connectors.";
   if (!message && !smartSelected && capacity && capacity.active >= capacity.limit) {
     message = `All ${capacity.limit} run ${capacity.limit === 1 ? "slot is" : "slots are"} in use. Your draft is kept; send it when a run finishes.`;
@@ -525,17 +519,13 @@ function renderControls() {
 
 function chatProviderId(): ProviderId {
   const value = providerField.value;
-  return isCopilotProvider(value) || value.startsWith("chat:") || isCliProvider(value) ? value as ProviderId : "codex";
+  return value.startsWith("chat:") || isCliProvider(value) ? value as ProviderId : "codex";
 }
 
 /** Freebuff and Freecode are manual terminal handoffs rather than runs Honeycomb starts. */
 function handoffProvider(): "freebuff" | "freecode" | undefined {
   const value = providerField.value;
   return value === "freebuff" || value === "freecode" ? value : undefined;
-}
-
-function isCopilotProvider(value: string): value is "windows-copilot" | "copilot-web" {
-  return value === "windows-copilot" || value === "copilot-web";
 }
 
 function renderChatProviders(first = chatTurns()[0]) {
@@ -562,7 +552,7 @@ function renderComposerProvider() {
     return;
   }
   const providerId = chatProviderId();
-  if (!isCopilotProvider(providerId) && !get("chats").hidden && !modelCatalogs[providerId] &&
+  if (!get("chats").hidden && !modelCatalogs[providerId] &&
       connectors.some((connector) => connector.id === providerId && connector.status === "detected")) {
     void refreshModels(providerId);
   }
@@ -1574,7 +1564,6 @@ function renderThread(turns: readonly Run[]) {
     for (const event of run.events) {
       if (event.type === "message") turn.append(agentReply(run.providerName, event.text));
     }
-    if (run.status === "running" && run.copilotHandoff) turn.append(copilotReplyForm(run));
     const tests = runTests(run);
     if (tests) turn.append(tests);
     const changes = runChanges(run, reviewable, false, reviewable ? run : undefined);
@@ -1597,61 +1586,6 @@ function freebuffMessages(context: FreebuffContext) {
   reply.classList.add("freebuff-message");
   reply.querySelector("h2")!.classList.remove("visually-hidden");
   return !transcript && context.prompt ? [feedEntry("You · Freebuff", context.prompt, "user"), reply] : [reply];
-}
-
-function copilotReplyForm(run: Run) {
-  const form = element("form", "copilot-reply model-field");
-  const label = element("label", "", "Paste the reply from Microsoft Copilot");
-  const field = element("textarea", "connector-input");
-  field.id = `copilot-reply-${run.id}`;
-  field.required = true;
-  field.maxLength = 1_000_000;
-  field.addEventListener("paste", (event) => {
-    const markdown = copilotClipboardMarkdown(event.clipboardData?.getData("text/html") ?? "");
-    if (!markdown) return;
-    const available = field.maxLength - field.value.length + (field.selectionEnd - field.selectionStart);
-    if (markdown.length > available) return;
-    event.preventDefault();
-    field.setRangeText(markdown, field.selectionStart, field.selectionEnd, "end");
-  });
-  label.htmlFor = field.id;
-  const status = element("p", "connector-note", run.copilotHandoff === "prompt"
-    ? run.copilotThread ? "Paste the copied prompt into the original Copilot conversation and send it."
-      : "Start a new chat in Copilot, then paste and send the copied prompt."
-    : "Copy the completed reply from the Copilot app.");
-  status.setAttribute("role", "status");
-  const buttons = element("div", "connector-actions");
-  const submit = element("button", "button button-primary", "Save reply");
-  const saveCode = element("button", "button", "Save as code");
-  if (run.copilotHandoff === "prompt") {
-    const copy = element("button", "button", "Copy prompt");
-    copy.type = "button";
-    copy.addEventListener("click", async () => {
-      try {
-        await api.copilotHandoff(run.id);
-        status.textContent = "Prompt copied.";
-      } catch (error) {
-        status.textContent = error instanceof Error ? error.message : "Could not copy the prompt.";
-      }
-    });
-    buttons.append(copy);
-  }
-  buttons.append(submit, saveCode);
-  form.append(status, label, field, buttons);
-  form.addEventListener("submit", async (event) => {
-    event.preventDefault();
-    submit.disabled = true;
-    saveCode.disabled = true;
-    try {
-      const text = event.submitter === saveCode && field.value.trim() ? copilotCodeBlock(field.value) : field.value;
-      await api.copilotReply({ runId: run.id, text });
-    } catch (error) {
-      status.textContent = error instanceof Error ? error.message : "Could not save the reply.";
-      submit.disabled = false;
-      saveCode.disabled = false;
-    }
-  });
-  return form;
 }
 
 function facts(items: ReadonlyArray<readonly [label: string, value: string]>) {
@@ -1876,7 +1810,7 @@ function renderConnectors() {
     .map((connector) => connectorSidebarRow(connector, "Configured")));
   connectorEmpty.hidden = catalogOpen || available.length > 0;
 
-  const chatSettings = Boolean(profilePreset) || isCopilotProvider(selectedConnectorId);
+  const chatSettings = Boolean(profilePreset);
   get("connector-settings").hidden = catalogOpen || chatSettings;
   get("chat-connector-settings").hidden = catalogOpen || !chatSettings;
   if (catalogOpen) return renderCatalog();
@@ -2047,8 +1981,6 @@ function renderCatalog() {
       get("chat-connector-title").focus();
     });
   }
-  addChatCard("Microsoft Copilot for Windows", "Chat through the signed-in Copilot desktop app.", "View Copilot", () => selectConnector("windows-copilot"));
-  addChatCard("Copilot Web", "Sign in to Microsoft Copilot and chat in a hidden browser.", "View Copilot Web", () => selectConnector("copilot-web"));
   get("connector-results").replaceChildren(...(cards.length ? cards : [element("p", "connector-note", "No connectors match your search.")]));
 }
 
@@ -2068,8 +2000,7 @@ function selectConnector(id: ProviderId) {
   get("connector-settings").hidden = false;
   get("add-connector").removeAttribute("aria-current");
   renderConnectors();
-  if (isCopilotProvider(id)) get("chat-connector-title").focus();
-  else if (!modelCatalogs[id] && !connectorBusy) void refreshModels(id);
+  if (!modelCatalogs[id] && !connectorBusy) void refreshModels(id);
 }
 
 function openChatConnection(preset: ChatPresetId, profile?: ChatProfile) {
@@ -2093,21 +2024,9 @@ function openChatConnection(preset: ChatPresetId, profile?: ChatProfile) {
 
 function renderChatConnection() {
   const profile = profiles.find((entry) => entry.id === selectedConnectorId);
-  const copilot = !profilePreset && isCopilotProvider(selectedConnectorId);
-  const web = copilot && selectedConnectorId === "copilot-web";
-  const connector = connectors.find((entry) => entry.id === selectedConnectorId);
-  get("chat-connector-title").textContent = web ? "Copilot Web" : copilot ? "Microsoft Copilot for Windows"
-    : profile?.name ?? (profilePreset ? chatPresets[profilePreset].name : "");
-  get("chat-connector-description").textContent = web ? "Chats run in a hidden browser using your Microsoft sign-in."
-    : copilot ? "Connects to the signed-in Copilot desktop app."
-    : profilePreset ? chatPresets[profilePreset].description : "";
-  connectionForm.hidden = copilot;
+  get("chat-connector-title").textContent = profile?.name ?? (profilePreset ? chatPresets[profilePreset].name : "");
+  get("chat-connector-description").textContent = profilePreset ? chatPresets[profilePreset].description : "";
   get("chat-connection-controls").hidden = !profile;
-  get("copilot-connection-controls").hidden = !copilot;
-  get("use-copilot", HTMLButtonElement).disabled = connector?.status !== "detected" || (web && copilotWebSignInPending);
-  const signIn = get("sign-in-copilot-web", HTMLButtonElement);
-  signIn.hidden = !web;
-  signIn.disabled = copilotWebSignInPending;
   get("save-chat-connection", HTMLButtonElement).disabled = connectorBusy;
   get("remove-chat-connection").hidden = !profile;
   get("remove-chat-connection", HTMLButtonElement).disabled = connectorBusy;
@@ -2118,9 +2037,7 @@ function renderChatConnection() {
     renderModelPicker(chatConnectionModelField, profile.id);
     get("test-chat-connection", HTMLButtonElement).disabled = connectorBusy || loading || !chatConnectionModelField.value;
   }
-  get("chat-connection-status").textContent = web ? copilotWebSignInMessage
-    : copilot ? connector?.detail ?? "Checking for the Windows app…"
-    : profileMessage || (loading ? "Looking for models…" : (profile && modelCatalogs[profile.id]?.localError) || "");
+  get("chat-connection-status").textContent = profileMessage || (loading ? "Looking for models…" : (profile && modelCatalogs[profile.id]?.localError) || "");
 }
 
 function shortModelName(model: ModelCatalog["models"][number]) {
@@ -4618,24 +4535,6 @@ get("test-chat-connection").addEventListener("click", () => {
   if (profile && model) void profileAction(() => api.testChatProfile({ id: profile.id, model }), "Testing the selected model…", "The model returned a reply.");
 });
 get("use-chat-connection").addEventListener("click", () => { void useInChat(selectedConnectorId); });
-get("use-copilot").addEventListener("click", () => { void useInChat(selectedConnectorId); });
-get("sign-in-copilot-web").addEventListener("click", async () => {
-  if (copilotWebSignInPending) return;
-  copilotWebSignInPending = true;
-  copilotWebSignInMessage = "Finish signing in in the Copilot window.";
-  renderConnectors();
-  renderControls();
-  try {
-    await api.signInCopilotWeb();
-    copilotWebSignInMessage = "Copilot Web is signed in.";
-  } catch (error) {
-    copilotWebSignInMessage = actionMessage(error, "Could not sign in to Copilot Web.");
-  } finally {
-    copilotWebSignInPending = false;
-    renderConnectors();
-    renderControls();
-  }
-});
 get("remove-chat-connection").addEventListener("click", () => {
   const profile = profiles.find((entry) => entry.id === selectedConnectorId);
   if (!profile || !window.confirm(`Remove ${profile.name}? Chat history will still be available.`)) return;

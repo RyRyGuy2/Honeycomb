@@ -20,7 +20,7 @@ test("every connector id has a role row in the single registry", () => {
   for (const id of providers.keys()) {
     assert.ok(connectorRoleRow(id), `${id} provider adapter has a registry row`);
   }
-  for (const id of ["freebuff", "windows-copilot", "copilot-web", CHAT_PROFILE_SAMPLE]) {
+  for (const id of ["freebuff", CHAT_PROFILE_SAMPLE]) {
     assert.ok(connectorRoleRow(id), `${id} has a registry row`);
   }
   assert.equal(connectorRoleRow("something-new"), undefined, "an unknown connector has no row");
@@ -31,7 +31,6 @@ test("registry roles match the adapter capability matrix", () => {
   const chatReviewEdit = ["codex", "opencode", "claude", "github-copilot", "kilo", "kiro", "codebuddy", "junie"];
   const chatReview = ["antigravity", "clixad"];
   const editOnly = ["cline", "darce", "cursor", "devin", "vibe", "omi", "alysis", "hermes", "nous"];
-  const chatOnly = ["windows-copilot", "copilot-web"];
 
   for (const id of chatReviewEdit) {
     assert.deepEqual(connectorRoleRow(id).roles, { chat: "yes", review: "yes", edit: "yes" }, id);
@@ -59,14 +58,11 @@ test("registry roles match the adapter capability matrix", () => {
   assert.deepEqual(connectorRoleRow("freebuff").roles, { chat: "manual", review: "manual", edit: "manual" });
   assert.equal(isManualHandoffConnector("freebuff"), true);
   assert.equal(supportsWorktreeEditing("freebuff"), false);
-  for (const id of chatOnly) {
-    assert.deepEqual(connectorRoleRow(id).roles, { chat: "yes", review: "no", edit: "no" }, id);
-    assert.equal(isEditOnlyAgent(id), false, id);
-    assert.equal(supportsWorktreeEditing(id), false, id);
-  }
   assert.deepEqual(connectorRoleRow(CHAT_PROFILE_SAMPLE).roles, { chat: "yes", review: "no", edit: "no" });
   assert.equal(isManualHandoffConnector(CHAT_PROFILE_SAMPLE), false);
-  for (const id of [...chatReviewEdit, ...chatReview, ...editOnly, ...chatOnly, "freecode", "freebuff"]) {
+  assert.equal(isEditOnlyAgent(CHAT_PROFILE_SAMPLE), false);
+  assert.equal(supportsWorktreeEditing(CHAT_PROFILE_SAMPLE), false);
+  for (const id of [...chatReviewEdit, ...chatReview, ...editOnly, "freecode", "freebuff"]) {
     assert.equal(isManualHandoffConnector(id), id === "freecode" || id === "freebuff", id);
   }
 });

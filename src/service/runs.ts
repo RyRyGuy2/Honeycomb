@@ -93,8 +93,6 @@ export function createRunService(
     maxActiveRuns?: number; maxRunsPerProvider?: number; parallelCode?: boolean; parallelRuns?: () => number;
     /** Read-only Code runs may overlap. Only a caller that schedules them itself, such as the runtime, sets this. */
     parallelReads?: boolean;
-    /** Connectors that share one session or handoff state, which run one turn at a time. */
-    serialProviders?: readonly string[];
   } = {},
 ) {
   const history: Run[] = [];
@@ -104,7 +102,6 @@ export function createRunService(
   if (!Number.isSafeInteger(maxActiveRuns) || maxActiveRuns < 1) throw new Error("Invalid active run limit.");
   const maxRunsPerProvider = options.maxRunsPerProvider ?? maxActiveRuns;
   if (!Number.isSafeInteger(maxRunsPerProvider) || maxRunsPerProvider < 1) throw new Error("Invalid provider run limit.");
-  const serialProviders = new Set(options.serialProviders ?? []);
   const queue: PendingRun[] = [];
   let dispatching = false;
   let closing = false;
@@ -120,14 +117,9 @@ export function createRunService(
     return Math.max(maxActiveRuns, parallelLimit());
   }
 
-  /**
-   * An explicit per-connector limit is a provider restriction, so the owner's limit never raises it.
-   * Otherwise a connector that shares one session runs one turn at a time, and the rest share the total.
-   */
-  function providerLimitFor(payload: Record<string, unknown> | undefined) {
-    if (options.maxRunsPerProvider !== undefined) return maxRunsPerProvider;
-    if (typeof payload?.providerId === "string" && serialProviders.has(payload.providerId)) return 1;
-    return limitFor();
+  /** An explicit per-connector limit is a provider restriction, so the owner's limit never raises it. */
+  function providerLimitFor() {
+    return options.maxRunsPerProvider !== undefined ? maxRunsPerProvider : limitFor();
   }
 
   /**
@@ -148,7 +140,7 @@ export function createRunService(
   function available(request: unknown) {
     const payload = asRecord(request);
     if (active.size >= limitFor()) return false;
-    if ([...active.values()].filter(({ run }) => run.providerId === payload?.providerId).length >= providerLimitFor(payload)) return false;
+    if ([...active.values()].filter(({ run }) => run.providerId === payload?.providerId).length >= providerLimitFor()) return false;
     if (typeof payload?.conversationId === "string" && [...active.values()].some(({ run }) => conversationId(run) === payload.conversationId)) return false;
     if (!canShareActiveRuns(payload)) return false;
     if (typeof payload?.worktreeId === "string" && [...active.values()].some(({ run }) =>
@@ -436,7 +428,7 @@ export function createRunService(
       if (mode !== "code" && mode !== "chat") throw new Error("Choose Code or Chat.");
       if (mode === "code" && !folder) throw new Error("Choose a project folder first.");
       const providerId = payload?.providerId;
-      if ([...active.values()].filter(({ run }) => run.providerId === providerId).length >= providerLimitFor(payload)) {
+      if ([...active.values()].filter(({ run }) => run.providerId === providerId).length >= providerLimitFor()) {
         throw new Error("Stop or finish the active run for this connector before starting another.");
       }
       const provider = typeof providerId === "string" ? providers.get(providerId) : undefined;
@@ -538,8 +530,6 @@ export function createRunService(
         ...(attachedFreebuff ? { freebuffContext: attachedFreebuff } : {}),
         providerId: connector.id,
         providerName: connector.name,
-        ...(connector.id === "windows-copilot" ? { copilotThread: [...turns].reverse().find((turn) => turn.copilotThread)?.copilotThread } : {}),
-        ...(connector.id === "copilot-web" ? { copilotWebThread: [...turns].reverse().find((turn) => turn.copilotWebThread)?.copilotWebThread } : {}),
         mode,
         folder: mode === "code" ? folder : undefined,
         ...(edit ? { edit: true } : {}),

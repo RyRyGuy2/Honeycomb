@@ -53,8 +53,8 @@ const SECRET_KEYS = new Set(["apikey", "token", "accesstoken", "refreshtoken", "
 const ROUTE_KEYS = ["id", "connector", "backend", "account", "kind", "model", "canonicalModel", "capabilities", "billing", "provenance", "catalogAt"];
 
 export function isConnectorId(value: string): value is ProviderId | "freebuff" {
-  return (CLI_PROVIDER_IDS as readonly string[]).includes(value) || value === "freebuff" || value === "windows-copilot"
-    || value === "copilot-web" || /^chat:[A-Za-z0-9._-]{1,64}$/.test(value);
+  return (CLI_PROVIDER_IDS as readonly string[]).includes(value) || value === "freebuff"
+    || /^chat:[A-Za-z0-9._-]{1,64}$/.test(value);
 }
 
 export function plainRecord(value: unknown, label: string): Record<string, unknown> {

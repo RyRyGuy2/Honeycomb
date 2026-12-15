@@ -6,7 +6,6 @@ import { fileURLToPath } from "node:url";
 import { claude, claudeModelCatalog, parseClaudeModel } from "../providers/claude.js";
 import { listCodexModels } from "../providers/codex-models.js";
 import { parseCodexModel } from "../providers/codex.js";
-import { WEB_COPILOT_ID, WEB_COPILOT_NAME, WEB_COPILOT_PARTITION, createCopilotWeb } from "../providers/copilot-web.js";
 import { listHttpChatModels, streamHttpChat, type ChatMessage } from "../providers/http-chat.js";
 import { checkProvider, configureManagedConnectorPaths, inspectProviders, providerEnvironment, providers, resolveExecutable } from "../providers/index.js";
 import { createConnectorSetup } from "../service/connector-setup.js";
@@ -15,7 +14,6 @@ import { installOpenCodeRelease, managedOpenCodePath, openCodeRelease } from "..
 import { listOpenCodeEfforts, listOpenCodeModels, testOpenCode } from "../providers/opencode-models.js";
 import { opencode, parseOpenCodeModel } from "../providers/opencode.js";
 import { parseEffort } from "../providers/stream.js";
-import { COPILOT_ID, COPILOT_NAME, createWindowsCopilot } from "../providers/windows-copilot.js";
 import { createChatProfileStore, parseChatModel } from "../service/chat-profiles.js";
 import {
   CONNECTOR_TEST_TIMEOUT_MS, connectorTestErrorResult, connectorTestMode, connectorTestPrompt, connectorTestSummary,
@@ -80,7 +78,6 @@ const RENDERER_ASSETS = new Map<string, readonly [filename: string, contentType:
   ["/styles.css", ["styles.css", "text/css"]],
   ["/app.js", ["app.js", "text/javascript"]],
   ["/connector-setup.js", ["connector-setup.js", "text/javascript"]],
-  ["/copilot-clipboard.js", ["copilot-clipboard.js", "text/javascript"]],
   ["/smart.js", ["smart.js", "text/javascript"]],
   ["/workflow-graph.js", ["workflow-graph.js", "text/javascript"]],
   ["/graph-layout-persistence.js", ["graph-layout-persistence.js", "text/javascript"]],
@@ -188,8 +185,6 @@ function scheduleCheckpoint(run: Run) {
   if (existing) clearTimeout(existing);
   checkpointTimers.set(run.id, setTimeout(() => saveCheckpoint(run), 4_000));
 }
-const copilot = createWindowsCopilot((text) => clipboard.writeText(text));
-const copilotWeb = createCopilotWeb();
 const chatProfiles = createChatProfileStore(() => join(app.getPath("userData"), "chat-connections.json"), {
   encrypt(key) {
     if (!safeStorage.isEncryptionAvailable() || (process.platform === "linux" && safeStorage.getSelectedStorageBackend() === "basic_text")) {
@@ -240,10 +235,6 @@ const runs = createRunService((run) => {
   executable: providerId === "opencode" ? getOpenCodePath() : undefined,
   model: selectedModels[providerId],
 }), worktrees, (id, selected) => {
-  if (id === COPILOT_ID && process.platform === "win32") {
-    return { id, name: COPILOT_NAME, stream: copilot.stream };
-  }
-  if (id === WEB_COPILOT_ID) return { id, name: WEB_COPILOT_NAME, stream: copilotWeb.stream };
   const profile = chatProfiles.find(id);
   if (!profile) return;
   const model = parseChatModel(selected ?? "") || profile.model || profile.manualModel || "";
@@ -256,10 +247,9 @@ const runs = createRunService((run) => {
   };
 }, {
   // Ordinary chats, graph agents and workflow steps share the owner's limit. Code runs may overlap
-  // in their own worktrees, and connectors with one shared session stay serialized.
+  // in their own worktrees.
   parallelRuns: () => agentRunSettings.maxConcurrentRuns,
   parallelCode: true,
-  serialProviders: ["windows-copilot", "copilot-web"],
 });
 /** A limit that is close is worth a desktop notification, not just a transcript line. */
 function notifyQuotaWarning(message: string) {
@@ -1039,7 +1029,7 @@ function registerHandlers() {
       type: "warning",
       title: "Factory reset Honeycomb",
       message: "Erase Honeycomb’s local data and restart?",
-      detail: "This permanently clears chat and workflow history, Honeycomb’s saved workflows, saved projects, connector settings and API keys, app-managed downloads, and the Copilot Web sign-in. Project files and Git worktrees stay on disk.",
+      detail: "This permanently clears chat and workflow history, Honeycomb’s saved workflows, saved projects, connector settings and API keys, and app-managed downloads. Project files and Git worktrees stay on disk.",
       buttons: ["Cancel", "Reset and restart"],
       defaultId: 0,
       cancelId: 0,
@@ -1145,10 +1135,11 @@ function registerHandlers() {
   handle("inspect-providers", async () => {
     catalogCache = undefined;
     smartEffortCache.clear();
-    const [connectors, windowsCopilot] = await Promise.all([inspectProviders(getOpenCodePath()), copilot.inspect(connectorAbort.signal)]);
-    return [...connectors.map((connector) => connector.id === "opencode"
-      ? { ...connector, downloadAvailable: Boolean(openCodeRelease()) }
-      : connector), windowsCopilot, { id: WEB_COPILOT_ID, name: WEB_COPILOT_NAME, status: "detected", chatOnly: true },
+    const connectors = await inspectProviders(getOpenCodePath());
+    return [...connectors.map((connector) => ({
+      ...connector,
+      ...(connector.id === "opencode" ? { downloadAvailable: Boolean(openCodeRelease()) } : {}),
+    })),
       ...chatProfiles.list().map(({ id, name }) => ({ id, name, status: "detected" as const, chatOnly: true }))];
   });
   handle("chat-profiles", chatProfiles.list);
@@ -1165,13 +1156,9 @@ function registerHandlers() {
     if (runs.hasActiveRun() || workflowIsBusy()) {
       throw new Error("Wait for the current run or workflow to finish before testing connectors.");
     }
-    const [cliConnectors, windowsCopilot] = await Promise.all([
-      inspectProviders(getOpenCodePath()), copilot.inspect(connectorAbort.signal),
-    ]);
+    const cliConnectors = await inspectProviders(getOpenCodePath());
     const candidates: Connector[] = [
       ...cliConnectors,
-      windowsCopilot,
-      { id: WEB_COPILOT_ID, name: WEB_COPILOT_NAME, status: "detected", chatOnly: true },
       ...chatProfiles.list().map(({ id, name }) => ({ id, name, status: "detected" as const, chatOnly: true })),
     ];
     const results: ConnectorTestResult[] = [];
@@ -1221,22 +1208,10 @@ function registerHandlers() {
           continue;
         }
         results.push(await testInChat(connector.id, connector.name, connection.model || connection.manualModel));
-      } else if (connector.id === COPILOT_ID || connector.id === WEB_COPILOT_ID) {
-        results.push({
-          id: connector.id, name: connector.name, status: "skipped",
-          message: connector.id === COPILOT_ID
-            ? "Runs in the Microsoft Copilot desktop app. Test it from Chats."
-            : "Runs through the signed-in Copilot website. Test it from Chats.",
-        });
       }
     }
     return results;
   })()));
-  handle("copilot-handoff", (id) => copilot.copyDraft(id));
-  handle("copilot-reply", (request) => {
-    const { runId, text } = asRecord(request) ?? {};
-    copilot.reply(runId, text);
-  });
   const notifyDocumentChanged = (projectPath: string, path: string, reason: DocumentChangeEvent["reason"]) => {
     send("honeycomb:document-changed", { projectPath, path, reason } satisfies DocumentChangeEvent);
   };
@@ -1331,7 +1306,6 @@ function registerHandlers() {
     const payload = documentRequest(request);
     return documentChatFor(requireDocumentProject(payload.projectPath)).pending(documentString(payload, "documentPath"));
   });
-  handle("sign-in-copilot-web", () => trackConnectorJob(copilotWeb.signIn(connectorAbort.signal)));
   handle("install-opencode", installOpenCode);
   handle("list-models", (value) => {
     const profile = chatProfiles.find(value);
@@ -2179,7 +2153,8 @@ function createWindow() {
 app.whenReady().then(async () => {
   try {
     await applyFactoryReset(app.getPath("userData"), async () => {
-      for (const browser of [session.defaultSession, session.fromPartition(WEB_COPILOT_PARTITION)]) {
+      // Also clear the browser partition left by the removed Copilot Web connector.
+      for (const browser of [session.defaultSession, session.fromPartition("persist:honeycomb-copilot-web")]) {
         await browser.clearData();
         await browser.clearAuthCache();
       }

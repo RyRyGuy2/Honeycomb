@@ -129,12 +129,6 @@ const STRATEGIES: ConnectorStrategy[] = [
   { id: "nous", name: "Nous Portal", telemetry: "manual-or-observed", note: "A subscription covers routed usage; no universal reset was verified.", windows: [
     win("nous:subscription", "nous", "Portal subscription", unknown, "unknown", ["https://hermes-agent.nousresearch.com/docs/integrations/nous-portal", "https://hermes-agent.nousresearch.com/docs/guides/run-nemotron-3-ultra-free"]),
   ] },
-  { id: "windows-copilot", name: "Microsoft Copilot (Windows)", telemetry: "manual-or-observed", note: "Account and feature limits differ; no universal reset was verified.", windows: [
-    win("windows-copilot:limit", "windows-copilot", "Displayed limit", unknown, "unknown", ["https://support.microsoft.com/en-us/microsoft-365-copilot/what-s-the-difference-between-microsoft-copilot-free-and-copilot-in-microsoft-365"]),
-  ] },
-  { id: "copilot-web", name: "Microsoft Copilot (Web)", telemetry: "manual-or-observed", note: "Community reports of daily limits are not a documented UTC rule.", windows: [
-    win("copilot-web:limit", "copilot-web", "Displayed limit", unknown, "unknown", ["https://www.reddit.com/r/Copilot/comments/1y8urcf/whats_up_with_the_free_web_copilot_and_usage/"]),
-  ] },
   { id: "chat:*", name: "Custom API profile", telemetry: "none-hosted", note: "Limits belong to the configured backend; local inference has no hosted quota.", windows: [
     win("chat:backend", "chat", "Backend-defined limit", unknown, "unknown", []),
   ] },
@@ -162,7 +156,7 @@ export function trainingWindow(poolId: string): PoolWindow | undefined {
 }
 
 /** Every connector the app registers must have a declared strategy. */
-export function connectorsWithoutStrategy(ids: readonly string[] = [...CLI_PROVIDER_IDS, "freebuff", "windows-copilot", "copilot-web", "huawei"]) {
+export function connectorsWithoutStrategy(ids: readonly string[] = [...CLI_PROVIDER_IDS, "freebuff", "huawei"]) {
   return ids.filter((id) => !strategyFor(id));
 }
 

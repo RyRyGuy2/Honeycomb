@@ -224,7 +224,7 @@ function coordinate(value: unknown, label: string, min: number, max: number) {
 
 function provider(value: unknown): GraphAgent["providerId"] {
   if (typeof value !== "string" || !(value === "" || (CLI_PROVIDER_IDS as readonly string[]).includes(value) ||
-      value === "freebuff" || value === "windows-copilot" || value === "copilot-web" || /^chat:[a-z0-9-]{1,64}$/i.test(value))) {
+      value === "freebuff" || /^chat:[a-z0-9-]{1,64}$/i.test(value))) {
     throw new Error("Invalid agent connector.");
   }
   return value as GraphAgent["providerId"];

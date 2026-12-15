@@ -9,7 +9,6 @@ files:
 asar: true
 asarUnpack:
   - node_modules/node-pty/**/*
-  - dist/providers/windows-copilot.exe
 # node-pty ships Windows x64 Node-API prebuilds, verified with this Electron runtime.
 npmRebuild: false
 publish: null

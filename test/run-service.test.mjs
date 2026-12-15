@@ -2,9 +2,9 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { createRunService } from "../dist/service/runs.js";
 
-function controlledService(maxActiveRuns, maxRunsPerProvider, parallelRuns, extra = {}) {
+function controlledService(maxActiveRuns, maxRunsPerProvider, parallelRuns) {
   const pending = new Map();
-  const service = createRunService(() => {}, undefined, undefined, (id) => ["copilot-web", "windows-copilot"].includes(id) ? {
+  const service = createRunService(() => {}, undefined, undefined, (id) => typeof id === "string" && id.startsWith("chat:") ? {
     id, name: "Test chat",
     stream(run, _messages, signal) {
       return new Promise((resolve) => {
@@ -16,12 +16,11 @@ function controlledService(maxActiveRuns, maxRunsPerProvider, parallelRuns, extr
   } : undefined, {
     ...(maxActiveRuns === undefined ? {} : { maxActiveRuns, maxRunsPerProvider }),
     ...(parallelRuns === undefined ? {} : { parallelRuns }),
-    ...extra,
   });
   return { service, pending };
 }
 
-const request = { providerId: "copilot-web", mode: "chat", prompt: "Hello" };
+const request = { providerId: "chat:test", mode: "chat", prompt: "Hello" };
 
 test("the default admission limit preserves one active turn", async () => {
   const { service } = controlledService();
@@ -85,7 +84,7 @@ test("Code runs remain exclusive even when the internal limit is raised", async 
 
 test("restored unfinished runs are interrupted and never become active", () => {
   const { service } = controlledService();
-  service.restore([{ id: "previous", providerId: "copilot-web", providerName: "Test chat", prompt: "Earlier",
+  service.restore([{ id: "previous", providerId: "chat:test", providerName: "Test chat", prompt: "Earlier",
     mode: "chat", startedAt: "2026-01-01T00:00:00.000Z", status: "running", events: [], usage: {}, revision: 1 }]);
   const run = service.runById("previous");
   assert.equal(run.status, "failed");
@@ -97,7 +96,7 @@ test("queued runs observe provider limits and FIFO admission", async () => {
   const { service } = controlledService(2, 1);
   const first = service.start(undefined, request);
   const sameProvider = service.schedule(undefined, { ...request, prompt: "Second" });
-  const otherProvider = service.schedule(undefined, { ...request, providerId: "windows-copilot", prompt: "Third" });
+  const otherProvider = service.schedule(undefined, { ...request, providerId: "chat:other", prompt: "Third" });
   assert.equal(service.history().length, 1, "a later request cannot bypass the first queued request");
   assert.throws(() => service.start(undefined, request), /queued runs/);
   service.stop(first);
@@ -130,7 +129,7 @@ test("cancelling a blocked queue head admits the next eligible provider", async 
   const controller = new AbortController();
   const blocked = service.schedule(undefined, request, controller.signal);
   const blockedCheck = assert.rejects(blocked, /cancelled/);
-  const eligible = service.schedule(undefined, { ...request, providerId: "windows-copilot" });
+  const eligible = service.schedule(undefined, { ...request, providerId: "chat:other" });
   assert.equal(service.history().length, 1);
   controller.abort();
   await blockedCheck;
@@ -312,13 +311,6 @@ test("a blocked launch leaves the scheduler's capacity untouched", async () => {
   const { service } = controlledService(2);
   assert.throws(() => service.start(undefined, { ...request, mode: "code" }), /project folder/);
   assert.deepEqual(service.capacity(), { active: 0, limit: 2 });
-  await service.shutdown();
-});
-
-test("a connector that shares one session runs one turn at a time", async () => {
-  const { service } = controlledService(undefined, undefined, () => 3, { serialProviders: ["windows-copilot"] });
-  service.start(undefined, { ...request, providerId: "windows-copilot" });
-  assert.throws(() => service.start(undefined, { ...request, providerId: "windows-copilot", prompt: "Same session" }), /connector/);
   await service.shutdown();
 });
 

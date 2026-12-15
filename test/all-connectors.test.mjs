@@ -23,7 +23,7 @@ const EXPECTED_CONNECTOR_IDS = [
   "codex", "opencode", "claude", "antigravity", "github-copilot", "freecode",
   "kilo", "kiro", "codebuddy", "junie", "cline", "darce", "cursor", "devin",
   "vibe", "omi", "alysis", "clixad", "hermes", "nous",
-  "freebuff", "windows-copilot", "copilot-web", "chat:*",
+  "freebuff", "chat:*",
 ];
 
 const transportFor = (workDir, script, args) => ({
@@ -302,20 +302,15 @@ test("every CLI connector adapter runs a fake CLI and returns a reply for every 
 });
 
 test("manual and chat-only connectors have their roles and UI placement", () => {
-  for (const id of ["freebuff", "windows-copilot", "copilot-web"]) {
-    assert.ok(connectorRoleRow(id), `${id} has a registry row`);
-    assert.equal(providers.has(id), false, `${id} has no CLI adapter`);
-  }
+  assert.ok(connectorRoleRow("freebuff"), "freebuff has a registry row");
+  assert.equal(providers.has("freebuff"), false, "freebuff has no CLI adapter");
   assert.deepEqual(connectorRoleRow("freebuff").roles, { chat: "manual", review: "manual", edit: "manual" });
   assert.equal(isManualHandoffConnector("freebuff"), true);
   assert.ok(SMART_CONNECTORS.includes("freebuff"));
-  for (const id of ["windows-copilot", "copilot-web"]) {
-    assert.deepEqual(connectorRoleRow(id).roles, { chat: "yes", review: "no", edit: "no" });
-    assert.equal(SMART_CONNECTORS.includes(id), false);
-  }
   assert.deepEqual(connectorRoleRow("chat:local-smoke").roles, { chat: "yes", review: "no", edit: "no" });
+  assert.equal(SMART_CONNECTORS.includes("chat:local-smoke"), false);
 
-  const ids = ["windows-copilot", "copilot-web", "chat:local-smoke"];
+  const ids = ["chat:local-smoke"];
   const connectors = ids.map((id) => ({ id, name: id, status: "detected", chatOnly: true }));
   assert.deepEqual(composerConnectors(connectors, { mode: "chat", smart: false }).map((connector) => connector.id), ids);
   assert.deepEqual(composerConnectors(connectors, { mode: "code", smart: false }), []);

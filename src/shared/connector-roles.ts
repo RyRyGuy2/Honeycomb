@@ -12,7 +12,7 @@ export type ConnectorRole = "chat" | "review" | "edit";
 export type ConnectorRoleStatus = "yes" | "manual" | "no";
 
 /** Catalog grouping only; CLI membership and discovery stay in `contracts.ts` and `providers/`. */
-export type ConnectorGroup = "cli" | "manual" | "assistant" | "chat-profile";
+export type ConnectorGroup = "cli" | "manual" | "chat-profile";
 
 export interface ConnectorRoleRow {
   readonly id: string;
@@ -43,8 +43,6 @@ export const CONNECTOR_ROLES = [
   { id: "hermes", label: "Hermes Agent", group: "cli", roles: { chat: "no", review: "no", edit: "yes" } },
   { id: "nous", label: "Nous Portal via Hermes", group: "cli", roles: { chat: "no", review: "no", edit: "yes" } },
   { id: "freebuff", label: "Freebuff", group: "manual", roles: { chat: "manual", review: "manual", edit: "manual" } },
-  { id: "windows-copilot", label: "Microsoft Copilot for Windows", group: "assistant", roles: { chat: "yes", review: "no", edit: "no" } },
-  { id: "copilot-web", label: "Copilot Web", group: "assistant", roles: { chat: "yes", review: "no", edit: "no" } },
 ] as const satisfies readonly ConnectorRoleRow[];
 
 type RoleRow = typeof CONNECTOR_ROLES[number];

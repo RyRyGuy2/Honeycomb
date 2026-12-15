@@ -54,7 +54,7 @@ export const EXCLUDED_ITEMS = [
   { path: "runtime/runtime-start.log", reason: "Log file." },
   { path: "runtime/runtime.db-wal, runtime/runtime.db-shm, runtime/runtime.db-journal", reason: "Live database side files. runtime.db is snapshotted with SQLite instead." },
   { path: "connectors/", reason: "Managed connector installs (npm, Python/uv, OpenCode) and setup working folders. Reinstall with connector setup." },
-  { path: "Partitions/, Cache/, Code Cache/, GPUCache/, DawnCache/, ShaderCache/, Local Storage/, Session Storage/, Preferences, Local State, Cookies", reason: "Electron browser profile and caches, including Copilot Web sign-in. Sign in again after restore." },
+  { path: "Partitions/, Cache/, Code Cache/, GPUCache/, DawnCache/, ShaderCache/, Local Storage/, Session Storage/, Preferences, Local State, Cookies", reason: "Electron browser profile and caches. Sign in again after restore." },
   { path: "*.tmp, *.pending, factory-reset.pending", reason: "Incomplete writes and transient markers." },
 ];
 

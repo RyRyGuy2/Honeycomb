@@ -116,8 +116,8 @@ async function createFixture({ minimal = false } = {}) {
 
   await mkdir(join(dataDir, "connectors", "managed", "npm"), { recursive: true });
   await writeFile(join(dataDir, "connectors", "managed", "npm", "x.js"), "// install\n", "utf8");
-  await mkdir(join(dataDir, "Partitions", "honeycomb-copilot-web"), { recursive: true });
-  await writeFile(join(dataDir, "Partitions", "honeycomb-copilot-web", "Cookies"), "cookie data\n", "utf8");
+  await mkdir(join(dataDir, "Partitions", "browser-profile"), { recursive: true });
+  await writeFile(join(dataDir, "Partitions", "browser-profile", "Cookies"), "cookie data\n", "utf8");
   await mkdir(join(dataDir, "Cache"), { recursive: true });
   await writeFile(join(dataDir, "Cache", "data"), "cache\n", "utf8");
 

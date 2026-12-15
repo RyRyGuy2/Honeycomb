@@ -3,7 +3,7 @@ import type { RoutingPolicy } from "./routing-policy.js";
 export const CLI_PROVIDER_IDS = ["codex", "opencode", "claude", "antigravity", "github-copilot", "freecode", "kilo", "kiro", "codebuddy", "junie", "cline", "darce", "cursor", "devin", "vibe", "omi", "alysis", "clixad", "hermes", "nous"] as const;
 export type CliProviderId = typeof CLI_PROVIDER_IDS[number];
 export type ChatProfileId = `chat:${string}`;
-export type ProviderId = CliProviderId | ChatProfileId | "windows-copilot" | "copilot-web";
+export type ProviderId = CliProviderId | ChatProfileId;
 export type WorkspaceMode = "code" | "chat";
 export type ConnectorStatus = "checking" | "detected" | "missing" | "unavailable";
 
@@ -274,9 +274,6 @@ export interface Run {
   freebuffContext?: FreebuffContext;
   providerId: ProviderId;
   providerName: string;
-  copilotThread?: string;
-  copilotWebThread?: string;
-  copilotHandoff?: "prompt" | "reply";
   folder?: ProjectFolder;
   mode?: WorkspaceMode;
   /** True when this turn was asked to edit inside an isolated Git worktree. */
@@ -757,9 +754,6 @@ export interface IpcCalls {
   "remove-chat-profile": (id: ChatProfileId) => void;
   "test-chat-profile": (selection: { id: ChatProfileId; model: string }) => void;
   "test-connectors": () => ConnectorTestResult[];
-  "copilot-handoff": (runId: string) => void;
-  "copilot-reply": (request: { runId: string; text: string }) => void;
-  "sign-in-copilot-web": () => void;
   "install-opencode": () => void;
   "list-models": (providerId: ProviderId) => ModelCatalog;
   "list-opencode-efforts": (model: string) => string[];
@@ -897,9 +891,6 @@ export interface HoneycombApi {
   removeChatProfile: Invoke<"remove-chat-profile">;
   testChatProfile: Invoke<"test-chat-profile">;
   testConnectors: Invoke<"test-connectors">;
-  copilotHandoff: Invoke<"copilot-handoff">;
-  copilotReply: Invoke<"copilot-reply">;
-  signInCopilotWeb: Invoke<"sign-in-copilot-web">;
   installOpenCode: Invoke<"install-opencode">;
   listModels: Invoke<"list-models">;
   listOpenCodeEfforts: Invoke<"list-opencode-efforts">;

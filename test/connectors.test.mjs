@@ -11,12 +11,10 @@ test("the connector sidebar only includes connected and configured connectors", 
     { id: "opencode", name: "OpenCode", status: "missing" },
     { id: "claude", name: "Claude Code", status: "checking" },
     { id: "chat:local", name: "Local", status: "detected", chatOnly: true },
-    { id: "windows-copilot", name: "Microsoft Copilot for Windows", status: "missing", chatOnly: true },
-    { id: "copilot-web", name: "Copilot Web", status: "detected", chatOnly: true },
   ];
 
   assert.deepEqual(configuredConnectors(connectors).map((connector) => connector.id), [
-    "codex", "chat:local", "copilot-web",
+    "codex", "chat:local",
   ]);
 });
 
@@ -26,14 +24,12 @@ test("the Chats connector dropdown only includes connected connectors for the cu
     { id: "opencode", name: "OpenCode", status: "missing" },
     { id: "claude", name: "Claude Code", status: "checking" },
     { id: "chat:local", name: "Local", status: "detected", chatOnly: true },
-    { id: "windows-copilot", name: "Microsoft Copilot for Windows", status: "missing", chatOnly: true },
-    { id: "copilot-web", name: "Copilot Web", status: "detected", chatOnly: true },
   ];
 
   assert.deepEqual(composerConnectors(connectors, { mode: "code", smart: false }).map(({ id }) => id), ["codex"]);
   assert.deepEqual(composerConnectors(connectors, { mode: "code", smart: true }).map(({ id }) => id), ["codex"]);
   assert.deepEqual(composerConnectors(connectors, { mode: "chat", smart: false }).map(({ id }) => id), [
-    "codex", "chat:local", "copilot-web",
+    "codex", "chat:local",
   ]);
   assert.deepEqual(composerConnectors(connectors, { mode: "chat", smart: true }).map(({ id }) => id), ["codex"]);
 });
