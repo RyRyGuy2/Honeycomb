@@ -211,9 +211,21 @@ export function createSmartUi(api: HoneycombApi, sources: {
     for (const quota of quotas) if (quota.windows.length && !providers.has(quota.connector)) providers.set(quota.connector, quota.connector);
     for (const row of activity) if (!providers.has(row.connector)) providers.set(row.connector, row.name);
     providers.set("freebuff", "Freebuff");
+    const usageList = elem("connector-usage");
+    const openDetails = new Set([...usageList.querySelectorAll<HTMLDetailsElement>("details[data-usage-key]")]
+      .filter((details) => details.open).map((details) => details.dataset.usageKey!));
+    const focusedKey = document.activeElement instanceof HTMLElement && usageList.contains(document.activeElement)
+      && document.activeElement.matches("summary")
+      ? document.activeElement.closest<HTMLDetailsElement>("details[data-usage-key]")?.dataset.usageKey : undefined;
     const cards = [...providers].map(([id, name]) => {
       const card = node("article", undefined, "smart-usage-card");
       const quota = quotas.find((item) => item.connector === id);
+      const cardDetails = (key: string) => {
+        const details = node("details");
+        details.dataset.usageKey = `${id}:${key}`;
+        if (openDetails.has(details.dataset.usageKey)) details.open = true;
+        return details;
+      };
       card.append(node("h3", name));
       if (isFreeAgentId(id)) card.append(node("p", `Plan offer, not current balance: ${freeAgentCatalog[id].allowance}`, "connector-note"));
       if (quota?.windows.length) {
@@ -239,7 +251,7 @@ export function createSmartUi(api: HoneycombApi, sources: {
         card.append(node("p", id === "freebuff" ? "Check current allowance in Freebuff with /model." : "Quota unavailable.", "connector-note"));
       }
       if (quota?.schedule?.length) {
-        const schedule = node("details");
+        const schedule = cardDetails("reset-schedule");
         schedule.append(node("summary", "Reset schedule"));
         const list = node("ul", undefined, "quota-windows");
         for (const entry of quota.schedule) {
@@ -257,8 +269,8 @@ export function createSmartUi(api: HoneycombApi, sources: {
         schedule.append(list);
         card.append(schedule);
       }
-      for (const entry of quota?.learning ?? []) {
-        const learning = node("details");
+      for (const [index, entry] of (quota?.learning ?? []).entries()) {
+        const learning = cardDetails(`learning:${index}`);
         learning.append(node("summary", entry.state === "learning" ? `${entry.model} · learning capacity` : `${entry.model} · ${entry.samples} exhausted ${entry.samples === 1 ? "day" : "days"}`));
         const facts = [
           entry.percentRemaining === null ? entry.mixedModels ? "Remaining unknown because multiple models shared this period." : "Remaining unknown until enough days are observed."
@@ -277,13 +289,13 @@ export function createSmartUi(api: HoneycombApi, sources: {
       }
       if (quota?.checkedAt) card.append(node("p", `${quota.status === "stale" ? "Stale · last checked" : "Last checked"} ${new Date(quota.checkedAt).toLocaleString()}`, "connector-note"));
       if (quota?.observations?.length) {
-        const history = node("details"); history.append(node("summary", "Observed limits and resets"));
+        const history = cardDetails("observed"); history.append(node("summary", "Observed limits and resets"));
         for (const observation of quota.observations) history.append(node("p", `${observation.model} · limit hit ${new Date(observation.exhaustedAt).toLocaleString()} · ${observation.resetObservedAt ? `working again by ${new Date(observation.resetObservedAt).toLocaleString()}` : "next reset unknown unless configured"}`, "connector-note"));
         card.append(history);
       }
       const models = usageModels.get(id) ?? [];
       if (models.length) {
-        const details = node("details"); details.append(node("summary", `${models.length} models`));
+        const details = cardDetails("models"); details.append(node("summary", `${models.length} models`));
         const list = node("ul", undefined, "quota-windows");
         for (const model of models) {
           const meters = quota?.windows.filter((window) => window.models && window.unit === "percent" && quotaApplies(window, id, model)) ?? [];
@@ -307,9 +319,7 @@ export function createSmartUi(api: HoneycombApi, sources: {
         bucket.set(entry.model, { count: (data?.count ?? 0) + entry.count, usage: addRunUsage(data?.usage, entry.usage) });
         byBucket.set(key, bucket);
       }
-      const details = node("details");
-      if (elem("connector-usage").querySelector<HTMLDetailsElement>(`[data-usage-id="${CSS.escape(id)}"]`)?.open) details.open = true;
-      details.dataset.usageId = id;
+      const details = cardDetails("activity");
       details.append(node("summary", [`${selected.reduce((count, entry) => count + entry.count, 0)} ${id === "freebuff" ? "handoffs" : "runs started"}`, usageText(total)].filter(Boolean).join(" · ")));
       for (const [key, models] of [...byBucket].sort(([left], [right]) => right - left)) {
         const date = new Date(key);
@@ -322,7 +332,8 @@ export function createSmartUi(api: HoneycombApi, sources: {
       card.append(details);
       return card;
     });
-    elem("connector-usage").replaceChildren(...cards);
+    usageList.replaceChildren(...cards);
+    if (focusedKey) usageList.querySelector<HTMLElement>(`details[data-usage-key="${CSS.escape(focusedKey)}"] > summary`)?.focus();
   }
 
   async function refreshQuota(force: boolean) {
