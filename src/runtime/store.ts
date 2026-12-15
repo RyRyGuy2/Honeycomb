@@ -2,6 +2,7 @@ import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import { ROUTE_PROBLEM_TTL_MS } from "../shared/runtime.js";
 import type {
   AssignmentCapability, AssignmentStatus, AttemptStatus, RunStatus, RuntimePlan, WaitingReason,
 } from "../shared/runtime.js";
@@ -321,8 +322,6 @@ CREATE TABLE IF NOT EXISTS route_health (
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 `;
 
-/** A stored sign-in failure is evidence for list_routes and the next start, not a guess. */
-const AUTH_HOLD_MS = 15 * 60_000;
 
 function parseJson(value: unknown, fallback: unknown): unknown {
   if (typeof value !== "string") return fallback;
@@ -969,12 +968,21 @@ export class RuntimeStore {
     };
   }
 
-  /** Sign-in evidence for one connector. It is cleared by the next accepted result. */
+  /** Deletes sign-in evidence past the hold window. One atomic statement keeps the table small. */
+  pruneRouteProblems(now = Date.now()): number {
+    const cutoff = new Date(now - ROUTE_PROBLEM_TTL_MS).toISOString();
+    return Number(this.database.prepare(
+      "DELETE FROM route_health WHERE observed_at < ? OR observed_at NOT LIKE '____-__-__T%'",
+    ).run(cutoff).changes);
+  }
+
+  /** Sign-in evidence for one connector. Expired rows are removed, not only hidden. */
   routeProblems(now = Date.now()): RouteProblem[] {
+    this.pruneRouteProblems(now);
     return this.database.prepare("SELECT * FROM route_health ORDER BY observed_at DESC").all().flatMap((raw) => {
       const row = raw as Record<string, unknown>;
       const observedAt = String(row.observed_at);
-      if (!Number.isFinite(Date.parse(observedAt)) || now - Date.parse(observedAt) > AUTH_HOLD_MS) return [];
+      if (!Number.isFinite(Date.parse(observedAt)) || now - Date.parse(observedAt) > ROUTE_PROBLEM_TTL_MS) return [];
       const problem: RouteProblem = {
         connector: String(row.connector), status: "auth-required", detail: String(row.detail), observedAt,
         ...(text(row.action) ? { action: String(row.action) } : {}),
@@ -983,13 +991,16 @@ export class RuntimeStore {
     });
   }
 
-  recordRouteProblem(input: { connector: string; detail: string; action?: string }): void {
-    const at = new Date().toISOString();
-    this.database.prepare(`INSERT INTO route_health (connector, status, detail, action, observed_at)
-      VALUES (?, 'auth-required', ?, ?, ?)
-      ON CONFLICT(connector) DO UPDATE SET status = excluded.status, detail = excluded.detail,
-        action = excluded.action, observed_at = excluded.observed_at`)
-      .run(input.connector, input.detail.slice(0, 1_000), input.action ?? null, at);
+  recordRouteProblem(input: { connector: string; detail: string; action?: string }, now = Date.now()): void {
+    const at = new Date(now).toISOString();
+    this.transaction(() => {
+      this.pruneRouteProblems(now);
+      this.database.prepare(`INSERT INTO route_health (connector, status, detail, action, observed_at)
+        VALUES (?, 'auth-required', ?, ?, ?)
+        ON CONFLICT(connector) DO UPDATE SET status = excluded.status, detail = excluded.detail,
+          action = excluded.action, observed_at = excluded.observed_at`)
+        .run(input.connector, input.detail.slice(0, 1_000), input.action ?? null, at);
+    });
   }
 
   clearRouteProblem(connector: string): void {

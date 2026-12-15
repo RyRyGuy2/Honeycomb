@@ -40,6 +40,10 @@ export interface RuntimeConnector {
 
 /** Why a saved route can or cannot run. A saved route is never "ready" only because it exists. */
 export const ROUTE_STATUSES = ["ready", "missing-executable", "auth-required", "unsupported-capability", "excluded-by-policy"] as const;
+/** How long recorded sign-in evidence stays active before Honeycomb clears it. */
+export const ROUTE_PROBLEM_TTL_MS = 15 * 60_000;
+/** Meta key holding the ISO timestamp of the last completed route discovery. */
+export const ROUTE_DISCOVERY_META_KEY = "route-discovery-checked-at";
 export type RouteStatus = typeof ROUTE_STATUSES[number];
 
 export interface RouteAvailability {

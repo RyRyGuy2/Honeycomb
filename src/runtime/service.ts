@@ -4,6 +4,7 @@ import { resolve } from "node:path";
 import type { WorktreeManager } from "../service/worktree.js";
 import { classifyFailure } from "../shared/capacity-learning.js";
 import {
+  ROUTE_DISCOVERY_META_KEY, ROUTE_PROBLEM_TTL_MS,
   claimRetryAfterMs, inputHash, isCoordinationAllowed, isEditingAllowed, isModelAllowed, parseRouteId, runUrl, sameProject,
   selectConfiguredRoute, type AssignmentCapability, type ConnectorProbe, type RouteAvailability,
   type RuntimeConfig, type RuntimePlan, type RuntimeRunView as RunView, type WaitingReason,
@@ -11,7 +12,7 @@ import {
 import type { RuntimeExecutor } from "./executor.js";
 import {
   newId, newToken, RuntimeConflictError, RuntimeStore, tokenHash,
-  type AssignmentRecord, type AttemptRecord, type RunRecord, type SubmitResult,
+  type AssignmentRecord, type AttemptRecord, type RouteProblem, type RunRecord, type SubmitResult,
 } from "./store.js";
 
 /**
@@ -80,6 +81,8 @@ export interface SavedRouteView extends RouteAvailability {
   supportedRoles: Array<"coordinator" | "worker">;
   canEdit: boolean;
   canCoordinate: boolean;
+  /** When route discovery last ran, ISO 8601. Absent when discovery has never run. */
+  checkedAt?: string;
 }
 
 export interface RuntimeServiceOptions {
@@ -145,12 +148,19 @@ export function createRuntimeService(options: RuntimeServiceOptions) {
     try { options.notify?.(notification); } catch (error) { log(`Could not notify: ${error instanceof Error ? error.message : String(error)}`); }
   }
 
-  /** A sign-in failure is durable evidence. It clears on the next accepted result. */
+  const ROUTE_PROBLEM_DEFAULT_ACTION = `Sign in with the connector's CLI in a terminal, then retry. Honeycomb clears this note after a successful run or ${ROUTE_PROBLEM_TTL_MS / 60_000} minutes.`;
+
+  function authProblem(problem: RouteProblem): RouteAvailability {
+    return { status: "auth-required", detail: problem.detail,
+      action: problem.action ?? ROUTE_PROBLEM_DEFAULT_ACTION };
+  }
+
+  /** A sign-in failure is durable evidence. It clears on the next accepted result or after the hold window. */
   function noteRouteProblem(connector: string, text: string | undefined): void {
     if (!connector || !text) return;
     if (classifyFailure({ text }) !== "billing_or_auth") return;
     store.recordRouteProblem({ connector, detail: text.slice(0, 1_000),
-      action: "Sign in with the connector's CLI in a terminal, then refresh Connectors." });
+      action: `Sign in with the connector's CLI in a terminal, then refresh Connectors. Honeycomb clears this note after a successful run or ${ROUTE_PROBLEM_TTL_MS / 60_000} minutes.` });
   }
 
   function schedule(runId: string, ms: number): void {
@@ -327,7 +337,9 @@ export function createRuntimeService(options: RuntimeServiceOptions) {
       }
     }));
     const values = new Map(entries);
-    probeCache = { at: Date.now(), key, values };
+    const at = Date.now();
+    probeCache = { at, key, values };
+    store.setMeta(ROUTE_DISCOVERY_META_KEY, new Date(at).toISOString());
     return values;
   }
 
@@ -340,10 +352,7 @@ export function createRuntimeService(options: RuntimeServiceOptions) {
     if (capability) return capability;
     if (probe && probe.status !== "ready") return probe;
     const problem = store.routeProblems().find((entry) => entry.connector === parsed.connector);
-    if (problem) {
-      return { status: "auth-required", detail: problem.detail,
-        action: problem.action ?? "Sign in with the connector's CLI in a terminal, then retry." };
-    }
+    if (problem) return authProblem(problem);
     return { status: "ready" };
   }
 
@@ -793,6 +802,8 @@ export function createRuntimeService(options: RuntimeServiceOptions) {
     const workerRoutes = new Set(cfg.workerRoutes);
     const probes = await probeConnectors(cfg);
     const problems = new Map(store.routeProblems().map((problem) => [problem.connector, problem]));
+    const storedCheckedAt = store.meta(ROUTE_DISCOVERY_META_KEY);
+    const checkedAt = storedCheckedAt && Number.isFinite(Date.parse(storedCheckedAt)) ? storedCheckedAt : undefined;
     const list: SavedRouteView[] = [];
     for (const connector of cfg.connectors) {
       for (const model of connector.models) {
@@ -812,8 +823,7 @@ export function createRuntimeService(options: RuntimeServiceOptions) {
         } else {
           const problem = problems.get(connector.connector);
           if (probe && probe.status !== "ready") availability = probe;
-          else if (problem) availability = { status: "auth-required", detail: problem.detail,
-            action: problem.action ?? "Sign in with the connector's CLI in a terminal, then retry." };
+          else if (problem) availability = authProblem(problem);
           else availability = { status: "ready" };
         }
         // Capability comes from the adapter probe too. An old config without coordinate flags
@@ -823,7 +833,7 @@ export function createRuntimeService(options: RuntimeServiceOptions) {
         list.push({ id, connector: connector.connector, model, kind: "exact",
           billing: connector.billing ?? "unknown",
           role: roles.includes("coordinator") ? "coordinator" : roles.includes("worker") ? "worker" : "none",
-          roles, supportedRoles, canEdit, canCoordinate, ...availability });
+          roles, supportedRoles, canEdit, canCoordinate, ...(checkedAt ? { checkedAt } : {}), ...availability });
       }
     }
     return list;

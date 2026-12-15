@@ -51,8 +51,8 @@ In rough priority order:
 | Item | Reason | Starting point |
 | --- | --- | --- |
 | Add a live edit smoke test for one editing-only connector | The read-only refusal is verified, but edit execution is not. This is the largest remaining correctness gap. | `test/` and the worktree path in `src/runtime/service.ts`. |
-| Make route health expire and clean up | `route_health` rows are ignored after 15 minutes but stay in the database. A cleanup pass keeps the table small. | `RuntimeStore.routeProblems` and `recordRouteProblem` in `src/runtime/store.ts`. |
-| Add `checkedAt` and probe detail to `list_routes` | Users cannot see when discovery last ran. A timestamp makes a stale `ready` easier to diagnose. | `SavedRouteView` and `routeList` in `src/runtime/service.ts`. |
+| ~~Make route health expire and clean up~~ (done 15 Dec 2026, `test/route-health.test.mjs`) | `route_health` rows were ignored after 15 minutes but stayed in the database. Expired rows are now deleted when health is read or recorded. | `RuntimeStore.routeProblems` and `recordRouteProblem` in `src/runtime/store.ts`. |
+| ~~Add `checkedAt` and probe detail to `list_routes`~~ (done 15 Dec 2026, `test/route-health.test.mjs`) | Users could not see when discovery last ran. `checkedAt` now persists across restarts and appears in each route view and `list_routes`. | `SavedRouteView` and `routeList` in `src/runtime/service.ts`. |
 | Cover auth warning and clear paths in the protocol tests | The runtime tests cover the service, but the MCP response shape for `warning` is only checked by hand. | `test/runtime-routing.test.mjs`, `src/mcp/server.ts`. |
 | Document and test Claude Code setup | Claude Code was not installed on this machine, so its MCP command is not verified. | `docs/mcp-setup.md`, then a live check on a machine with the CLI. |
 | Consider a per-model route status | Sign-in evidence is per connector, which fits one CLI login. A future connector with per-model entitlements would need finer evidence. | `RouteAvailability` and `routeHealth` design. |

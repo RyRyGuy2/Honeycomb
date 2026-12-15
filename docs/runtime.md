@@ -97,7 +97,9 @@ is resolved to its package entry so it runs without a shell.
 `unsupported-capability` or `excluded-by-policy`, with `roles`, `supportedRoles` and an `action`.
 A saved route is never reported as available only because it exists. A sign-in failure observed in
 planning or execution is stored as durable evidence and reported until a later attempt succeeds or
-15 minutes pass. `start_run` refuses a route with a missing executable or an unsupported role
+15 minutes pass. Expired `route_health` rows are deleted when health is read or recorded, so stale
+`auth-required` rows do not collect in the database. Each route view and `list_routes` entry also
+carries `checkedAt`, the time route discovery last ran, which is stored across restarts. `start_run` refuses a route with a missing executable or an unsupported role
 before it stores the run, and returns a `warning` for recorded sign-in evidence instead of assuming
 the account is still signed out.
 
@@ -164,6 +166,9 @@ refused. Extra owner tokens can be supplied for tests through
 - Lease renewal, expiry, stale submissions and retained late results.
 - Replacement attempts with separate worktrees.
 - Budget waiting, cancellation, single ownership and deep-link parsing.
+
+`test/route-health.test.mjs` covers expired route health cleanup, the 15-minute hold window, and
+`checkedAt` before and after discovery, including the `list_routes` response.
 
 Deterministic runs use `HONEYCOMB_RUNTIME_EXECUTOR=fixture`. A live Codex run is not part of the
 automated suite because it needs the signed-in CLI.

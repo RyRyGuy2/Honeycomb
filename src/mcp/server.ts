@@ -32,7 +32,7 @@ export function createMcpServer(handle: Pick<RuntimeHandle, "endpoint" | "token"
   });
 
   server.registerTool("list_routes", {
-    description: "List the connector and model routes that Honeycomb's saved configuration permits, with the role each route can serve and why it is not ready. Status is ready, missing-executable, auth-required, unsupported-capability or excluded-by-policy; detail and action say what Honeycomb observed and what unblocks the route.",
+    description: "List the connector and model routes that Honeycomb's saved configuration permits, with the role each route can serve and why it is not ready. Status is ready, missing-executable, auth-required, unsupported-capability or excluded-by-policy; detail and action say what Honeycomb observed and what unblocks the route. checkedAt is the ISO time route discovery last ran, or is absent when discovery has not run.",
     inputSchema: {},
     annotations: { readOnlyHint: true, openWorldHint: false },
   }, async () => json(await call("routes")));

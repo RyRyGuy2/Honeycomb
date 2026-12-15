@@ -135,9 +135,11 @@ is saved in the configuration.
 | `excluded-by-policy` | The route is configured but not in the saved worker or coordinator order. | Add it to the route order in Settings → Smart routing. |
 
 Each entry also reports `roles` (the saved roles), `supportedRoles`, `canEdit`, `canCoordinate`,
-and an `action` where one exists. A route that has one supported and one unsupported saved role
-reports `ready` for its supported role; check `supportedRoles` and `canCoordinate` before asking
-it to coordinate. `select_route` applies those checks, so a returned route can serve the requested
+an `action` where one exists, and `checkedAt`. `checkedAt` is the ISO 8601 time route discovery
+last ran, and is absent until discovery has run once. Expired sign-in evidence is deleted after
+15 minutes, so a stale `auth-required` note does not stay in the saved route view. A route that has
+one supported and one unsupported saved role reports `ready` for its supported role; check
+`supportedRoles` and `canCoordinate` before asking it to coordinate. `select_route` applies those checks, so a returned route can serve the requested
 role. Capability comes from the adapter as well as the saved config, so an older config without
 `coordinate` flags cannot make an editing-only adapter a coordinator.
 The runtime finds connectors that the desktop installed into Honeycomb's managed storage, so Kilo,
