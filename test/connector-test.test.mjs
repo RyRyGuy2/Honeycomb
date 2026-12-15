@@ -5,7 +5,7 @@ import { supportsConnectorRole } from "../dist/shared/connector-roles.js";
 import { createRunService } from "../dist/service/runs.js";
 import {
   CONNECTOR_TEST_TIMEOUT_MS, connectorTestErrorResult, connectorTestMode, connectorTestPrompt, connectorTestSummary,
-} from "../dist/service/connector-test.js";
+} from "../dist/service/connector-smoke.js";
 
 test("every CLI connector chooses the lightest role the registry allows", () => {
   for (const id of CLI_PROVIDER_IDS) {

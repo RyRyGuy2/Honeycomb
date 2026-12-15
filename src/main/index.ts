@@ -19,7 +19,7 @@ import { COPILOT_ID, COPILOT_NAME, createWindowsCopilot } from "../providers/win
 import { createChatProfileStore, parseChatModel } from "../service/chat-profiles.js";
 import {
   CONNECTOR_TEST_TIMEOUT_MS, connectorTestErrorResult, connectorTestMode, connectorTestPrompt, connectorTestSummary,
-} from "../service/connector-test.js";
+} from "../service/connector-smoke.js";
 import { createAgentGraphStore, migrateSavedWorkflows } from "../service/agent-graphs.js";
 import { createAgentGraphExecutions } from "../service/agent-graph-execution.js";
 import { createCheckpointStore } from "../service/checkpoints.js";
