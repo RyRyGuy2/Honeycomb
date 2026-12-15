@@ -108,26 +108,32 @@ test("Clixad JS bridge delivers literal prompts in-process and recognizes exit-z
 });
 
 
-test("Hermes uses stdin and limited coding toolsets in editing worktrees", async () => {
+test("Hermes uses stdin, limited coding toolsets and structured JSONL in editing worktrees", async () => {
   assert.equal(hermes.editOnly, true);
+  assert.equal(hermes.jsonOutput, true);
   for (const mode of ["chat", "review"]) assert.throws(() => hermes.command(prompt, undefined, undefined, mode), /editing workers only/);
   assert.throws(() => hermes.command(prompt, undefined, undefined, "edit", "high"), /no verified per-run thinking flag/);
   const command = hermes.command(prompt, "example/model", undefined, "edit");
-  assert.deepEqual(command.args, ["chat", "--query-file", "-", "--oneshot", "--toolsets", "file,terminal", "--model", "example/model"]);
+  assert.deepEqual(command.args, ["chat", "--query-file", "-", "--oneshot", "--format", "stream-json",
+    "--toolsets", "file,terminal", "--model", "example/model"]);
   const events = [];
-  await streamHeadlessCli(hermes, fixture(`const fs=require('node:fs');const text=fs.readFileSync(0,'utf8');if(!text.endsWith(${JSON.stringify(prompt)}))process.exit(2);console.log('Hermes completed.');`), prompt, "example/model", "edit", event => events.push(event));
-  assert.match(events.at(-1).text, /Hermes completed/);
+  await streamHeadlessCli(hermes, fixture(`const fs=require('node:fs'),assert=require('node:assert/strict');const text=fs.readFileSync(0,'utf8');assert.ok(text.endsWith(${JSON.stringify(prompt)}));const send=(v)=>console.log(JSON.stringify(v));send({type:'system',subtype:'init',session_id:'local-1'});send({type:'text',text:'Hermes '});send({type:'result',session_id:'local-1',exit_code:0,text:'Hermes completed.',tokens:{input:12,output:4,cache_read:1}});`), prompt, "example/model", "edit", event => events.push(event));
+  assert.equal(events.at(-1).text, "Hermes completed.");
+  assert.ok(events.some((event) => event.type === "usage" && event.inputTokens === 12 && event.outputTokens === 4));
+  await assert.rejects(streamHeadlessCli(hermes, fixture(`require('node:fs').readFileSync(0);console.error('Session: local-1 session_id: local-1');console.log(JSON.stringify({type:'result',session_id:'local-1',exit_code:1,error:'Rate limit reached'}));`), prompt, undefined, "edit", () => {}), /Rate limit reached/);
 });
 
 test("Nous uses Hermes with a free default model and disables configured fallback routes", async () => {
   const command = nous.command(prompt, undefined, undefined, "edit");
   assert.equal(nous.executableName, "hermes");
+  assert.equal(nous.jsonOutput, true);
   assert.deepEqual(command.args.slice(-4), ["--toolsets", "file,terminal", "--model", "nvidia/nemotron-3-ultra:free"]);
   assert.equal(command.args[command.args.indexOf("--provider") + 1], "nous");
   assert.ok(command.args.includes("--ignore-user-config"));
+  assert.ok(command.args.includes("--format") && command.args.includes("stream-json"));
   assert.ok(command.input.endsWith(prompt));
   assert.throws(() => nous.command(prompt, undefined, undefined, "chat"), /editing workers only/);
   const events = [];
-  await streamHeadlessCli(nous, fixture(`require('node:fs').readFileSync(0);console.log('Nous completed.');`), prompt, undefined, "edit", event => events.push(event));
+  await streamHeadlessCli(nous, fixture(`require('node:fs').readFileSync(0);console.log(JSON.stringify({type:'result',session_id:'local-1',exit_code:0,text:'Nous completed.'}));`), prompt, undefined, "edit", event => events.push(event));
   assert.match(events.at(-1).text, /Nous completed/);
 });

@@ -1,5 +1,6 @@
 import { homedir } from "node:os";
 import { join } from "node:path";
+import { asRecord } from "../shared/records.js";
 import type { ProviderAdapter } from "./types.js";
 
 const parseVersion = (text: string) => text.match(/\b(\d+\.\d+\.\d+(?:[-+][\w.-]+)?)\b/)?.[1];
@@ -106,19 +107,52 @@ export const clixad: ProviderAdapter = {
   diagnoseStderr: diagnose("Clixad", "clixad login"),
 };
 
+function hermesFailure(event: Record<string, unknown>) {
+  if (typeof event.error === "string" && event.error.trim()) return event.error.trim();
+  const error = asRecord(event.error);
+  if (typeof error?.message === "string" && error.message.trim()) return error.message.trim();
+  if (typeof error?.details === "string" && error.details.trim()) return error.details.trim();
+  return "";
+}
+
 export const hermes: ProviderAdapter = {
   id: "hermes", name: "Hermes Agent", executableName: "hermes", override: "HONEYCOMB_HERMES_PATH",
   installDirectories: [localBin, ...(process.env.LOCALAPPDATA ? [join(process.env.LOCALAPPDATA, "hermes", "bin")] : [])],
-  npmLaunchers: [], authEnvironment: ["HERMES_HOME"], headless: true, editOnly: true, parseVersion,
-  helpArgs: ["chat", "--help"], requiredHelpFlags: ["--query-file", "--oneshot", "--toolsets", "--model"],
-  helpIssue: "Update Hermes Agent to a version that supports chat --query-file and --oneshot.",
+  npmLaunchers: [], authEnvironment: ["HERMES_HOME"], headless: true, editOnly: true, jsonOutput: true, parseVersion,
+  helpArgs: ["chat", "--help"], requiredHelpFlags: ["--query-file", "--oneshot", "--toolsets", "--model", "--format"],
+  helpIssue: "Update Hermes Agent to a version that supports chat --query-file, --oneshot and --format stream-json.",
   command(prompt, model, _version, mode = "review", effort) {
     editingOnly("Hermes Agent", mode);
     savedEffortOnly("Hermes Agent", effort);
-    return { args: ["chat", "--query-file", "-", "--oneshot", "--toolsets", "file,terminal", ...(model ? ["--model", model] : [])],
-      input: scopedPrompt(prompt, mode) };
+    return { args: ["chat", "--query-file", "-", "--oneshot", "--format", "stream-json", "--toolsets", "file,terminal",
+      ...(model ? ["--model", model] : [])], input: scopedPrompt(prompt, mode) };
   },
-  decode() { return undefined; },
+  decode(event) {
+    if (event.type === "text" && typeof event.text === "string" && event.text) {
+      return { event: { type: "delta", text: event.text } };
+    }
+    if (event.type === "tool_use" && typeof event.name === "string") {
+      return { event: { type: "tool_call", text: `Hermes ${event.name}` } };
+    }
+    if (event.type === "tool_result" && typeof event.name === "string") {
+      const output = typeof event.output === "string" && event.output.trim() ? `\n${event.output.slice(0, 500)}` : "";
+      return { event: { type: "tool_result", text: `Hermes ${event.name} ${event.is_error === true ? "failed" : "finished"}.${output}` } };
+    }
+    if (event.type !== "result") return undefined;
+    const failure = hermesFailure(event);
+    if (failure) return { failed: failure };
+    const code = typeof event.exit_code === "number" ? event.exit_code : 0;
+    const text = typeof event.text === "string" ? event.text : "";
+    if (code !== 0) return { failed: text.trim() || `Hermes stopped with exit code ${code}.` };
+    const tokens = asRecord(event.tokens);
+    return {
+      completed: true,
+      events: [
+        { type: "message", text },
+        { type: "usage", inputTokens: tokens?.input, outputTokens: tokens?.output, cachedTokens: tokens?.cache_read },
+      ],
+    };
+  },
   diagnoseStderr: diagnose("Hermes Agent", "hermes setup"),
 };
 
@@ -130,8 +164,9 @@ export const nous: ProviderAdapter = {
   command(prompt, model, _version, mode = "review", effort) {
     editingOnly("Nous Portal via Hermes", mode);
     savedEffortOnly("Nous Portal via Hermes", effort);
-    return { args: ["chat", "--query-file", "-", "--oneshot", "--ignore-user-config", "--provider", "nous", "--toolsets", "file,terminal",
-      "--model", model || "nvidia/nemotron-3-ultra:free"], input: scopedPrompt(prompt, mode) };
+    return { args: ["chat", "--query-file", "-", "--oneshot", "--format", "stream-json", "--ignore-user-config",
+      "--provider", "nous", "--toolsets", "file,terminal", "--model", model || "nvidia/nemotron-3-ultra:free"],
+      input: scopedPrompt(prompt, mode) };
   },
   diagnoseStderr: diagnose("Nous Portal", "hermes setup --portal"),
 };
