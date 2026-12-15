@@ -27,6 +27,7 @@ export function createMcpServer(handle: Pick<RuntimeHandle, "endpoint" | "token"
       "Ask get_run with latest=true to find the newest accessible run. Reuse the same requestId on every retry.",
       "For an editing attempt, call get_worktree_diff with the run and attempt IDs after it finishes. Review the returned changes before applying them.",
       "An external session may register_worker, claim_assignment, checkpoint_assignment and submit_result.",
+      "work_as_worker registers or reuses a worker and pulls one assignment. With mode=self the caller does the work; with mode=delegate Honeycomb runs it on the chosen route and returns the attempt IDs at once.",
       "An empty claim returns retryAfterMs. Do not poll in a tight loop.",
     ].join(" "),
   });
@@ -127,6 +128,31 @@ export function createMcpServer(handle: Pick<RuntimeHandle, "endpoint" | "token"
   }, async ({ projectId, name, capabilities }) => json(await call("register_worker", {
     projectId, ...(name ? { name } : {}), ...(capabilities ? { capabilities } : {}),
   })));
+
+  server.registerTool("work_as_worker", {
+    description: "Register or reuse an external worker, then pull one assignment with a short optional wait. mode=self returns the claim for this session to do itself; mode=delegate hands the assignment to a Honeycomb connector route and returns runId, assignmentId, attemptId, route and status at once. Mode precedence is the call mode, then the worker default, then the Honeycomb Settings default. Route precedence for delegated work is the call route, then the worker default route, then the assignment's planned route. projectId is required only to register a new worker; a worker credential reuses its own worker.",
+    inputSchema: {
+      projectId: z.string().min(1).max(128).optional().describe("The project ID from scope_project. Required when no workerId or worker credential is given."),
+      workerId: z.string().min(1).max(128).optional().describe("A registered worker to reuse. Not needed with a worker credential."),
+      name: z.string().max(80).optional().describe("A short worker name for a new worker."),
+      capabilities: z.array(z.enum(["read", "edit"])).min(1).max(2).optional()
+        .describe("Work a new worker will accept. Defaults to read."),
+      waitMs: z.number().int().min(0).max(5_000).optional().describe("A short bounded wait for eligible work."),
+      mode: z.enum(["self", "delegate"]).optional().describe("Do the claimed work here (self) or delegate it to a Honeycomb route (delegate)."),
+      route: z.string().min(3).max(300).optional().describe("The exact connector/model route for delegated work."),
+      runId: z.string().min(1).max(128).optional().describe("Pull work only from this run."),
+      defaultMode: z.enum(["self", "delegate"]).optional().describe("Saved mode for a new worker. Registration only."),
+      defaultRoute: z.string().min(3).max(300).optional().describe("Saved delegated route for a new worker. Registration only."),
+    },
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
+  }, async ({ projectId, workerId, name, capabilities, waitMs, mode, route, runId, defaultMode, defaultRoute }) =>
+    json(await call("work_as_worker", {
+      ...(projectId ? { projectId } : {}), ...(workerId ? { workerId } : {}),
+      ...(name ? { name } : {}), ...(capabilities ? { capabilities } : {}),
+      ...(waitMs !== undefined ? { waitMs } : {}), ...(mode ? { mode } : {}),
+      ...(route ? { route } : {}), ...(runId ? { runId } : {}),
+      ...(defaultMode ? { defaultMode } : {}), ...(defaultRoute ? { defaultRoute } : {}),
+    })));
 
   server.registerTool("claim_assignment", {
     description: "Atomically claim one eligible assignment. Returns the assignment, attempt ID, lease token and generation, deadline, context and acceptance criteria. An empty result returns retryAfterMs; a short optional waitMs may be used instead of polling.",

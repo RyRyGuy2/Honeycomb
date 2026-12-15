@@ -39,7 +39,7 @@ required. Writes use `BEGIN IMMEDIATE` transactions with WAL journaling.
 | Runs and events | Goal, status, reason, summary, result, ordered events, cancellation intent. |
 | Plans and assignments | Ordered assignments, capabilities, dependencies, connector/model route, acceptance criteria. |
 | Attempts and leases | Generation, worker, lease token hash, deadline, checkpoints, late results. |
-| Workers and credentials | Owner and worker token hashes, scoped project and capabilities. |
+| Workers and credentials | Owner and worker token hashes, scoped project, capabilities, default mode and default route. |
 | Artifacts | Result and progress references, including results from stale attempts. |
 
 The database is the canonical state. The desktop does not keep a second copy of run state.
@@ -116,6 +116,16 @@ An empty claim returns `retryAfterMs`. A short `waitMs` can be used instead of t
 same attempt. A stale generation or lease token is refused, and the submitted text is kept as an
 artifact so useful work is not lost.
 
+`work_as_worker` combines worker registration or reuse with one claim. It uses the same lease,
+capability, project and dependency checks as `claim_assignment`. In `self` mode it returns the claim
+to the caller. In `delegate` mode it claims the assignment as a native attempt on the chosen
+connector route, runs it through the existing native executor and returns the run, assignment,
+attempt and route at once. The attempt records the external worker ID, so a scoped worker can read
+the run. Mode precedence is per-call `mode`, then the worker `defaultMode`, then the app default
+(`workerDefaultMode` in `config.json`), then `self`. Route precedence is per-call `route`, then the
+worker `defaultRoute`, then the assignment's planned route. Delegated claims check route policy,
+capability and budget before the claim, so a refusal leaves no lease.
+
 Reassignment creates a new attempt and a new worktree. Results from the old attempt stay readable.
 
 ## Cancellation and recovery
@@ -169,6 +179,10 @@ refused. Extra owner tokens can be supplied for tests through
 
 `test/route-health.test.mjs` covers expired route health cleanup, the 15-minute hold window, and
 `checkedAt` before and after discovery, including the `list_routes` response.
+
+`test/work-as-worker.test.mjs` covers worker registration and reuse, mode and route precedence,
+delegated native attempts, policy and budget refusals, waiting-run resume, worktree failure and
+worker-token scoping.
 
 Deterministic runs use `HONEYCOMB_RUNTIME_EXECUTOR=fixture`. A live Codex run is not part of the
 automated suite because it needs the signed-in CLI.

@@ -157,6 +157,20 @@ export function createRuntimeIpc(options: {
             ...(typeof params.name === "string" ? { name: params.name } : {}),
             ...(Array.isArray(params.capabilities) ? { capabilities: params.capabilities.filter((entry): entry is string => typeof entry === "string") } : {}),
           });
+        case "work_as_worker":
+          return await options.service.workAsWorker(access, {
+            ...(typeof params.projectId === "string" ? { projectId: params.projectId } : {}),
+            ...(typeof params.workerId === "string" ? { workerId: params.workerId } : {}),
+            ...(typeof params.name === "string" ? { name: params.name } : {}),
+            ...(Array.isArray(params.capabilities)
+              ? { capabilities: params.capabilities.filter((entry): entry is string => typeof entry === "string") } : {}),
+            ...(typeof params.waitMs === "number" ? { waitMs: params.waitMs } : {}),
+            ...(typeof params.mode === "string" ? { mode: params.mode } : {}),
+            ...(typeof params.route === "string" ? { route: params.route } : {}),
+            ...(typeof params.runId === "string" ? { runId: params.runId } : {}),
+            ...(typeof params.defaultMode === "string" ? { defaultMode: params.defaultMode } : {}),
+            ...(typeof params.defaultRoute === "string" ? { defaultRoute: params.defaultRoute } : {}),
+          });
         case "claim_assignment":
           return options.service.claim(access, {
             ...(typeof params.runId === "string" ? { runId: params.runId } : {}),

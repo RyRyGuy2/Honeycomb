@@ -64,7 +64,7 @@ test("the stdio adapter exposes durable job and worker tools over MCP", async (t
   const tools = await client.listTools();
   assert.deepEqual(tools.tools.map((tool) => tool.name).sort(), [
     "cancel_run", "checkpoint_assignment", "claim_assignment", "get_run", "get_worktree_diff", "list_routes",
-    "register_worker", "report_failure", "scope_project", "select_route", "start_run", "submit_result",
+    "register_worker", "report_failure", "scope_project", "select_route", "start_run", "submit_result", "work_as_worker",
   ]);
   assert.equal(tools.tools.find((tool) => tool.name === "start_run").annotations?.idempotentHint, true);
   assert.equal(tools.tools.find((tool) => tool.name === "get_run").annotations?.readOnlyHint, true);
@@ -126,6 +126,41 @@ test("a start over MCP is durable across a second adapter and deduplicates", asy
   assert.equal(latest.runId, first.runId);
   assert.equal(latest.status, "completed");
   assert.match(latest.result, /Fixture result/);
+});
+
+test("work_as_worker registers, delegates one assignment to a route and records the worker", async (t) => {
+  const { client, project } = await session(t, { externalClaimWindowMs: 20_000 });
+  const { projectId } = parse(await client.callTool({ name: "scope_project", arguments: { path: project } }));
+  const first = parse(await client.callTool({ name: "work_as_worker", arguments: { projectId, name: "Puller" } }));
+  assert.match(first.workerId, /^worker-/);
+  assert.equal(first.mode, "idle");
+  assert.equal(first.claim, null);
+  assert.ok(first.retryAfterMs > 0);
+  const started = parse(await client.callTool({ name: "start_run", arguments: {
+    projectId, prompt: "Delegate this fixture job.", requestId: "work-as-worker-1",
+  } }));
+  const delegated = parse(await client.callTool({ name: "work_as_worker", arguments: {
+    workerId: first.workerId, projectId, mode: "delegate", waitMs: 2_000,
+  } }));
+  assert.equal(delegated.workerId, first.workerId);
+  assert.equal(delegated.mode, "delegated");
+  assert.equal(delegated.runId, started.runId);
+  assert.match(delegated.assignmentId, /^assignment-/);
+  assert.match(delegated.attemptId, /^attempt-/);
+  assert.equal(delegated.route, "codex/codex-max");
+  assert.ok(["running", "completed"].includes(delegated.status));
+  let run;
+  for (let attempt = 0; attempt < 100; attempt++) {
+    run = parse(await client.callTool({ name: "get_run", arguments: { runId: started.runId } }));
+    if (run.status === "completed") break;
+    await sleep(50);
+  }
+  assert.equal(run.status, "completed");
+  assert.match(run.result, /Fixture result/);
+  const attempt = run.assignments[0].attempts.find((entry) => entry.id === delegated.attemptId);
+  assert.equal(attempt.workerKind, "native");
+  assert.equal(attempt.workerId, first.workerId);
+  assert.ok(run.events.some((event) => event.type === "delegated"));
 });
 
 test("the adapter starts a runtime when no owner token exists yet", async (t) => {

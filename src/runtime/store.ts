@@ -4,7 +4,7 @@ import { dirname } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { ROUTE_PROBLEM_TTL_MS } from "../shared/runtime.js";
 import type {
-  AssignmentCapability, AssignmentStatus, AttemptStatus, RunStatus, RuntimePlan, WaitingReason,
+  AssignmentCapability, AssignmentStatus, AttemptStatus, RunStatus, RuntimePlan, WaitingReason, WorkerExecutionMode,
 } from "../shared/runtime.js";
 
 /**
@@ -106,6 +106,10 @@ export interface WorkerRecord {
   kind: "native" | "external";
   capabilities: AssignmentCapability[];
   projectIds: string[];
+  /** Worker-level default for work_as_worker; absent means use the app default. */
+  defaultMode?: WorkerExecutionMode;
+  /** Worker-level exact route for delegated work; absent means use the assignment route. */
+  defaultRoute?: string;
   createdAt: string;
   lastSeenAt: string;
   revoked: boolean;
@@ -160,6 +164,10 @@ export interface ClaimRequest {
   leaseMs: number;
   runId?: string;
   assignmentId?: string;
+  /** Extra per-assignment filter, used for delegated route policy and budget checks. */
+  eligible?: (assignment: AssignmentRecord) => boolean;
+  /** Route override for a delegated attempt. Also updates the assignment's saved route. */
+  route?: { connector: string; model: string };
 }
 
 export interface ClaimResult {
@@ -291,6 +299,8 @@ CREATE TABLE IF NOT EXISTS workers (
   kind TEXT NOT NULL,
   capabilities TEXT NOT NULL,
   project_ids TEXT NOT NULL,
+  default_mode TEXT,
+  default_route TEXT,
   created_at TEXT NOT NULL,
   last_seen_at TEXT NOT NULL,
   revoked INTEGER NOT NULL DEFAULT 0
@@ -371,6 +381,9 @@ export class RuntimeStore {
     const attempts = columns("attempts");
     if (!attempts.has("connector")) this.database.exec("ALTER TABLE attempts ADD COLUMN connector TEXT");
     if (!attempts.has("model")) this.database.exec("ALTER TABLE attempts ADD COLUMN model TEXT");
+    const workers = columns("workers");
+    if (!workers.has("default_mode")) this.database.exec("ALTER TABLE workers ADD COLUMN default_mode TEXT");
+    if (!workers.has("default_route")) this.database.exec("ALTER TABLE workers ADD COLUMN default_route TEXT");
   }
 
   close(): void {
@@ -671,8 +684,15 @@ export class RuntimeStore {
         if (!assignment.capabilities.every((capability) => worker.capabilities.includes(capability))) continue;
         const dependencies = this.dependenciesAccepted(assignment);
         if (!dependencies) continue;
-        const attempt = this.insertAttempt(assignment, request.workerKind, worker.id, nowIso, now + request.leaseMs);
+        if (request.eligible && !request.eligible(assignment)) continue;
+        const route = request.route ?? (assignment.connector && assignment.model
+          ? { connector: assignment.connector, model: assignment.model } : undefined);
+        const attempt = this.insertAttempt(assignment, request.workerKind, worker.id, nowIso, now + request.leaseMs, route);
         this.database.prepare("UPDATE assignments SET status = 'leased', updated_at = ? WHERE id = ?").run(nowIso, assignment.id);
+        if (request.route) {
+          this.database.prepare("UPDATE assignments SET connector = ?, model = ?, updated_at = ? WHERE id = ?")
+            .run(request.route.connector, request.route.model, nowIso, assignment.id);
+        }
         this.database.prepare("UPDATE workers SET last_seen_at = ? WHERE id = ?").run(nowIso, worker.id);
         return {
           attempt,
@@ -719,7 +739,7 @@ export class RuntimeStore {
   }
 
   private insertAttempt(assignment: AssignmentRecord, kind: "native" | "external", workerId: string,
-    startedAt: string, deadline: number): AttemptRecord & { leaseToken: string } {
+    startedAt: string, deadline: number, route?: { connector: string; model: string }): AttemptRecord & { leaseToken: string } {
     const generationRow = this.database.prepare("SELECT COALESCE(MAX(generation), 0) + 1 AS next FROM attempts WHERE assignment_id = ?")
       .get(assignment.id) as Record<string, unknown> | undefined;
     const generation = Number(generationRow?.next ?? 1);
@@ -729,8 +749,8 @@ export class RuntimeStore {
       (id, assignment_id, run_id, worker_id, worker_kind, generation, connector, model, lease_token_hash, status, worktree_id,
        worktree_path, base_commit, started_at, deadline_at, last_seen_at)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'leased', ?, ?, ?, ?, ?, ?)`).run(
-      id, assignment.id, assignment.runId, workerId, kind, generation, assignment.connector ?? null,
-      assignment.model ?? null, tokenHash(leaseToken), null, null, null,
+      id, assignment.id, assignment.runId, workerId, kind, generation, route?.connector ?? assignment.connector ?? null,
+      route?.model ?? assignment.model ?? null, tokenHash(leaseToken), null, null, null,
       startedAt, new Date(deadline).toISOString(), startedAt,
     );
     const attempt = this.attempt(id)!;
@@ -919,22 +939,26 @@ export class RuntimeStore {
   }
 
   registerWorker(input: { id: string; ownerId: string; name: string; kind: "native" | "external";
-    capabilities: AssignmentCapability[]; projectIds: string[] }): WorkerRecord {
+    capabilities: AssignmentCapability[]; projectIds: string[]; defaultMode?: WorkerExecutionMode; defaultRoute?: string }): WorkerRecord {
     const at = new Date().toISOString();
-    this.database.prepare(`INSERT INTO workers (id, owner_id, name, kind, capabilities, project_ids, created_at, last_seen_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?)`).run(input.id, input.ownerId, input.name, input.kind,
-      JSON.stringify(input.capabilities), JSON.stringify(input.projectIds), at, at);
+    this.database.prepare(`INSERT INTO workers (id, owner_id, name, kind, capabilities, project_ids, default_mode, default_route, created_at, last_seen_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(input.id, input.ownerId, input.name, input.kind,
+      JSON.stringify(input.capabilities), JSON.stringify(input.projectIds), input.defaultMode ?? null,
+      input.defaultRoute ?? null, at, at);
     return this.worker(input.id)!;
   }
 
   worker(id: string): WorkerRecord | undefined {
     const row = this.database.prepare("SELECT * FROM workers WHERE id = ?").get(id) as Record<string, unknown> | undefined;
     if (!row) return undefined;
+    const defaultMode = text(row.default_mode);
     return {
       id: String(row.id), ownerId: String(row.owner_id), name: String(row.name),
       kind: String(row.kind) as "native" | "external",
       capabilities: parseJson(row.capabilities, []) as AssignmentCapability[],
       projectIds: parseJson(row.project_ids, []) as string[],
+      ...(defaultMode === "self" || defaultMode === "delegate" ? { defaultMode } : {}),
+      ...(text(row.default_route) ? { defaultRoute: String(row.default_route) } : {}),
       createdAt: String(row.created_at), lastSeenAt: String(row.last_seen_at), revoked: Number(row.revoked) === 1,
     };
   }

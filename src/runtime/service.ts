@@ -7,12 +7,13 @@ import {
   ROUTE_DISCOVERY_META_KEY, ROUTE_PROBLEM_TTL_MS,
   claimRetryAfterMs, inputHash, isCoordinationAllowed, isEditingAllowed, isModelAllowed, parseRouteId, runUrl, sameProject,
   selectConfiguredRoute, type AssignmentCapability, type ConnectorProbe, type RouteAvailability,
-  type RuntimeConfig, type RuntimePlan, type RuntimeRunView as RunView, type WaitingReason,
+  type RuntimeConfig, type RuntimePlan, type RuntimeRunView as RunView, type WaitingReason, type WorkerExecutionMode,
 } from "../shared/runtime.js";
 import type { RuntimeExecutor } from "./executor.js";
 import {
   newId, newToken, RuntimeConflictError, RuntimeStore, tokenHash,
-  type AssignmentRecord, type AttemptRecord, type RouteProblem, type RunRecord, type SubmitResult,
+  type AssignmentRecord, type AttemptRecord, type ClaimResult, type RouteProblem, type RunRecord, type SubmitResult,
+  type WorkerRecord,
 } from "./store.js";
 
 /**
@@ -67,6 +68,26 @@ export interface ClaimView {
   } | null;
   retryAfterMs: number;
 }
+
+export interface WorkAsWorkerInput {
+  projectId?: string;
+  workerId?: string;
+  name?: string;
+  capabilities?: readonly string[];
+  waitMs?: number;
+  mode?: string;
+  route?: string;
+  runId?: string;
+  defaultMode?: string;
+  defaultRoute?: string;
+}
+
+export type WorkerClaim = NonNullable<ClaimView["claim"]>;
+
+export type WorkAsWorkerResult =
+  | { workerId: string; mode: "idle"; claim: null; retryAfterMs: number; reason?: string }
+  | { workerId: string; mode: "self"; claim: WorkerClaim; retryAfterMs: number }
+  | { workerId: string; mode: "delegated"; runId: string; assignmentId: string; attemptId: string; route: string; status: string };
 
 export interface SavedRouteView extends RouteAvailability {
   id: string;
@@ -126,6 +147,27 @@ function artifacts(value: unknown): Array<{ kind: string; path?: string; sha256?
 
 function sleep(ms: number): Promise<void> {
   return new Promise((resolveSleep) => setTimeout(resolveSleep, ms));
+}
+
+function parseWorkerMode(value: string, label: string): WorkerExecutionMode {
+  const text = value.trim();
+  if (text !== "self" && text !== "delegate") throw new Error(`${label} must be self or delegate.`);
+  return text;
+}
+
+function routeIdText(value: string, label: string): string {
+  const route = bounded(value, label, 300);
+  if (!parseRouteId(route)) throw new Error(`${label} must be a connector/model route ID.`);
+  return route;
+}
+
+function workerCapabilities(requested?: readonly string[]): AssignmentCapability[] {
+  const capabilities: AssignmentCapability[] = [...new Set(requested ?? ["read"])].map((capability) => {
+    if (capability !== "read" && capability !== "edit") throw new Error("A worker capability must be read or edit.");
+    return capability;
+  });
+  if (!capabilities.length) throw new Error("A worker needs at least one capability.");
+  return capabilities;
 }
 
 export function createRuntimeService(options: RuntimeServiceOptions) {
@@ -391,6 +433,58 @@ export function createRuntimeService(options: RuntimeServiceOptions) {
     return { blocked: false };
   }
 
+  function assertPermittedWorkerRoute(cfg: RuntimeConfig, route: string, label: string): void {
+    if (!explicitRoutePermitted(cfg, route, "worker")) {
+      throw new Error(`${label} is not permitted by the saved routing policy.`);
+    }
+  }
+
+  async function resolveWorkWorker(access: RunAccess, input: WorkAsWorkerInput, cfg: RuntimeConfig):
+    Promise<{ worker: WorkerRecord; projectId: string }> {
+    const hasRegistrationDefaults = input.defaultMode !== undefined || input.defaultRoute !== undefined;
+    const reuseWorkerId = access.workerId ?? (input.workerId !== undefined ? bounded(input.workerId, "Worker ID", 128) : undefined);
+    if (reuseWorkerId) {
+      if (access.workerId && input.workerId !== undefined && bounded(input.workerId, "Worker ID", 128) !== access.workerId) {
+        throw new Error("A worker credential can use only its own worker.");
+      }
+      if (hasRegistrationDefaults) {
+        throw new Error("defaultMode and defaultRoute can be set only when work_as_worker registers a new worker.");
+      }
+      const worker = store.worker(reuseWorkerId);
+      if (!worker || worker.ownerId !== access.ownerId || worker.revoked) {
+        throw new Error("The worker is not registered for this owner.");
+      }
+      const projectId = input.projectId !== undefined ? bounded(input.projectId, "Project ID", 128) : worker.projectIds[0];
+      if (!projectId || !worker.projectIds.includes(projectId)) throw new Error("The worker has no access to this project.");
+      return { worker, projectId };
+    }
+    if (input.projectId === undefined) {
+      throw new Error("A project ID is required to register a new worker. Call scope_project first.");
+    }
+    const projectId = bounded(input.projectId, "Project ID", 128);
+    let allowed = false;
+    for (const root of cfg.allowedProjects) {
+      try {
+        const real = await realpath(resolve(root));
+        if (service.projectIdFor(access.ownerId, real) === projectId) { allowed = true; break; }
+      } catch { /* A missing allowed root matches nothing. */ }
+    }
+    if (!allowed) throw new Error("The project is not in Honeycomb's allowed project list. Call scope_project first.");
+    const name = bounded(input.name ?? "MCP worker", "Worker name", 80);
+    const capabilities = workerCapabilities(input.capabilities);
+    const defaultMode = input.defaultMode !== undefined ? parseWorkerMode(input.defaultMode, "The worker default mode") : undefined;
+    let defaultRoute: string | undefined;
+    if (input.defaultRoute !== undefined) {
+      defaultRoute = routeIdText(input.defaultRoute, "The worker default route");
+      assertPermittedWorkerRoute(cfg, defaultRoute, "The worker default route");
+    }
+    const worker = store.registerWorker({
+      id: newId("worker"), ownerId: access.ownerId, name, kind: "external", capabilities, projectIds: [projectId],
+      ...(defaultMode ? { defaultMode } : {}), ...(defaultRoute ? { defaultRoute } : {}),
+    });
+    return { worker, projectId };
+  }
+
   function nativeBusy(runId: string): boolean {
     return [...nativeTasks.values()].some((task) => task.runId === runId);
   }
@@ -580,7 +674,7 @@ export function createRuntimeService(options: RuntimeServiceOptions) {
     }
     if (!hasCapacity()) return;
     dispatching.add(assignment.id);
-    let claim;
+    let claim: ClaimResult;
     try {
       claim = store.claimNative(assignment.id, `native-${run.ownerId}`, Math.max(cfg.leaseMs * 4, 5 * 60_000));
     } catch (error) {
@@ -588,6 +682,12 @@ export function createRuntimeService(options: RuntimeServiceOptions) {
       log(`Could not lease ${assignment.id} for native work: ${error instanceof Error ? error.message : String(error)}`);
       return;
     }
+    await startNativeAttempt(run, assignment, route, claim);
+  }
+
+  async function startNativeAttempt(run: RunRecord, assignment: AssignmentRecord, route: { connector: string; model: string },
+    claim: ClaimResult, options: { delegatedBy?: string } = {}): Promise<void> {
+    const editing = assignment.capabilities.includes("edit");
     const controller = new AbortController();
     controllers.set(claim.attempt.id, controller);
     nativeTasks.set(claim.attempt.id, { runId: run.id, edit: editing });
@@ -612,7 +712,9 @@ export function createRuntimeService(options: RuntimeServiceOptions) {
     }
     store.insertEvent(run.id, "assigned", {
       attemptId: claim.attempt.id, assignmentId: assignment.id, workerKind: "native", generation: claim.attempt.generation,
-      connector: route.connector, model: route.model, text: `Assigned “${assignment.title}” to ${route.connector}/${route.model}.`,
+      connector: route.connector, model: route.model,
+      ...(options.delegatedBy ? { delegatedBy: options.delegatedBy } : {}),
+      text: `Assigned “${assignment.title}” to ${route.connector}/${route.model}.`,
     });
     const dependencies = claim.dependencyResults.map((entry) => `Earlier result “${entry.title}”:\n${entry.result}`).join("\n\n");
     // The caller's full request always reaches the worker. A coordinator cannot drop an exact output,
@@ -839,6 +941,53 @@ export function createRuntimeService(options: RuntimeServiceOptions) {
     return list;
   }
 
+  async function externalClaimView(workerId: string, claimed: ClaimResult): Promise<{ claim: WorkerClaim; retryAfterMs: number }> {
+    const run = store.run(claimed.assignment.runId)!;
+    if (run.status === "waiting") {
+      store.updateRun(run.id, { status: "running", waitingReason: undefined, reason: undefined });
+      store.insertEvent(run.id, "resumed", { text: "An external worker claimed work." });
+    }
+    let worktree: { id: string; path: string; branch: string; baseCommit: string } | undefined;
+    if (claimed.assignment.capabilities.includes("edit")) {
+      try {
+        const created = await worktrees.create(run.projectPath);
+        worktree = { id: created.id, path: created.path, branch: created.branch, baseCommit: created.baseCommit };
+        store.setAttemptWorktree(claimed.attempt.id, worktree);
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        store.submit({ attemptId: claimed.attempt.id, leaseToken: claimed.leaseToken, generation: claimed.attempt.generation,
+          outcome: "failed", summary: `Could not create an isolated worktree: ${message}`, usage: { source: "reported-unverified" } });
+        void advance(run.id);
+        throw new Error(message);
+      }
+    }
+    store.insertEvent(run.id, "claimed", {
+      attemptId: claimed.attempt.id, assignmentId: claimed.assignment.id, workerId, generation: claimed.attempt.generation,
+      ...(worktree ? { worktreeId: worktree.id } : {}),
+      text: `An external worker claimed “${claimed.assignment.title}”.`,
+    });
+    return {
+      claim: {
+        runId: run.id,
+        assignmentId: claimed.assignment.id,
+        attemptId: claimed.attempt.id,
+        generation: claimed.attempt.generation,
+        leaseToken: claimed.leaseToken,
+        deadlineAt: claimed.attempt.deadlineAt,
+        workerId,
+        assignment: {
+          title: claimed.assignment.title, goal: claimed.assignment.goal, acceptance: claimed.assignment.acceptance,
+          capabilities: claimed.assignment.capabilities, dependsOn: claimed.assignment.dependsOn,
+          ...(claimed.assignment.connector ? { connector: claimed.assignment.connector } : {}),
+          ...(claimed.assignment.model ? { model: claimed.assignment.model } : {}),
+        },
+        context: { goal: run.goal, projectPath: run.projectPath, dependencyResults: claimed.dependencyResults },
+        ...(worktree ? { worktree } : {}),
+      },
+      retryAfterMs: claimRetryAfterMs(config()),
+    };
+  }
+
   const service = {
     store,
 
@@ -1004,12 +1153,7 @@ export function createRuntimeService(options: RuntimeServiceOptions) {
         } catch { /* A missing allowed root matches nothing. */ }
       }
       if (!project) throw new Error("The project is not in Honeycomb's allowed project list.");
-      const requested = input.capabilities ?? ["read"];
-      const capabilities: AssignmentCapability[] = [...new Set(requested)].map((capability) => {
-        if (capability !== "read" && capability !== "edit") throw new Error("A worker capability must be read or edit.");
-        return capability;
-      });
-      if (!capabilities.length) throw new Error("A worker needs at least one capability.");
+      const capabilities = workerCapabilities(input.capabilities);
       const workerId = newId("worker");
       const workerToken = newToken();
       store.registerWorker({ id: workerId, ownerId, name, kind: "external", capabilities, projectIds: [projectId] });
@@ -1022,6 +1166,140 @@ export function createRuntimeService(options: RuntimeServiceOptions) {
       for (const run of store.database.prepare("SELECT id FROM runs WHERE status IN ('running', 'waiting')").all()) {
         await advance(String((run as Record<string, unknown>).id));
       }
+    },
+
+    async workAsWorker(access: RunAccess, input: WorkAsWorkerInput): Promise<WorkAsWorkerResult> {
+      const cfg = config();
+      const requestedMode = input.mode !== undefined ? parseWorkerMode(input.mode, "The mode") : undefined;
+      const requestedRoute = input.route !== undefined ? routeIdText(input.route, "The route") : undefined;
+      const registering = !access.workerId && input.workerId === undefined;
+      if (registering) {
+        // A failed call must not leave a worker that the caller never learns about.
+        const registrationMode = requestedMode
+          ?? (input.defaultMode !== undefined ? parseWorkerMode(input.defaultMode, "The worker default mode") : undefined)
+          ?? cfg.workerDefaultMode ?? "self";
+        if (requestedRoute && registrationMode !== "delegate") {
+          throw new Error("A route can be used only when work_as_worker delegates.");
+        }
+        if (requestedRoute) assertPermittedWorkerRoute(cfg, requestedRoute, "The requested route");
+      }
+      const { worker, projectId } = await resolveWorkWorker(access, input, cfg);
+      const mode = requestedMode ?? worker.defaultMode ?? cfg.workerDefaultMode ?? "self";
+      if (requestedRoute && mode !== "delegate") {
+        throw new Error("A route can be used only when work_as_worker delegates.");
+      }
+      let delegatedRoute: string | undefined;
+      if (mode === "delegate") {
+        if (requestedRoute) {
+          assertPermittedWorkerRoute(cfg, requestedRoute, "The requested route");
+          delegatedRoute = requestedRoute;
+        } else if (worker.defaultRoute) {
+          assertPermittedWorkerRoute(cfg, worker.defaultRoute, "The worker default route");
+          delegatedRoute = worker.defaultRoute;
+        }
+      }
+      const waitMs = typeof input.waitMs === "number" && Number.isFinite(input.waitMs)
+        ? Math.max(0, Math.floor(Math.min(input.waitMs, 5_000))) : 0;
+      const runId = input.runId !== undefined ? bounded(input.runId, "Run ID", 128) : undefined;
+      const delegate = mode === "delegate";
+      const routeOverride = delegatedRoute ? parseRouteId(delegatedRoute) : undefined;
+      const probes = delegate ? await probeConnectors(cfg) : undefined;
+      let lastReason: string | undefined;
+      const eligible = delegate ? (assignment: AssignmentRecord): boolean => {
+        lastReason = undefined;
+        const editing = assignment.capabilities.includes("edit");
+        const planned = assignment.connector && assignment.model ? `${assignment.connector}/${assignment.model}` : undefined;
+        const routeId = delegatedRoute ?? planned;
+        if (!routeId) {
+          lastReason = "The assignment has no permitted route.";
+          return false;
+        }
+        const parsed = parseRouteId(routeId);
+        if (!parsed) {
+          lastReason = "The assignment has no permitted route.";
+          return false;
+        }
+        if (delegatedRoute) {
+          if (!explicitRoutePermitted(cfg, routeId, "worker")) {
+            lastReason = `The saved routing policy no longer includes ${routeId}.`;
+            return false;
+          }
+        } else {
+          const run = store.run(assignment.runId);
+          const explicit = run?.workerRoute ? { route: run.workerRoute, role: "worker" as const }
+            : run?.routeId ? { route: run.routeId, role: "coordinator" as const } : undefined;
+          if (explicit && !explicitRoutePermitted(cfg, explicit.route, explicit.role)) {
+            lastReason = `The saved routing policy no longer includes ${explicit.route}.`;
+            return false;
+          }
+        }
+        if (!routeAllowed(cfg, routeId, editing)) {
+          lastReason = editing
+            ? `The saved policy does not permit ${routeId} to edit a worktree.`
+            : `The saved routing policy no longer permits ${routeId}.`;
+          return false;
+        }
+        if (!editing && (probes?.get(parsed.connector)?.canCoordinate === false || !isCoordinationAllowed(cfg, parsed.connector))) {
+          lastReason = `${parsed.connector} runs only with edit access in Honeycomb, so it cannot carry out a read-only assignment.`;
+          return false;
+        }
+        const budget = budgetBlocks(cfg, parsed.connector, parsed.model);
+        if (budget.blocked) {
+          lastReason = `The saved ${parsed.connector}/${parsed.model} budget is used up.`;
+          return false;
+        }
+        return true;
+      } : undefined;
+      const deadline = Date.now() + waitMs;
+      let claimed: ClaimResult | undefined;
+      do {
+        if (delegate && !hasCapacity()) {
+          return { workerId: worker.id, mode: "idle", claim: null, retryAfterMs: claimRetryAfterMs(cfg),
+            reason: "Honeycomb has no free execution slot right now." };
+        }
+        lastReason = undefined;
+        claimed = store.claim({
+          ownerId: access.ownerId, workerId: worker.id, workerKind: delegate ? "native" : "external",
+          projectId, leaseMs: delegate ? Math.max(cfg.leaseMs * 4, 5 * 60_000) : cfg.leaseMs,
+          ...(runId ? { runId } : {}), ...(eligible ? { eligible } : {}), ...(routeOverride ? { route: routeOverride } : {}),
+        });
+        if (claimed || Date.now() >= deadline) break;
+        await sleep(100);
+      } while (true);
+      if (!claimed) {
+        return { workerId: worker.id, mode: "idle", claim: null, retryAfterMs: claimRetryAfterMs(cfg),
+          ...(lastReason ? { reason: lastReason } : {}) };
+      }
+      if (!delegate) {
+        const view = await externalClaimView(worker.id, claimed);
+        return { workerId: worker.id, mode: "self", ...view };
+      }
+      const assignment = claimed.assignment;
+      const run = store.run(assignment.runId)!;
+      const connector = claimed.attempt.connector ?? assignment.connector ?? routeOverride?.connector;
+      const model = claimed.attempt.model ?? assignment.model ?? routeOverride?.model;
+      if (!connector || !model) {
+        store.submit({ attemptId: claimed.attempt.id, leaseToken: claimed.leaseToken, generation: claimed.attempt.generation,
+          outcome: "failed", summary: "The delegated assignment has no permitted route.", usage: { source: "native" } });
+        void advance(run.id);
+        return { workerId: worker.id, mode: "idle", claim: null, retryAfterMs: claimRetryAfterMs(cfg),
+          reason: "The assignment has no permitted route." };
+      }
+      if (run.status === "waiting") {
+        store.updateRun(run.id, { status: "running", waitingReason: undefined, reason: undefined });
+        store.insertEvent(run.id, "resumed", { text: "A worker delegated work to Honeycomb." });
+      }
+      dispatching.add(assignment.id);
+      store.insertEvent(run.id, "delegated", {
+        attemptId: claimed.attempt.id, assignmentId: assignment.id, workerId: worker.id,
+        generation: claimed.attempt.generation, connector, model,
+        text: `Worker “${worker.name}” delegated “${assignment.title}” to ${connector}/${model}.`,
+      });
+      await startNativeAttempt(run, assignment, { connector, model }, claimed, { delegatedBy: worker.id });
+      return {
+        workerId: worker.id, mode: "delegated", runId: run.id, assignmentId: assignment.id,
+        attemptId: claimed.attempt.id, route: `${connector}/${model}`, status: store.run(run.id)?.status ?? "running",
+      };
     },
 
     async claim(access: RunAccess, input: { runId?: string; projectId?: string; waitMs?: number; workerId?: string }): Promise<ClaimView> {
@@ -1043,50 +1321,7 @@ export function createRuntimeService(options: RuntimeServiceOptions) {
         await sleep(100);
       } while (true);
       if (!claimed) return { claim: null, retryAfterMs: claimRetryAfterMs(cfg) };
-      const run = store.run(claimed.assignment.runId)!;
-      if (run.status === "waiting") {
-        store.updateRun(run.id, { status: "running", waitingReason: undefined, reason: undefined });
-        store.insertEvent(run.id, "resumed", { text: "An external worker claimed work." });
-      }
-      let worktree: { id: string; path: string; branch: string; baseCommit: string } | undefined;
-      if (claimed.assignment.capabilities.includes("edit")) {
-        try {
-          const created = await worktrees.create(run.projectPath);
-          worktree = { id: created.id, path: created.path, branch: created.branch, baseCommit: created.baseCommit };
-          store.setAttemptWorktree(claimed.attempt.id, worktree);
-        } catch (error) {
-          const message = error instanceof Error ? error.message : String(error);
-          store.submit({ attemptId: claimed.attempt.id, leaseToken: claimed.leaseToken, generation: claimed.attempt.generation,
-            outcome: "failed", summary: `Could not create an isolated worktree: ${message}`, usage: { source: "reported-unverified" } });
-          void advance(run.id);
-          throw new Error(message);
-        }
-      }
-      store.insertEvent(run.id, "claimed", {
-        attemptId: claimed.attempt.id, assignmentId: claimed.assignment.id, workerId, generation: claimed.attempt.generation,
-        ...(worktree ? { worktreeId: worktree.id } : {}),
-        text: `An external worker claimed “${claimed.assignment.title}”.`,
-      });
-      return {
-        claim: {
-          runId: run.id,
-          assignmentId: claimed.assignment.id,
-          attemptId: claimed.attempt.id,
-          generation: claimed.attempt.generation,
-          leaseToken: claimed.leaseToken,
-          deadlineAt: claimed.attempt.deadlineAt,
-          workerId,
-          assignment: {
-            title: claimed.assignment.title, goal: claimed.assignment.goal, acceptance: claimed.assignment.acceptance,
-            capabilities: claimed.assignment.capabilities, dependsOn: claimed.assignment.dependsOn,
-            ...(claimed.assignment.connector ? { connector: claimed.assignment.connector } : {}),
-            ...(claimed.assignment.model ? { model: claimed.assignment.model } : {}),
-          },
-          context: { goal: run.goal, projectPath: run.projectPath, dependencyResults: claimed.dependencyResults },
-          ...(worktree ? { worktree } : {}),
-        },
-        retryAfterMs: claimRetryAfterMs(cfg),
-      };
+      return await externalClaimView(workerId, claimed);
     },
 
     checkpoint(access: RunAccess, input: { attemptId: string; leaseToken: string; generation: number; summary?: string; artifacts?: unknown }):

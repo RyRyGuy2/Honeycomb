@@ -51,6 +51,10 @@ It refuses to overwrite a file it cannot parse. If Freebuff previously imported 
 off state, setup removes `honeycomb` from `~/.agents/mcp-imported-off.json` so the CLI loads it.
 **Copy Freebuff config** copies the same JSON for pasting into Freebuff Desktop.
 
+The card also has **Default when a worker pulls work**. It sets the app default for `work_as_worker`:
+**Do the work in the calling session** (`self`) or **Delegate to the assignment's planned route**
+(`delegate`). The default is `self`. A call can choose a mode, and a worker can save its own default.
+
 The app does not start the MCP adapter for you. An MCP client starts the adapter over stdio. The
 adapter then starts or joins the runtime, which the desktop also starts at launch.
 
@@ -110,8 +114,8 @@ automate Freebuff and does not change the manual-handoff [Freebuff MCP decision]
 A long-running Freebuff session can stay open and call Honeycomb on later turns. The runtime
 outlives Freebuff: if Freebuff exits, accepted runs continue, and a new session can call `get_run`
 with `latest: true`. A Freebuff session can also use the external worker tools (`register_worker`,
-`claim_assignment` with `waitMs`, `checkpoint_assignment`, `submit_result`), but Honeycomb does
-not start, drive or loop Freebuff automatically. The Freebuff CLI has no documented headless
+`claim_assignment` with `waitMs`, `work_as_worker`, `checkpoint_assignment`, `submit_result`),
+but Honeycomb does not start, drive or loop Freebuff automatically. The Freebuff CLI has no documented headless
 worker mode, and a turn ends when Freebuff finishes or stops making progress; keeping a session
 open does not make it poll forever.
 
@@ -139,6 +143,7 @@ environment. Check `claude mcp add --help` for your installed version.
 | `get_worktree_diff` | Read the recorded changes for a finished editing attempt, including new files. |
 | `cancel_run` | Persist cancellation and stop native work. Saved worktrees stay. |
 | `register_worker` | Register an external session for one project and get a scoped worker token. |
+| `work_as_worker` | Register or reuse a worker and pull one assignment. It returns the claim for the caller (`self`), delegates it to a Honeycomb route (`delegated`), or returns idle with `retryAfterMs`. |
 | `claim_assignment` | Atomically claim one assignment with a lease and accept the criteria. |
 | `checkpoint_assignment` | Save progress or artifact references and renew the lease. |
 | `submit_result` | Report completion, failure or release with lease fencing. |
@@ -164,6 +169,35 @@ Rules that clients must follow:
   is kept as an artifact.
 - Do not put provider API keys or other secrets in tool arguments. The runtime refuses
   secret-looking fields by name.
+- `work_as_worker` registers a new worker when no `workerId` or worker credential is given, and
+  needs `projectId` for that. A worker credential reuses its own worker and needs no `projectId`.
+- Mode precedence for `work_as_worker`: per-call `mode`, then the worker `defaultMode`, then the
+  app default in **Settings → MCP server**, then `self`. A `route` with resolved mode `self` is
+  refused.
+- Route precedence for delegated work: per-call `route`, then the worker `defaultRoute`, then the
+  assignment's planned route. An explicit route must be in the saved worker order.
+- `defaultMode` and `defaultRoute` apply only when a new worker is registered. They are refused
+  with a reused worker or a worker credential.
+
+### Pull work as a worker
+
+`work_as_worker` is one call that registers or reuses an external worker, then claims one eligible
+assignment with a short optional `waitMs` (at most 5000).
+
+- With no `workerId` and an owner token, it registers a new worker for `projectId`. `name`,
+  `capabilities`, `defaultMode` and `defaultRoute` apply to that new worker. It returns no worker
+  token; later calls pass the returned `workerId`.
+- With a `workerId` or a worker credential, it reuses that worker. A worker credential always uses
+  its own worker and may omit `projectId`.
+- `self` returns `{ workerId, mode: "self", claim, retryAfterMs }`. Do the work and call
+  `checkpoint_assignment` and `submit_result` with the claim, as for `claim_assignment`.
+- `delegate` returns `{ workerId, mode: "delegated", runId, assignmentId, attemptId, route, status }`
+  at once. Honeycomb runs the assignment on a connector route with its native runner. The saved
+  policy, connector capability and budget are checked before the claim, so a refusal leaves no
+  lease. Follow the run with `get_run`; the attempt is native and records the worker ID.
+- `idle` returns `{ workerId, mode: "idle", claim: null, retryAfterMs, reason? }` when no work is
+  waiting, no execution slot is free, or the delegated route cannot run now. Use `retryAfterMs`;
+  do not poll without a delay.
 
 ### Delegate an edit from Codex
 
