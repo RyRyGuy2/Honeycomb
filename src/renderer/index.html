@@ -30,6 +30,12 @@
             <rect x="15" y="14.5" width="6" height="5" rx="1.2"/>
           </svg>
         </button>
+        <button type="button" data-view="documents" aria-label="Documents" aria-controls="documents-sidebar documents">
+          <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+            <path d="M7 3.5h7l4 4v13H7a2 2 0 0 1-2-2v-13a2 2 0 0 1 2-2Z"/>
+            <path d="M14 3.5v4h4M8.5 12h7m-7 4h5"/>
+          </svg>
+        </button>
         <button type="button" data-view="connectors" aria-label="Connectors" aria-controls="connectors-sidebar connectors">
           <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">
             <path d="M9 3.5v5m6-5v5m-9 0h12m-11 0v3a5 5 0 0 0 10 0v-3m-5 8v4"/>
@@ -111,6 +117,12 @@
       <aside id="usage-sidebar" class="sidebar-panel" aria-labelledby="usage-sidebar-title" hidden>
         <h2 id="usage-sidebar-title" class="sidebar-title">Usage tracker</h2>
         <p class="connector-note">Provider limits and your local budgets, by connector and model.</p>
+      </aside>
+      <aside id="documents-sidebar" class="sidebar-panel" aria-labelledby="documents-sidebar-title" hidden>
+        <h2 id="documents-sidebar-title" class="sidebar-title">Documents</h2>
+        <p id="documents-project-note" class="connector-note">Open a project in Chats to work with documents.</p>
+        <button type="button" id="documents-refresh" class="button sidebar-action">Refresh</button>
+        <p class="connector-note">Documents are ordinary Markdown files in the project’s Documents folder.</p>
       </aside>
     </div>
 
@@ -521,10 +533,84 @@
         <p id="factory-reset-status" class="chat-status" role="status"></p>
       </section>
     </main>
+    <main id="documents" class="documents-workspace" aria-label="Documents" hidden>
+      <aside class="document-tree-panel" aria-labelledby="documents-tree-title">
+        <div class="document-panel-header">
+          <h2 id="documents-tree-title" tabindex="-1">Documents</h2>
+          <button type="button" id="documents-refresh-tree" class="button button-small">Refresh</button>
+        </div>
+        <div class="document-tree-actions">
+          <button type="button" id="documents-new-folder" class="button button-small">+ Folder</button>
+          <button type="button" id="documents-new-document" class="button button-small">+ Document</button>
+          <button type="button" id="documents-rename" class="button button-small" disabled>Rename</button>
+          <button type="button" id="documents-move" class="button button-small" disabled>Move</button>
+          <button type="button" id="documents-delete" class="button button-small" disabled>Delete</button>
+        </div>
+        <div id="document-tree" class="document-tree" role="tree" aria-label="Document folders and documents"></div>
+        <p id="documents-tree-status" class="connector-note" role="status"></p>
+      </aside>
+      <section class="document-editor-panel" aria-labelledby="document-editor-title">
+        <div class="document-toolbar">
+          <h2 id="document-editor-title">No document open</h2>
+          <span id="document-save-state" class="document-save-state" role="status">No document</span>
+          <button type="button" id="document-save" class="button button-small button-primary" disabled>Save</button>
+          <button type="button" id="document-preview-toggle" class="button button-small" aria-pressed="false" disabled>Preview</button>
+          <label class="visually-hidden" for="documents-search">Search documents</label>
+          <input id="documents-search" class="connector-input document-search-input" type="search" maxlength="200" placeholder="Search documents" autocomplete="off">
+        </div>
+        <p id="document-path" class="connector-note"></p>
+        <div id="document-banner" class="document-banner" hidden></div>
+        <div id="document-search-results" class="document-search-results" hidden></div>
+        <div class="document-editor-body">
+          <textarea id="document-editor" class="document-editor" aria-label="Markdown source" spellcheck="false" hidden></textarea>
+          <div id="document-preview" class="markdown document-preview" hidden></div>
+        </div>
+      </section>
+      <aside class="document-chat-panel" aria-labelledby="document-chat-title">
+        <h2 id="document-chat-title">Document chat</h2>
+        <label class="model-field" for="document-chat-provider">Chat connection
+          <select id="document-chat-provider" class="connector-input" disabled></select>
+        </label>
+        <p id="document-chat-note" class="connector-note">Open a document to ask a saved chat connection for an edit.</p>
+        <div id="document-chat-transcript" class="document-chat-transcript" aria-live="polite"></div>
+        <div id="document-chat-proposal" class="document-chat-proposal" hidden></div>
+        <form id="document-chat-form">
+          <label class="visually-hidden" for="document-chat-message">Message for the document chat</label>
+          <textarea id="document-chat-message" class="workflow-input" rows="3" maxlength="4000" placeholder="Ask for an edit to this document…" disabled></textarea>
+          <div class="workflow-actions">
+            <button type="submit" id="document-chat-send" class="button button-primary" disabled>Send</button>
+            <button type="button" id="document-chat-undo" class="button" disabled>Undo last apply</button>
+          </div>
+          <p id="document-chat-status" class="chat-status" role="status"></p>
+        </form>
+      </aside>
+    </main>
+    <dialog id="document-name-dialog" class="apply-dialog document-dialog" aria-labelledby="document-dialog-title">
+      <h2 id="document-dialog-title">New folder</h2>
+      <label class="model-field" for="document-dialog-input"><span id="document-dialog-label">Name</span>
+        <input id="document-dialog-input" class="connector-input" maxlength="100" required autocomplete="off">
+      </label>
+      <p id="document-dialog-status" class="diff-note" role="status"></p>
+      <div class="workflow-actions">
+        <button type="button" id="document-dialog-cancel" class="button">Cancel</button>
+        <button type="button" id="document-dialog-confirm" class="button button-primary">Create</button>
+      </div>
+    </dialog>
+    <dialog id="document-move-dialog" class="apply-dialog document-dialog" aria-labelledby="document-move-title">
+      <h2 id="document-move-title">Move item</h2>
+      <label class="model-field" for="document-move-target">Destination folder
+        <select id="document-move-target" class="connector-input"></select>
+      </label>
+      <p id="document-move-status" class="diff-note" role="status"></p>
+      <div class="workflow-actions">
+        <button type="button" id="document-move-cancel" class="button">Cancel</button>
+        <button type="button" id="document-move-confirm" class="button button-primary">Move</button>
+      </div>
+    </dialog>
     <dialog id="continue-dialog" class="apply-dialog continue-dialog" aria-labelledby="continue-title">
       <h2 id="continue-title">Continue with another connector</h2>
       <p id="continue-source" class="diff-meta"></p>
-      <div class="workflow-field-row">
+      <div id="continue-fields" class="workflow-field-row">
         <label class="model-field">Connector
           <select id="continue-provider" class="connector-input"></select>
         </label>

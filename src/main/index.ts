@@ -7,7 +7,7 @@ import { claude, claudeModelCatalog, parseClaudeModel } from "../providers/claud
 import { listCodexModels } from "../providers/codex-models.js";
 import { parseCodexModel } from "../providers/codex.js";
 import { WEB_COPILOT_ID, WEB_COPILOT_NAME, WEB_COPILOT_PARTITION, createCopilotWeb } from "../providers/copilot-web.js";
-import { listHttpChatModels, streamHttpChat } from "../providers/http-chat.js";
+import { listHttpChatModels, streamHttpChat, type ChatMessage } from "../providers/http-chat.js";
 import { checkProvider, configureManagedConnectorPaths, inspectProviders, providerEnvironment, providers, resolveExecutable } from "../providers/index.js";
 import { createConnectorSetup } from "../service/connector-setup.js";
 import { zoomShortcut } from "./zoom.js";
@@ -20,6 +20,8 @@ import { createChatProfileStore, parseChatModel } from "../service/chat-profiles
 import { createAgentGraphStore, migrateSavedWorkflows } from "../service/agent-graphs.js";
 import { createAgentGraphExecutions } from "../service/agent-graph-execution.js";
 import { createCheckpointStore } from "../service/checkpoints.js";
+import { createDocumentStore } from "../service/document-store.js";
+import { createDocumentChat } from "../service/document-chat.js";
 import { applyFactoryReset, requestFactoryReset } from "../service/factory-reset.js";
 import { runProcess } from "../service/process.js";
 import { FREEBUFF_EXPORT_PATTERN, configureManagedFreebuff, findFreebuffCommand, findFreebuffTerminal, findFreebuffTranscript, openFreebuffTerminal, readFreebuffTranscript, readSavedFreebuffExchange, readSavedFreebuffExchanges } from "../service/freebuff.js";
@@ -54,7 +56,7 @@ import { createWorktreeManager, samePath } from "../service/worktree.js";
 import { parseAgentRunSettings, validateAgentRunSettings } from "../shared/agent-runs.js";
 import { builtinGraphs } from "../shared/agent-graph.js";
 import { parseCommitSettings } from "../shared/commit-attribution.js";
-import type { CliProviderId, FreebuffContext, GraphChange, IpcCalls, ProjectFolder, Run, SmartRunRequest, SmartSettings, WorkflowChange, WorkflowDefinition, WorkspaceMode } from "../shared/contracts.js";
+import type { CliProviderId, Connector, ConnectorTestResult, DocumentChangeEvent, FreebuffContext, GraphChange, IpcCalls, ProjectFolder, Run, SmartRunRequest, SmartSettings, WorkflowChange, WorkflowDefinition, WorkspaceMode } from "../shared/contracts.js";
 import { CLI_PROVIDER_IDS } from "../shared/contracts.js";
 import { isFreeAgentId, isEditOnlyAgent } from "../shared/free-agents.js";
 import { listFreeAgentModels } from "../providers/free-agent-models.js";
@@ -81,9 +83,11 @@ const RENDERER_ASSETS = new Map<string, readonly [filename: string, contentType:
   ["/graph-layout-persistence.js", ["graph-layout-persistence.js", "text/javascript"]],
   ["/agent-graph-view.js", ["agent-graph-view.js", "text/javascript"]],
   ["/runtime-view.js", ["runtime-view.js", "text/javascript"]],
+  ["/documents-view.js", ["documents-view.js", "text/javascript"]],
   ["/xterm.js", ["xterm.js", "text/javascript"]],
   ["/xterm.css", ["xterm.css", "text/css"]],
   ["/shared/connectors.js", ["../shared/connectors.js", "text/javascript"]],
+  ["/shared/connector-roles.js", ["../shared/connector-roles.js", "text/javascript"]],
   ["/shared/conversations.js", ["../shared/conversations.js", "text/javascript"]],
   ["/shared/chat-presets.js", ["../shared/chat-presets.js", "text/javascript"]],
   ["/shared/editing.js", ["../shared/editing.js", "text/javascript"]],
@@ -97,6 +101,7 @@ const RENDERER_ASSETS = new Map<string, readonly [filename: string, contentType:
   ["/shared/graph-capabilities.js", ["../shared/graph-capabilities.js", "text/javascript"]],
   ["/shared/graph-replay.js", ["../shared/graph-replay.js", "text/javascript"]],
   ["/shared/agent-runs.js", ["../shared/agent-runs.js", "text/javascript"]],
+  ["/shared/documents.js", ["../shared/documents.js", "text/javascript"]],
   ["/shared/provider-usage.js", ["../shared/provider-usage.js", "text/javascript"]],
   ["/shared/free-agents.js", ["../shared/free-agents.js", "text/javascript"]],
   ["/shared/junie-output.js", ["../shared/junie-output.js", "text/javascript"]],
@@ -128,6 +133,8 @@ const readOnlyCalls = new Set<keyof IpcCalls>([
   "read-workflow-graph-layout", "list-graph-executions", "read-graph-execution",
   "smart-settings", "commit-settings", "agent-run-settings", "connector-quotas", "connector-setup-info", "usage-history",
   "runtime-run", "runtime-list", "mcp-setup-status", "usage-plan",
+  "documents-list-tree", "documents-read-overview", "documents-read", "documents-search",
+  "document-chat-history", "document-chat-pending",
 ]);
 let kiloFreeOnly = true;
 const selectedModels = Object.fromEntries(CLI_PROVIDER_IDS.map((id) => [id, ""])) as Record<CliProviderId, string>;
@@ -942,6 +949,63 @@ const connectorSetup = createConnectorSetup({
   resolveEnvironment: (id) => isCliProvider(id) ? providerEnvironment(providers.get(id)) : providerEnvironment(),
 });
 
+const documentStores = new Map<string, ReturnType<typeof createDocumentStore>>();
+const documentChats = new Map<string, ReturnType<typeof createDocumentChat>>();
+
+function requireDocumentProject(projectPath: unknown) {
+  if (!folder || typeof projectPath !== "string" || !samePath(projectPath, folder.path)) {
+    throw new Error("Choose a project in Chats before working with its documents.");
+  }
+  return folder.path;
+}
+
+function documentStoreFor(projectPath: string) {
+  let store = documentStores.get(projectPath);
+  if (!store) {
+    store = createDocumentStore(projectPath);
+    documentStores.set(projectPath, store);
+  }
+  return store;
+}
+
+function documentChatFor(projectPath: string) {
+  let chat = documentChats.get(projectPath);
+  if (!chat) {
+    const store = documentStoreFor(projectPath);
+    chat = createDocumentChat({
+      store,
+      send: async ({ providerId, messages, signal }) => {
+        const profile = chatProfiles.find(providerId);
+        if (!profile) throw new Error("Choose a saved chat connection in Connectors before using document chat.");
+        const model = profile.model || profile.manualModel || "";
+        if (!model) throw new Error("Choose a model for this chat connection in Connectors before using it for documents.");
+        const connection = chatProfiles.connection(profile.id);
+        let text = "";
+        const deadline = AbortSignal.any([signal, connectorAbort.signal, AbortSignal.timeout(180_000)]);
+        await streamHttpChat(connection, model, messages as ChatMessage[], deadline, (event) => {
+          if (event.type === "delta") text += event.text;
+          else if (event.type === "message") text = event.text;
+        });
+        return text;
+      },
+    });
+    documentChats.set(projectPath, chat);
+  }
+  return chat;
+}
+
+function documentRequest(request: unknown) {
+  const record = asRecord(request);
+  if (!record) throw new Error("Invalid document request.");
+  return record;
+}
+
+function documentString(record: Record<string, unknown>, key: string) {
+  const value = record[key];
+  if (typeof value !== "string") throw new Error("Invalid document request.");
+  return value;
+}
+
 function registerHandlers() {
   handle("connector-setup-info", (id) => connectorSetup.info(id));
   handle("open-connector-setup", (request) => connectorSetup.open(request as Parameters<typeof connectorSetup.open>[0]));
@@ -1092,6 +1156,100 @@ function registerHandlers() {
   handle("copilot-reply", (request) => {
     const { runId, text } = asRecord(request) ?? {};
     copilot.reply(runId, text);
+  });
+  const notifyDocumentChanged = (projectPath: string, path: string, reason: DocumentChangeEvent["reason"]) => {
+    send("honeycomb:document-changed", { projectPath, path, reason } satisfies DocumentChangeEvent);
+  };
+  handle("documents-list-tree", (projectPath) => documentStoreFor(requireDocumentProject(projectPath)).listTree());
+  handle("documents-read-overview", (request) => {
+    const payload = documentRequest(request);
+    return documentStoreFor(requireDocumentProject(payload.projectPath)).readOverview(documentString(payload, "folderPath"));
+  });
+  handle("documents-read", (request) => {
+    const payload = documentRequest(request);
+    return documentStoreFor(requireDocumentProject(payload.projectPath)).read(documentString(payload, "path"));
+  });
+  handle("documents-write", async (request) => {
+    const payload = documentRequest(request);
+    const projectPath = requireDocumentProject(payload.projectPath);
+    const path = documentString(payload, "path");
+    if (typeof payload.value !== "string") throw new Error("Enter the document text.");
+    const expectMtimeMs = payload.expectMtimeMs;
+    if (expectMtimeMs !== undefined && typeof expectMtimeMs !== "number") throw new Error("Invalid document version.");
+    const content = await documentStoreFor(projectPath).write(path, payload.value, expectMtimeMs);
+    notifyDocumentChanged(projectPath, content.path, "saved");
+    return content;
+  });
+  handle("documents-create-folder", (request) => {
+    const payload = documentRequest(request);
+    return documentStoreFor(requireDocumentProject(payload.projectPath)).createFolder(documentString(payload, "parentPath"), payload.name);
+  });
+  handle("documents-create-document", (request) => {
+    const payload = documentRequest(request);
+    return documentStoreFor(requireDocumentProject(payload.projectPath)).createDocument(documentString(payload, "parentPath"), payload.name);
+  });
+  handle("documents-rename", (request) => {
+    const payload = documentRequest(request);
+    return documentStoreFor(requireDocumentProject(payload.projectPath)).rename(documentString(payload, "path"), payload.newName);
+  });
+  handle("documents-move", (request) => {
+    const payload = documentRequest(request);
+    return documentStoreFor(requireDocumentProject(payload.projectPath)).move(documentString(payload, "path"), documentString(payload, "targetParentPath"));
+  });
+  handle("documents-delete", async (request) => {
+    const payload = documentRequest(request);
+    const projectPath = requireDocumentProject(payload.projectPath);
+    await documentStoreFor(projectPath).delete(documentString(payload, "path"));
+  });
+  handle("documents-refresh-overview", async (request) => {
+    const payload = documentRequest(request);
+    const projectPath = requireDocumentProject(payload.projectPath);
+    const content = await documentStoreFor(projectPath).refreshOverview(documentString(payload, "folderPath"));
+    notifyDocumentChanged(projectPath, content.path, "saved");
+    return content;
+  });
+  handle("documents-search", (request) => {
+    const payload = documentRequest(request);
+    return documentStoreFor(requireDocumentProject(payload.projectPath)).search(payload.query);
+  });
+  handle("document-chat-send", (request) => {
+    const payload = documentRequest(request);
+    const projectPath = requireDocumentProject(payload.projectPath);
+    return documentChatFor(projectPath).send({
+      documentPath: documentString(payload, "documentPath"), providerId: documentString(payload, "providerId"),
+      message: documentString(payload, "message"),
+    });
+  });
+  handle("document-chat-apply", async (request) => {
+    const payload = documentRequest(request);
+    const projectPath = requireDocumentProject(payload.projectPath);
+    const content = await documentChatFor(projectPath).apply({
+      documentPath: documentString(payload, "documentPath"), changeId: documentString(payload, "changeId"),
+    });
+    notifyDocumentChanged(projectPath, content.path, "applied");
+    return content;
+  });
+  handle("document-chat-discard", (request) => {
+    const payload = documentRequest(request);
+    const projectPath = requireDocumentProject(payload.projectPath);
+    documentChatFor(projectPath).discard({
+      documentPath: documentString(payload, "documentPath"), changeId: documentString(payload, "changeId"),
+    });
+  });
+  handle("document-chat-undo", async (request) => {
+    const payload = documentRequest(request);
+    const projectPath = requireDocumentProject(payload.projectPath);
+    const content = await documentChatFor(projectPath).undo({ documentPath: documentString(payload, "documentPath") });
+    notifyDocumentChanged(projectPath, content.path, "undo");
+    return content;
+  });
+  handle("document-chat-history", (request) => {
+    const payload = documentRequest(request);
+    return documentChatFor(requireDocumentProject(payload.projectPath)).history(documentString(payload, "documentPath"));
+  });
+  handle("document-chat-pending", (request) => {
+    const payload = documentRequest(request);
+    return documentChatFor(requireDocumentProject(payload.projectPath)).pending(documentString(payload, "documentPath"));
   });
   handle("sign-in-copilot-web", () => trackConnectorJob(copilotWeb.signIn(connectorAbort.signal)));
   handle("install-opencode", installOpenCode);

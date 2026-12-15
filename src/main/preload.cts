@@ -1,6 +1,6 @@
 import electron = require("electron");
 import type { IpcRendererEvent } from "electron";
-import type { ConnectorSetupEvent, FreebuffTerminalEvent, GraphChange, HoneycombApi, IpcCalls, Run, WorkflowChange } from "../shared/contracts.js" with { "resolution-mode": "import" };
+import type { ConnectorSetupEvent, DocumentChangeEvent, FreebuffTerminalEvent, GraphChange, HoneycombApi, IpcCalls, Run, WorkflowChange } from "../shared/contracts.js" with { "resolution-mode": "import" };
 
 const { contextBridge, ipcRenderer } = electron;
 
@@ -132,6 +132,28 @@ const api: HoneycombApi = {
   mcpSetupStatus: () => invoke("mcp-setup-status"),
   setupCodexMcp: () => invoke("mcp-setup-codex"),
   copyMcpSetupCommand: () => invoke("copy-mcp-setup-command"),
+  listDocumentTree: (projectPath) => invoke("documents-list-tree", projectPath),
+  readDocumentOverview: (request) => invoke("documents-read-overview", request),
+  readDocument: (request) => invoke("documents-read", request),
+  writeDocument: (request) => invoke("documents-write", request),
+  createDocumentFolder: (request) => invoke("documents-create-folder", request),
+  createDocumentFile: (request) => invoke("documents-create-document", request),
+  renameDocument: (request) => invoke("documents-rename", request),
+  moveDocument: (request) => invoke("documents-move", request),
+  deleteDocument: (request) => invoke("documents-delete", request),
+  refreshDocumentOverview: (request) => invoke("documents-refresh-overview", request),
+  searchDocuments: (request) => invoke("documents-search", request),
+  sendDocumentChat: (request) => invoke("document-chat-send", request),
+  applyDocumentChat: (request) => invoke("document-chat-apply", request),
+  discardDocumentChat: (request) => invoke("document-chat-discard", request),
+  undoDocumentChat: (request) => invoke("document-chat-undo", request),
+  documentChatHistory: (request) => invoke("document-chat-history", request),
+  documentChatPending: (request) => invoke("document-chat-pending", request),
+  onDocumentChanged(callback) {
+    const listener = (_event: IpcRendererEvent, event: DocumentChangeEvent) => callback(event);
+    ipcRenderer.on("honeycomb:document-changed", listener);
+    return () => ipcRenderer.removeListener("honeycomb:document-changed", listener);
+  },
   onRuntimeRun(callback) {
     const listener = (_event: IpcRendererEvent, value: { runId: string }) => callback(value);
     ipcRenderer.on("honeycomb:runtime-run", listener);

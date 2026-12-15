@@ -23,6 +23,7 @@ import { createWorkflowGraphView } from "./workflow-graph.js";
 import { createGraphLayoutPersistence } from "./graph-layout-persistence.js";
 import { createAgentGraphView } from "./agent-graph-view.js";
 import { initRuntimeView } from "./runtime-view.js";
+import { createDocumentsView } from "./documents-view.js";
 import { workflowGraph } from "../shared/workflow-graph.js";
 import type { WorkflowGraphNode } from "../shared/workflow-graph.js";
 import { graphTemplate } from "../shared/agent-graph.js";
@@ -227,6 +228,7 @@ const smartUi = createSmartUi(api, { connectors: () => connectors, runs: () => r
 let smartSelected = true;
 let selectedChatWorkflowId: string | undefined;
 let workflowView: WorkflowView = { kind: "solo" };
+let documentsView: ReturnType<typeof createDocumentsView> | undefined;
 let graphViewer: { key: string; view: ReturnType<typeof createWorkflowGraphView>; persistence: ReturnType<typeof createGraphLayoutPersistence> } | undefined;
 let agentGraphViewer: { key: string; view: ReturnType<typeof createAgentGraphView> } | undefined;
 let agentGraphs: StoredGraph<GraphDefinition>[] = [];
@@ -292,6 +294,7 @@ function showView(name: string) {
   }
   if (name === "workflows") renderWorkflows();
   if (name === "usage") smartUi.openSettings();
+  if (name === "documents") documentsView?.open();
   if (name === "settings") {
     smartUi.openSettings();
     loadCommitSettings();
@@ -4975,3 +4978,4 @@ api.getState().then((state) => {
 
 // Deep links and notifications open the runtime's canonical run here.
 initRuntimeView(api);
+documentsView = createDocumentsView(api, { projectPath: () => folder?.path });

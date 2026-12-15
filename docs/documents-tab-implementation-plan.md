@@ -1,6 +1,6 @@
 # Honeycomb Documents Tab — implementation plan
 
-**Status:** Ready to implement.  
+**Status:** Implemented on dev, 15 December 2026 (automated tests pass; fixture desktop visual smoke passed; live document chat and apply still open).  
 **Scope:** v1 document workspace per Honeycomb project: nested folders and `.md` documents, a per-folder `overview.md`, a three-panel view (folder tree, document editor, document chat), manual edit/save with dirty-state and external-change protection, document-scoped search, and chat-assisted editing with existing chat providers. Deferred: images, rich document formats, real-time collaboration, automatic coding workflows.
 
 ## 1. Feature summary
