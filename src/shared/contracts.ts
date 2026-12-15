@@ -51,6 +51,18 @@ export interface Connector {
   editOnly?: boolean;
 }
 
+export type ConnectorTestStatus = "passed" | "failed" | "skipped";
+
+export interface ConnectorTestResult {
+  id: ProviderId;
+  name: string;
+  status: ConnectorTestStatus;
+  mode?: "chat" | "review" | "edit";
+  durationMs?: number;
+  message?: string;
+  reply?: string;
+}
+
 export type ChatPresetId = "ollama" | "freellmapi" | "lm-studio" | "openrouter" | "gemini" | "llama-cpp" | "vllm" | "custom";
 
 export interface ChatProfile {
@@ -90,6 +102,67 @@ export interface ModelSelection {
 export interface ProjectFolder {
   name: string;
   path: string;
+}
+
+export type DocumentNodeType = "folder" | "document";
+
+export interface DocumentFolder {
+  type: "folder";
+  name: string;
+  /** Absolute path under the project's Documents folder. */
+  path: string;
+  children: DocumentNode[];
+  overviewMissing?: boolean;
+  overviewStale?: boolean;
+}
+
+export interface DocumentFile {
+  type: "document";
+  name: string;
+  path: string;
+  size: number;
+  mtimeMs: number;
+}
+
+export type DocumentNode = DocumentFolder | DocumentFile;
+
+export interface DocumentContent {
+  path: string;
+  value: string;
+  mtimeMs: number;
+  dirty: boolean;
+}
+
+export interface ProposedDocumentChange {
+  changeId: string;
+  documentPath: string;
+  baseValue: string;
+  proposedValue: string;
+  diff?: string;
+  at: string;
+}
+
+export interface SearchResult {
+  path: string;
+  name: string;
+  snippet: string;
+}
+
+export interface DocumentChatTurn {
+  role: "user" | "provider";
+  text: string;
+  at: string;
+}
+
+export interface DocumentChatReply {
+  text: string;
+  proposedChange?: ProposedDocumentChange;
+}
+
+export interface DocumentChangeEvent {
+  projectPath: string;
+  path: string;
+  reason: "saved" | "applied" | "undo";
 }
 
 export interface RunUsage {
@@ -208,6 +281,8 @@ export interface Run {
   mode?: WorkspaceMode;
   /** True when this turn was asked to edit inside an isolated Git worktree. */
   edit?: boolean;
+  /** True for a connector smoke test shown as a chat and kept out of saved history. */
+  connectorTest?: true;
   worktree?: RunWorktree;
   diff?: RunDiff;
   /** The workflow run that started this turn, when it came from a workflow step. */
@@ -244,6 +319,8 @@ export interface StartRunRequest {
   model?: string;
   /** Request an edit in a dedicated Git worktree instead of a read-only review. */
   edit?: boolean;
+  /** Start a visible connector smoke test. It uses a short prompt and no worktree. */
+  connectorTest?: true;
   /** Workflow steps run in an existing worktree instead of creating one. */
   worktreeId?: string;
   /** Set for turns started by a workflow step. */
@@ -260,7 +337,8 @@ export interface StartRunRequest {
 
 export interface ResumeCheckpointRequest {
   checkpointId: string;
-  providerId: CliProviderId;
+  /** Required for a standalone checkpoint; ignored for a continuous job checkpoint. */
+  providerId?: CliProviderId;
   model: string;
   effort: string;
   brief: string;
@@ -678,6 +756,7 @@ export interface IpcCalls {
   "save-chat-profile": (profile: SaveChatProfile) => ChatProfile;
   "remove-chat-profile": (id: ChatProfileId) => void;
   "test-chat-profile": (selection: { id: ChatProfileId; model: string }) => void;
+  "test-connectors": () => ConnectorTestResult[];
   "copilot-handoff": (runId: string) => void;
   "copilot-reply": (request: { runId: string; text: string }) => void;
   "sign-in-copilot-web": () => void;
@@ -736,6 +815,7 @@ export interface IpcCalls {
   "start-workflow": (id: string) => string;
   "run-workflow-command": (request: { argument: string; projectPath?: string }) => string;
   "stop-workflow": (runId: string) => void;
+  "continue-workflow": (request: { runId: string; providerId: WorkflowProviderId; model?: string; effort?: string }) => void;
   "workflow-decision": (request: WorkflowDecisionRequest) => void;
   "open-workflow-freebuff": (request: { runId: string; stepId: string }) => string;
   "copy-workflow-freebuff": (request: { runId: string; stepId: string }) => void;
@@ -773,6 +853,23 @@ export interface IpcCalls {
   "mcp-setup-status": () => import("./mcp-setup.js").McpSetupStatus;
   "mcp-setup-codex": () => import("./mcp-setup.js").McpSetupStatus;
   "copy-mcp-setup-command": () => void;
+  "documents-list-tree": (projectPath: string) => DocumentNode[];
+  "documents-read-overview": (request: { projectPath: string; folderPath: string }) => DocumentContent;
+  "documents-read": (request: { projectPath: string; path: string }) => DocumentContent;
+  "documents-write": (request: { projectPath: string; path: string; value: string; expectMtimeMs?: number }) => DocumentContent;
+  "documents-create-folder": (request: { projectPath: string; parentPath: string; name: string }) => DocumentFolder;
+  "documents-create-document": (request: { projectPath: string; parentPath: string; name: string }) => DocumentFile;
+  "documents-rename": (request: { projectPath: string; path: string; newName: string }) => DocumentNode;
+  "documents-move": (request: { projectPath: string; path: string; targetParentPath: string }) => DocumentNode;
+  "documents-delete": (request: { projectPath: string; path: string }) => void;
+  "documents-refresh-overview": (request: { projectPath: string; folderPath: string }) => DocumentContent;
+  "documents-search": (request: { projectPath: string; query: string }) => SearchResult[];
+  "document-chat-send": (request: { projectPath: string; documentPath: string; providerId: string; message: string }) => DocumentChatReply;
+  "document-chat-apply": (request: { projectPath: string; documentPath: string; changeId: string }) => DocumentContent;
+  "document-chat-discard": (request: { projectPath: string; documentPath: string; changeId: string }) => void;
+  "document-chat-undo": (request: { projectPath: string; documentPath: string }) => DocumentContent;
+  "document-chat-history": (request: { projectPath: string; documentPath: string }) => DocumentChatTurn[];
+  "document-chat-pending": (request: { projectPath: string; documentPath: string }) => ProposedDocumentChange[];
 }
 
 type Invoke<Channel extends keyof IpcCalls> =
@@ -799,6 +896,7 @@ export interface HoneycombApi {
   saveChatProfile: Invoke<"save-chat-profile">;
   removeChatProfile: Invoke<"remove-chat-profile">;
   testChatProfile: Invoke<"test-chat-profile">;
+  testConnectors: Invoke<"test-connectors">;
   copilotHandoff: Invoke<"copilot-handoff">;
   copilotReply: Invoke<"copilot-reply">;
   signInCopilotWeb: Invoke<"sign-in-copilot-web">;
@@ -859,6 +957,7 @@ export interface HoneycombApi {
   startWorkflow: Invoke<"start-workflow">;
   runWorkflowCommand: Invoke<"run-workflow-command">;
   stopWorkflow: Invoke<"stop-workflow">;
+  continueWorkflow: Invoke<"continue-workflow">;
   decideWorkflow: Invoke<"workflow-decision">;
   openWorkflowFreebuff: Invoke<"open-workflow-freebuff">;
   copyWorkflowFreebuff: Invoke<"copy-workflow-freebuff">;
@@ -895,6 +994,24 @@ export interface HoneycombApi {
   mcpSetupStatus: Invoke<"mcp-setup-status">;
   setupCodexMcp: Invoke<"mcp-setup-codex">;
   copyMcpSetupCommand: Invoke<"copy-mcp-setup-command">;
+  listDocumentTree: Invoke<"documents-list-tree">;
+  readDocumentOverview: Invoke<"documents-read-overview">;
+  readDocument: Invoke<"documents-read">;
+  writeDocument: Invoke<"documents-write">;
+  createDocumentFolder: Invoke<"documents-create-folder">;
+  createDocumentFile: Invoke<"documents-create-document">;
+  renameDocument: Invoke<"documents-rename">;
+  moveDocument: Invoke<"documents-move">;
+  deleteDocument: Invoke<"documents-delete">;
+  refreshDocumentOverview: Invoke<"documents-refresh-overview">;
+  searchDocuments: Invoke<"documents-search">;
+  sendDocumentChat: Invoke<"document-chat-send">;
+  applyDocumentChat: Invoke<"document-chat-apply">;
+  discardDocumentChat: Invoke<"document-chat-discard">;
+  undoDocumentChat: Invoke<"document-chat-undo">;
+  documentChatHistory: Invoke<"document-chat-history">;
+  documentChatPending: Invoke<"document-chat-pending">;
+  onDocumentChanged(callback: (event: DocumentChangeEvent) => void): () => void;
   onRuntimeRun(callback: (event: { runId: string }) => void): () => void;
   onFreebuffTerminal(callback: (event: FreebuffTerminalEvent) => void): () => void;
   onRunChanged(callback: (run: Run) => void): () => void;
