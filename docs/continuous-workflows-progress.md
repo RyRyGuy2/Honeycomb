@@ -18,18 +18,18 @@ Baseline: dev at b15a642. This ledger records what is implemented in the continu
    - Quota/timeout handoffs pause the job at a safe boundary and keep the partial worktree; choosing a route continues the same milestone.
    - A deliberate reply to a budget pause extends the bounded budget (attempts, time, tokens, cost) without resetting progress. Unknown cost/token reports park the job rather than counting as zero; the owner can accept a best-effort guard by replying.
 5. **Controls.** The Smart composer has an explicit "Continue across milestones" opt-in with acceptance criteria, optional ordered milestones and a worker attempt budget. The run outline and waiting panel show goal, acceptance, milestone states and attempts, evidence, current step, budget remaining, waiting reason and stop reason. Stop parks the job with a reason; provider selection and safe retry use the existing picker/resume paths.
-6. **Tests.** `test/continuous-workflow.test.mjs` uses a fake provider to cover milestone review, premature finish, provider-limit rotation, restart recovery without replay, attempt budget exhaustion plus deliberate continuation, unknown cost, failed review then revision, repeated-task detection and stop isolation.
+   6. **Tests.** `test/continuous-workflow.test.mjs` uses a fake provider to cover milestone review, premature finish, provider-limit rotation, restart recovery without replay, attempt budget exhaustion plus deliberate continuation, unknown cost, failed review then revision, repeated-task detection and stop isolation.
+   7. **Checkpoint export and resume (15 December 2026).** Continuous jobs now create versioned `Checkpoint` records with milestone state, evidence, attempts, budget and handoff packet. Main saves a continuous checkpoint on each non-running transition; checkpoint history offers export (`.md` and `.json`), import and resume. Resume validates project and local worktree, restores milestone state without replaying completed milestones, and starts only after a deliberate resume. `test/continuous-checkpoint.test.mjs` and `test/continuous-adopt.test.mjs` cover export redaction, bounded validation, cross-machine refusal, store round-trip, adoption without launch and resume.
 
 ## Checks run
 
-- `npm run build` (tsc + renderer asset copy): passed.
-- `npx tsc --noEmit`: passed.
-- `node --test` (full suite): 279 tests passed (includes the 10 continuous scenarios).
+- 15 December 2026: `npm run typecheck`, `npm run build` and `node --test` passed; 500 tests passed in total. `test/continuous-checkpoint.test.mjs`, `test/continuous-adopt.test.mjs` and the related workflow tests passed.
+- Earlier record: `node --test` full suite: 279 tests passed (includes the 10 continuous scenarios).
 - Desktop UI and a live provider smoke test were **not** run in this environment.
 
 ## Known limitations / next tasks
 
-- Checkpoint export/resume is still wired only for standalone runs. Continuous jobs recover from the versioned Smart run store; they do not create or resume `Checkpoint` records.
-- Saved (non-Smart) workflows still fail at a step on quota exhaustion; the continuous quota handoff exists only in the Smart path. Wiring the same safe parking and approved-replacement flow into `workflow-runner.ts` remains.
-- The continuous UI was typechecked and served through the renderer resource test, but was not inspected visually in Electron.
+- The continuous job checkpoint resume dialog and workflow run view were typechecked and have automated coverage, but were not inspected visually in Electron.
+- A live continuous job using a real connector and worktree has not been run.
+- The old UI and live-smoke gap in [live-verification.md](./live-verification.md) remains open.
 - `docs/bootstrap-progress.md` and older honeycomb branches predate this slice; porting any of their edits still requires a fresh diff against current dev.

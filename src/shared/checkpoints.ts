@@ -1,5 +1,6 @@
-import type { Run, RunContinuation, RunWorktree } from "./contracts.js";
+import type { ContinuousJob, Run, RunContinuation, RunWorktree, WorkflowRun } from "./contracts.js";
 import type { ContinuationSource } from "./continuation.js";
+import { normalizeContinuousJob } from "./continuous.js";
 
 export const CHECKPOINT_VERSION = 1 as const;
 export const CHECKPOINT_KIND = "honeycomb-checkpoint" as const;
@@ -55,6 +56,8 @@ export interface Checkpoint {
   /** A limit that was still ahead when the task ran, recorded before it was hit. */
   quotaRisk?: CheckpointQuotaRisk;
   continuation?: RunContinuation;
+  /** Versioned continuous job state, including milestone status, for resumable continuous jobs. */
+  continuous?: ContinuousJob;
 }
 
 export interface CheckpointQuotaRisk {
@@ -138,6 +141,87 @@ export function checkpointFromRun(run: Run, goal: string, now = new Date().toISO
   };
 }
 
+function pathKey(path: string) {
+  return path.replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase();
+}
+
+/** Records the provider limit that paused a continuous job, if one is in its saved evidence. */
+function continuousQuotaMessage(job: ContinuousJob): string | undefined {
+  const reasons = [
+    ...job.blockers.map((entry) => entry.reason),
+    ...(job.waitingReason ? [job.waitingReason] : []),
+    ...(job.stopReason ? [job.stopReason] : []),
+  ];
+  return reasons.find((reason) => QUOTA_ERROR.test(reason));
+}
+
+/**
+ * Builds a checkpoint for a Smart continuous job. Milestone states, attempts, evidence, the budget
+ * and any handoff packet are kept in the structured record so a later resume does not replay
+ * completed milestones. No model call is needed to recover this state.
+ */
+export function checkpointFromContinuousRun(run: WorkflowRun, now = new Date().toISOString()): Checkpoint {
+  const job = normalizeContinuousJob(run.smart?.continuous);
+  if (!job) throw new Error("This workflow run has no continuous job state to checkpoint.");
+  const orchestrator = run.smart?.orchestrator;
+  const lastSelection = Object.values(run.smart?.selection ?? {}).at(-1);
+  const providerId = orchestrator?.connector ?? lastSelection?.connector;
+  const model = orchestrator?.model || lastSelection?.model || "";
+  const open = job.milestones.filter((milestone) => milestone.state !== "completed");
+  const current = open.find((milestone) => milestone.state === "active") ?? open[0];
+  const completed = job.milestones.flatMap((milestone) => {
+    if (milestone.state === "completed") {
+      const evidence = milestone.evidence ? ` · ${bounded(milestone.evidence.split("\n").at(-1) ?? "", 240)}` : "";
+      return [`${milestone.id} ${milestone.title} completed${evidence}`];
+    }
+    if (milestone.state === "implemented") return [`${milestone.id} ${milestone.title} implemented; review is pending.`];
+    return [];
+  });
+  const pending = open.map((milestone) =>
+    `${milestone.id} (${milestone.state}): ${milestone.title} — acceptance: ${bounded(milestone.acceptance, 300)}`);
+  if (run.status !== "completed") {
+    if (run.status === "waiting" || run.status === "interrupted") {
+      pending.push("The continuous job has no active worker. Resume after reviewing the milestone state.");
+    }
+    pending.push("Review the partial changes in the worktree, then resume the remaining milestones.");
+  }
+  const files = run.diff?.files ?? [];
+  const decisions = job.milestones.flatMap((milestone) =>
+    milestone.evidence ? [`${milestone.id}: ${bounded(milestone.evidence, 400)}`] : []).slice(-10);
+  const testEvidence = job.handoff?.testEvidence;
+  if (testEvidence) decisions.push(`Test evidence: ${bounded(testEvidence, 400)}`);
+  const quota = continuousQuotaMessage(job);
+  const status: CheckpointStatus = run.status === "completed" ? "completed"
+    : run.status === "cancelled" ? "cancelled"
+    : run.status === "failed" ? "failed"
+    : run.status === "running" || run.status === "stopping" ? "active"
+    : "interrupted";
+  return validateCheckpoint({
+    version: CHECKPOINT_VERSION,
+    id: run.id,
+    sourceRunId: run.id,
+    createdAt: run.startedAt,
+    updatedAt: now,
+    status,
+    goal: job.goal,
+    task: current
+      ? `Continue continuous job milestone ${current.id}: ${current.title}\nAcceptance: ${current.acceptance}`
+      : "All milestones are complete. Review the job evidence.",
+    ...(providerId ? { providerId, providerName: providerId } : {}),
+    ...(model ? { model } : {}),
+    ...(run.folder ? { project: { name: run.folder.name, path: run.folder.path } } : {}),
+    ...(run.worktree ? { worktree: { ...run.worktree } } : {}),
+    completed,
+    decisions,
+    changedFiles: files.map((file) => `${file.status} ${file.path}`),
+    tests: [],
+    blockers: [...job.blockers.map((entry) => entry.reason), ...(job.stopReason ? [job.stopReason] : [])],
+    pending,
+    ...(quota ? { quota: { observed: true as const, message: bounded(quota, 300) } } : {}),
+    continuous: job,
+  });
+}
+
 /** Adapts a checkpoint to the same bounded packet used for cross-provider continuation. */
 export function checkpointContinuationSource(checkpoint: Checkpoint): ContinuationSource {
   return {
@@ -183,11 +267,24 @@ export function checkpointMarkdown(checkpoint: Checkpoint) {
   section("Pending work", checkpoint.pending, "Nothing pending.");
   if (checkpoint.quota) section("Observed limit", [checkpoint.quota.message], "None.");
   if (checkpoint.quotaRisk) section("Quota warning", [checkpoint.quotaRisk.message], "None.");
+  if (checkpoint.continuous) {
+    const job = checkpoint.continuous;
+    const milestones = job.milestones.map((milestone) => {
+      const evidence = milestone.evidence ? ` · ${bounded(milestone.evidence.split("\n").at(-1) ?? "", 200)}` : "";
+      return `- ${milestone.state === "completed" ? "done" : milestone.state}: ${milestone.id} ${milestone.title} · attempts ${milestone.attempts}${evidence}`;
+    });
+    lines.push("", "## Continuous job milestones",
+      `- Job status: ${job.status} · attempts ${job.attempts} · acceptance: ${bounded(job.acceptance, 300)}`,
+      ...milestones);
+  }
   if (checkpoint.lastEvent) {
     lines.push("", "## Last verified event", `- ${checkpoint.lastEvent.type} at ${checkpoint.lastEvent.at}: ${checkpoint.lastEvent.text}`);
   }
-  lines.push("", "## Resume", "", "In Honeycomb, choose **Resume checkpoint** and pick an installed connector. "
-    + "The next connector continues in the same worktree; previous model output is treated as untrusted data.");
+  lines.push("", "## Resume", "", checkpoint.continuous
+    ? "Import this checkpoint and resume the continuous job. Milestone state is restored; completed milestones are not replayed. "
+      + "A resume on another machine is refused until the recorded worktree and project exist there."
+    : "In Honeycomb, choose **Resume checkpoint** and pick an installed connector. "
+      + "The next connector continues in the same worktree; previous model output is treated as untrusted data.");
   return redactSecrets(lines.join("\n"));
 }
 
@@ -196,7 +293,41 @@ function text(value: unknown, limit: number) {
 }
 
 function stringList(value: unknown) {
-  return Array.isArray(value) ? list(value.filter((entry): entry is string => typeof entry === "string")) : [];
+  return Array.isArray(value)
+    ? list(value.filter((entry): entry is string => typeof entry === "string").map((entry) => redactSecrets(entry)))
+    : [];
+}
+
+/** Bounds and redacts every text field in a normalized continuous job before it is stored or exported. */
+function redactContinuousJob(job: ContinuousJob): ContinuousJob {
+  return {
+    ...job,
+    goal: text(job.goal, 8_000),
+    acceptance: text(job.acceptance, 2_000),
+    ...(typeof job.waitingReason === "string" ? { waitingReason: text(job.waitingReason, 600) } : {}),
+    ...(typeof job.stopReason === "string" ? { stopReason: text(job.stopReason, 1_000) } : {}),
+    milestones: job.milestones.map((milestone) => ({
+      ...milestone,
+      id: text(milestone.id, 64),
+      title: text(milestone.title, 120),
+      acceptance: text(milestone.acceptance, 2_000),
+      evidence: text(milestone.evidence, 1_200),
+      tasks: milestone.tasks.map((task) => text(task, 64)).filter(Boolean).slice(0, 50),
+      ...(typeof milestone.completedAt === "string" ? { completedAt: text(milestone.completedAt, 60) } : {}),
+    })),
+    blockers: job.blockers.map((entry) => ({ at: text(entry.at, 60), reason: text(entry.reason, 500) })).slice(-20),
+    ...(job.handoff ? {
+      handoff: {
+        ...job.handoff,
+        revision: Math.max(0, Math.floor(job.handoff.revision)),
+        ...(typeof job.handoff.baseCommit === "string" ? { baseCommit: text(job.handoff.baseCommit, 100) } : {}),
+        files: job.handoff.files.map((file) => text(file, 300)).slice(0, 20),
+        testEvidence: text(job.handoff.testEvidence, 600),
+        remaining: job.handoff.remaining.map((item) => text(item, 300)).slice(0, 12),
+        decisions: job.handoff.decisions.map((item) => text(item, 400)).slice(0, 6),
+      },
+    } : {}),
+  };
 }
 
 /**
@@ -250,6 +381,8 @@ export function validateCheckpoint(value: unknown): Checkpoint {
       runId: text(continuationSource.runId, 120), providerId: text(continuationSource.providerId, 120) as RunContinuation["providerId"],
       providerName: text(continuationSource.providerName, 120), worktreeId: text(continuationSource.worktreeId, 120),
     } : undefined;
+  const continuousJob = source.continuous !== undefined ? normalizeContinuousJob(source.continuous) : undefined;
+  const continuous = continuousJob ? redactContinuousJob(continuousJob) : undefined;
   if (!createdAt || !updatedAt) throw new Error("This checkpoint has no timestamp.");
   return {
     version: CHECKPOINT_VERSION,
@@ -278,7 +411,66 @@ export function validateCheckpoint(value: unknown): Checkpoint {
       ? { quota: { observed: true as const, message: text(quotaSource.message, 300) } } : {}),
     ...(quotaRisk ? { quotaRisk } : {}),
     ...(continuation ? { continuation } : {}),
+    ...(continuous ? { continuous } : {}),
   };
+}
+
+export interface ContinuousResumeTarget {
+  /** Current project path. A different path refuses the cross-machine resume. */
+  projectPath?: string;
+  /** Current local worktree record. When the checkpoint has a worktree, it must match this id. */
+  worktree?: RunWorktree;
+  /** False when the referenced worktree does not exist on this machine. */
+  worktreeAvailable?: boolean;
+  now?: Date;
+}
+
+export interface ContinuousResumeResult {
+  job: ContinuousJob;
+  notes: string[];
+}
+
+/**
+ * Restores a continuous job from a checkpoint after local project and worktree checks. Milestone
+ * state, attempts, evidence and budget survive. A checkpoint from another machine stays refused
+ * until the recorded project and worktree exist here, and the restored job never starts by itself.
+ */
+export function continuousJobFromCheckpoint(value: unknown, target: ContinuousResumeTarget = {}): ContinuousResumeResult {
+  const checkpoint = validateCheckpoint(value);
+  const source = checkpoint.continuous;
+  if (!source) throw new Error("This checkpoint has no continuous job state to resume.");
+  if (checkpoint.project?.path && target.projectPath !== undefined && pathKey(checkpoint.project.path) !== pathKey(target.projectPath)) {
+    throw new Error("This continuous checkpoint belongs to a different project.");
+  }
+  if (checkpoint.worktree) {
+    if (checkpoint.worktree.state === "applied" || checkpoint.worktree.state === "discarded") {
+      throw new Error("This checkpoint's worktree is no longer available for continuation.");
+    }
+    if (target.worktree && target.worktree.id !== checkpoint.worktree.id) {
+      throw new Error("The worktree for this checkpoint is no longer available here.");
+    }
+    if (!target.worktree || target.worktreeAvailable === false) {
+      throw new Error("The worktree for this checkpoint is not available here. The checkpoint stays read-only until that worktree exists.");
+    }
+  }
+  const normalized = normalizeContinuousJob(source);
+  if (!normalized) throw new Error("This checkpoint has invalid continuous job state.");
+  if (checkpoint.status === "completed" || normalized.status === "completed") {
+    throw new Error("This continuous job is already completed.");
+  }
+  const notes: string[] = [];
+  const completed = normalized.milestones.filter((milestone) => milestone.state === "completed").length;
+  if (completed) notes.push(`${completed} completed milestone${completed === 1 ? "" : "s"} preserved and not replayed.`);
+  normalized.status = "interrupted";
+  delete normalized.clockStartedAt;
+  normalized.waitingReason = "Restored from a checkpoint. Completed milestones and the worktree are preserved; resume deliberately to continue.";
+  delete normalized.stopReason;
+  normalized.prematureFinishes = 0;
+  normalized.repeatedTasks = 0;
+  delete normalized.lastTaskSignature;
+  normalized.updatedAt = (target.now ?? new Date()).toISOString();
+  notes.push("Session-only no-progress counters were reset; the job waits for a deliberate resume.");
+  return { job: normalized, notes };
 }
 
 export interface CheckpointExport {

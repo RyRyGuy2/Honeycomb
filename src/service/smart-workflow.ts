@@ -685,6 +685,23 @@ export function createSmartWorkflows(options: {
     }
   }
 
+  /** Restores continuous milestone state from a checkpoint. Nothing is launched until the owner resumes. */
+  function adoptContinuousJob(id: unknown, job: unknown) {
+    const run = requireRun(id);
+    if (run.status === "running" || run.status === "stopping" || active?.run === run) {
+      throw new Error("Stop the workflow before restoring a continuous checkpoint.");
+    }
+    const normalized = normalizeContinuousJob(job);
+    if (!normalized) throw new Error("This checkpoint has invalid continuous job state.");
+    run.smart.continuous = normalized;
+    delete run.smart.pending;
+    delete run.finishedAt;
+    delete run.error;
+    run.status = "interrupted";
+    void touch(run);
+    return run.id;
+  }
+
   function resume(id: unknown) {
     const run = requireRun(id);
     // An interrupted continuous job is deliberately recoverable: the owner chooses to resume it.
@@ -908,6 +925,7 @@ export function createSmartWorkflows(options: {
       advanceWhenIdle(run);
     },
     resume,
+    adoptContinuousJob,
     pendingFreebuff,
     usageTimer(id: string, active: boolean) {
       const { run, record } = pendingFreebuff(id);

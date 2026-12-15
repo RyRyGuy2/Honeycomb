@@ -1,10 +1,12 @@
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { randomUUID } from "node:crypto";
 import { dirname } from "node:path";
+import type { WorkflowRun } from "../shared/contracts.js";
 import {
-  CHECKPOINT_VERSION, MAX_CHECKPOINTS, checkpointExportFile, checkpointMarkdown, parseCheckpointExport, validateCheckpoint,
+  CHECKPOINT_VERSION, MAX_CHECKPOINTS, checkpointExportFile, checkpointFromContinuousRun, checkpointMarkdown, continuousJobFromCheckpoint,
+  parseCheckpointExport, validateCheckpoint,
 } from "../shared/checkpoints.js";
-import type { Checkpoint } from "../shared/checkpoints.js";
+import type { Checkpoint, ContinuousResumeResult, ContinuousResumeTarget } from "../shared/checkpoints.js";
 
 interface CheckpointFile {
   version: typeof CHECKPOINT_VERSION;
@@ -53,7 +55,7 @@ export function createCheckpointStore(filename: () => string) {
     return pending;
   }
 
-  return {
+  const store = {
     async list() {
       return (await read()).map((checkpoint) => ({ ...checkpoint }));
     },
@@ -100,13 +102,28 @@ export function createCheckpointStore(filename: () => string) {
         if (checkpoint.status !== "active") continue;
         checkpoint.status = "interrupted";
         checkpoint.updatedAt = now;
-        const pendingNote = "The app closed before this task finished. Verify the worktree, then resume.";
+        const pendingNote = checkpoint.continuous
+          ? "The app closed before this continuous job finished. Completed milestones are preserved; verify the worktree, then resume."
+          : "The app closed before this task finished. Verify the worktree, then resume.";
         if (!checkpoint.pending.includes(pendingNote)) checkpoint.pending.push(pendingNote);
         changed++;
       }
       if (changed) await write(checkpoints);
       return changed;
     },
+    /** Creates or updates the checkpoint for a Smart continuous job and saves it. */
+    async saveContinuous(run: WorkflowRun, now = new Date().toISOString()) {
+      const checkpoint = checkpointFromContinuousRun(run, now);
+      await store.save(checkpoint);
+      return { ...checkpoint };
+    },
+    /** Restores continuous milestone state from a stored checkpoint after local safety checks. */
+    async resumeContinuous(id: string, target: ContinuousResumeTarget = {}): Promise<ContinuousResumeResult> {
+      const checkpoint = (await read()).find((entry) => entry.id === id);
+      if (!checkpoint) throw new Error("This checkpoint is no longer available.");
+      return continuousJobFromCheckpoint(checkpoint, target);
+    },
     flush: () => pending,
   };
+  return store;
 }
