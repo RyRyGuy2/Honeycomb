@@ -342,6 +342,8 @@ export function createRunService(
         await streamClaude(transport, prompt, {
           model, effort, chat: run.mode === "chat", edit: run.edit === true,
         }, receive);
+      } else if (run.connectorTest && provider.editOnly) {
+        await streamHeadlessCli(provider, transport, prompt, model, "edit", receive, effort);
       } else if (provider.headless) {
         if (run.edit && !worktreePath) throw new Error(`${provider.name} editing requires a Git worktree.`);
         await streamHeadlessCli(provider, transport, prompt, model, run.edit ? "edit" : run.mode === "chat" ? "chat" : "review", receive, effort);
@@ -451,7 +453,8 @@ export function createRunService(
       }
 
       const edit = payload?.edit === true;
-      if (provider?.editOnly && !edit) throw new Error(`${provider.name} is available for editing tasks only. Enable Edit access or choose another connector.`);
+      const connectorTest = payload?.connectorTest === true;
+      if (provider?.editOnly && !edit && !connectorTest) throw new Error(`${provider.name} is available for editing tasks only. Enable Edit access or choose another connector.`);
       const thread = payload?.conversationId;
       if (thread !== undefined && typeof thread !== "string") throw new Error("Invalid chat.");
       if (thread !== undefined && [...active.values()].some(({ run }) => conversationId(run) === thread)) {
@@ -540,6 +543,7 @@ export function createRunService(
         mode,
         folder: mode === "code" ? folder : undefined,
         ...(edit ? { edit: true } : {}),
+        ...(connectorTest ? { connectorTest: true as const } : {}),
         ...(worktree ? { worktree: { ...worktree } } : {}),
         ...(workflowRunId === undefined ? {} : { workflowRunId }),
         ...(graphExecutionId === undefined ? {} : { graphExecutionId }),

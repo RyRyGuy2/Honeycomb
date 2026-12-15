@@ -1,5 +1,5 @@
 import type {
-  ChatPresetId, ChatProfile, CliProviderId, Connector, ConnectorStatus, ConversationContextSummary, DiffFile, HoneycombApi, ModelCatalog, ModelSelection, ProjectFolder, ProviderId, Run, RunCapacity, RunStatus,
+  ChatPresetId, ChatProfile, CliProviderId, Connector, ConnectorStatus, ConnectorTestResult, ConversationContextSummary, DiffFile, HoneycombApi, ModelCatalog, ModelSelection, ProjectFolder, ProviderId, Run, RunCapacity, RunStatus,
   RunUsage, RunWorktree, SavedWorkflow, SidebarMenuRequest, WorkflowAgentStep, WorkflowDefinition, WorkflowGateStep, WorkflowRun, WorkflowRunStatus,
   SmartOrchestrator, SmartRunRequest, WorkflowPlanReply, WorkflowPlanRequest, WorkflowProviderId, WorkflowStep, WorkflowStepStatus, WorkspaceMode,
 } from "../shared/contracts.js";
@@ -187,6 +187,10 @@ const effortRequests = new Set<string>();
 const selectedEfforts = new Map<string, string>();
 let pendingModel: ModelSelection | undefined;
 let connectorBusy = false;
+let connectorTestBusy = false;
+let connectorTestResults: ConnectorTestResult[] = [];
+let connectorTestMessage = "";
+let connectorTestError = false;
 let choosing = false;
 let checking = false;
 let starting = false;
@@ -1862,6 +1866,10 @@ function renderConnectors() {
   refresh.textContent = checking ? "Checking…" : "Refresh";
 
   const available = configuredConnectors(connectors);
+  const testAll = get("test-connectors", HTMLButtonElement);
+  testAll.disabled = checking || connectorBusy || connectorTestBusy || !available.length;
+  testAll.textContent = connectorTestBusy ? "Testing connectors…" : "Test all connectors";
+  renderConnectorTestResults();
   cliConnectorList.replaceChildren(...available.filter((connector) => !connector.chatOnly)
     .map((connector) => connectorSidebarRow(connector, connectorLabels[connector.status])));
   chatConnectorList.replaceChildren(...available.filter((connector) => connector.chatOnly)
@@ -2248,6 +2256,67 @@ function refreshModels(providerId: ProviderId) {
   renderControls();
   if (workflowView.kind === "plan") renderPlannerControls();
   return request;
+}
+
+function renderConnectorTestResults() {
+  const section = get("connector-test-results");
+  const status = get("connector-test-status");
+  const list = get("connector-test-list");
+  if (!connectorTestResults.length && !connectorTestMessage) {
+    section.hidden = true;
+    list.replaceChildren();
+    return;
+  }
+  section.hidden = false;
+  status.dataset.error = String(connectorTestError);
+  if (connectorTestMessage) {
+    status.textContent = connectorTestMessage;
+  } else {
+    const count = (value: ConnectorTestResult["status"]) => connectorTestResults.filter((result) => result.status === value).length;
+    status.textContent = `${connectorTestResults.length} tested: ${count("passed")} passed, ${count("failed")} failed, ${count("skipped")} skipped.`;
+  }
+  list.replaceChildren(...connectorTestResults.map((result) => {
+    const row = element("div", "connector-test-result");
+    row.dataset.status = result.status;
+    const head = element("div", "connector-test-head");
+    head.append(
+      element("strong", "", result.name),
+      element("span", `connector-test-badge ${result.status}`, result.status === "passed" ? "Passed" : result.status === "failed" ? "Failed" : "Skipped"),
+    );
+    row.append(head);
+    const details = [
+      result.mode ? `Mode: ${result.mode}` : "",
+      result.durationMs !== undefined ? `${(result.durationMs / 1000).toFixed(1)}s` : "",
+      result.reply ? `Reply: ${result.reply}` : "",
+      result.message ?? "",
+    ].filter(Boolean).join(" · ");
+    if (details) row.append(element("p", "connector-note", details));
+    return row;
+  }));
+}
+
+async function testAllConnectors() {
+  if (connectorTestBusy || connectorBusy || checking || starting || switchingMode || choosing) return;
+  connectorTestBusy = true;
+  connectorBusy = true;
+  connectorTestResults = [];
+  connectorTestMessage = "Testing all connected connectors. Each test opens in Chats so you can watch it.";
+  connectorTestError = false;
+  renderConnectors();
+  showView("chats");
+  try {
+    if (mode !== "chat") await switchMode("chat");
+    if (mode !== "chat") throw new Error("Switch to Chat and try again.");
+    connectorTestResults = await api.testConnectors();
+    connectorTestMessage = "";
+  } catch (error) {
+    connectorTestMessage = actionMessage(error, "Could not test the connectors.");
+    connectorTestError = true;
+  } finally {
+    connectorTestBusy = false;
+    connectorBusy = false;
+    renderConnectors();
+  }
 }
 
 async function connectorAction(providerId: ProviderId, action: () => Promise<void>, pending: string, success: string, onError?: (error: unknown) => void) {
@@ -4529,6 +4598,9 @@ get("kilo-free-only", HTMLInputElement).addEventListener("change", (event) => {
     await refreshModels("kilo");
   }, "Updating Kilo model filter…", value ? "Showing verified free models." : "Showing all models; free models are listed first.");
 });
+get("test-connectors").addEventListener("click", () => {
+  void testAllConnectors();
+});
 get("test-opencode").addEventListener("click", () => {
   void connectorAction("opencode", () => api.testOpenCode(), "Testing the selected model…", "OpenCode returned a model response.");
 });
@@ -5051,6 +5123,15 @@ api.onRunChanged((run) => {
   const previous = runs.get(run.id);
   if (!previous?.finishedAt && run.finishedAt) void refreshCheckpoints();
   if (!remember(run)) return;
+  // Each connector test opens as a chat, so the prompt and live reply are visible while it runs.
+  if (run.connectorTest && connectorTestBusy && !previous) {
+    const id = conversationId(run);
+    selectedChatWorkflowId = undefined;
+    viewedFreebuffId = undefined;
+    selectedChatId = id;
+    unreadChats.delete(id);
+    if (get("chats").hidden) showView("chats");
+  }
   if (!previous || previous.status !== run.status) refreshCapacity();
   // A turn that finishes in a chat the owner is not looking at leaves a mark in the sidebar.
   if (!previous?.finishedAt && run.finishedAt && !run.workflowRunId && !run.workflowPlanner &&

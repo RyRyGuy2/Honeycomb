@@ -679,6 +679,17 @@ body.resizing-details { cursor: col-resize; user-select: none; }
 }
 .connector-heading .connector-monogram { width: 46px; height: 46px; margin-top: 4px; font-size: 20px; }
 .connector-card { padding: 18px 20px; }
+#connector-test-results { margin-bottom: 18px; }
+#connector-test-results h2 { font-size: 16px; }
+#connector-test-status[data-error="true"] { color: var(--accent-hover); }
+#connector-test-list { display: grid; gap: 8px; margin-top: 10px; }
+.connector-test-result { display: grid; gap: 2px; border: 1px solid var(--border); border-radius: 7px; padding: 8px 10px; background: var(--surface); }
+.connector-test-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
+.connector-test-badge { font-size: 11px; text-transform: uppercase; letter-spacing: 0.05em; }
+.connector-test-badge.passed { color: var(--accent); }
+.connector-test-badge.failed { color: var(--accent-hover); }
+.connector-test-badge.skipped { color: var(--muted); }
+.connector-test-result .connector-note { margin-top: 0; overflow-wrap: anywhere; }
 .connector-card > .button { margin-top: 18px; }
 #add-connector[aria-current="true"] { color: var(--accent); background: var(--accent-wash); border-color: var(--accent-border); }
 .connector-input {

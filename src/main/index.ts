@@ -17,6 +17,9 @@ import { opencode, parseOpenCodeModel } from "../providers/opencode.js";
 import { parseEffort } from "../providers/stream.js";
 import { COPILOT_ID, COPILOT_NAME, createWindowsCopilot } from "../providers/windows-copilot.js";
 import { createChatProfileStore, parseChatModel } from "../service/chat-profiles.js";
+import {
+  CONNECTOR_TEST_TIMEOUT_MS, connectorTestErrorResult, connectorTestMode, connectorTestPrompt, connectorTestSummary,
+} from "../service/connector-test.js";
 import { createAgentGraphStore, migrateSavedWorkflows } from "../service/agent-graphs.js";
 import { createAgentGraphExecutions } from "../service/agent-graph-execution.js";
 import { createCheckpointStore } from "../service/checkpoints.js";
@@ -165,7 +168,7 @@ function checkpointGoal(run: Run) {
 
 /** Planner and workflow steps already have durable run records, so they are not duplicated here. */
 function saveCheckpoint(run: Run) {
-  if (run.workflowPlanner || run.workflowRunId) return;
+  if (run.connectorTest || run.workflowPlanner || run.workflowRunId) return;
   const timer = checkpointTimers.get(run.id);
   if (timer) clearTimeout(timer);
   checkpointTimers.delete(run.id);
@@ -180,7 +183,7 @@ function checkpointFileName(checkpoint: Checkpoint) {
 }
 
 function scheduleCheckpoint(run: Run) {
-  if (run.workflowPlanner || run.workflowRunId) return;
+  if (run.connectorTest || run.workflowPlanner || run.workflowRunId) return;
   const existing = checkpointTimers.get(run.id);
   if (existing) clearTimeout(existing);
   checkpointTimers.set(run.id, setTimeout(() => saveCheckpoint(run), 4_000));
@@ -224,9 +227,12 @@ const runs = createRunService((run) => {
   try { usageCollector.recordRun(run); } catch (error) { console.error("Could not journal usage", error); }
   if (run.revision === 1 || run.finishedAt) void usageLedger.save().catch(() => undefined);
   send("honeycomb:run-changed", run);
-  if (run.revision === 1 || run.finishedAt) void workspace.save(workspaceState());
-  if (run.revision === 1 || run.finishedAt) saveCheckpoint(run);
-  else scheduleCheckpoint(run);
+  // Connector tests live only in memory so they never clutter saved history or checkpoints.
+  if (!run.connectorTest) {
+    if (run.revision === 1 || run.finishedAt) void workspace.save(workspaceState());
+    if (run.revision === 1 || run.finishedAt) saveCheckpoint(run);
+    else scheduleCheckpoint(run);
+  }
   if (run.finishedAt) {
     for (const key of quotaWarningsRaised) if (key.startsWith(`${run.id}:`)) quotaWarningsRaised.delete(key);
   }
@@ -276,7 +282,7 @@ function notifyQuotaWarning(message: string) {
 async function checkQuotaWarnings() {
   if (!app.isReady() || quitting || resetting) return;
   for (const run of runs.history()) {
-    if (run.status !== "running" || run.workflowPlanner || run.workflowRunId || run.graphExecutionId) continue;
+    if (run.status !== "running" || run.connectorTest || run.workflowPlanner || run.workflowRunId || run.graphExecutionId) continue;
     if (run.providerId !== "codex" && run.providerId !== "opencode") continue;
     const quota = await quotas.get(run.providerId).catch(() => undefined);
     const warning = quotaWarning(quota, run.modelOverride || run.model || selectedModels[run.providerId] || "");
@@ -769,7 +775,7 @@ async function startSavedWorkflow(workflow: WorkflowDefinition, project: Project
 }
 
 function workspaceState() {
-  const history = runs.history().flatMap((run) => run.workflowPlanner
+  const history = runs.history().flatMap((run) => run.connectorTest ? [] : run.workflowPlanner
     ? run.finishedAt ? [{ ...run, prompt: "", events: [] }] : []
     : [run]);
   return { folder, projects, runs: history, mode, worktrees: worktrees.records() };
@@ -1154,6 +1160,77 @@ function registerHandlers() {
     const signal = AbortSignal.any([connectorAbort.signal, AbortSignal.timeout(60_000)]);
     const model = parseChatModel(selection?.model);
     await streamHttpChat(connection, model, [{ role: "user", content: "Reply with the single word OK." }], signal, () => {});
+  })()));
+  handle("test-connectors", () => trackConnectorJob((async () => {
+    if (runs.hasActiveRun() || workflowIsBusy()) {
+      throw new Error("Wait for the current run or workflow to finish before testing connectors.");
+    }
+    const [cliConnectors, windowsCopilot] = await Promise.all([
+      inspectProviders(getOpenCodePath()), copilot.inspect(connectorAbort.signal),
+    ]);
+    const candidates: Connector[] = [
+      ...cliConnectors,
+      windowsCopilot,
+      { id: WEB_COPILOT_ID, name: WEB_COPILOT_NAME, status: "detected", chatOnly: true },
+      ...chatProfiles.list().map(({ id, name }) => ({ id, name, status: "detected" as const, chatOnly: true })),
+    ];
+    const results: ConnectorTestResult[] = [];
+    async function testInChat(providerId: ConnectorTestResult["id"], name: string, model?: string) {
+      const started = Date.now();
+      let chosenModel = isCliProvider(providerId) ? selectedModels[providerId] : model;
+      // Codex Chat needs an explicit model when the owner has not picked one yet.
+      if (!chosenModel && providerId === "codex") {
+        const catalog = await listCliModels("codex", connectorAbort.signal).catch(() => undefined);
+        chosenModel = catalog?.models.find((entry) => entry.available)?.id || "";
+      }
+      let runId: string;
+      try {
+        runId = runs.start(undefined, {
+          providerId, mode: "chat", prompt: connectorTestPrompt(name), connectorTest: true,
+          timeoutMs: CONNECTOR_TEST_TIMEOUT_MS, ...(chosenModel ? { model: chosenModel } : {}),
+        });
+      } catch (error) {
+        return connectorTestErrorResult(providerId, name, error);
+      }
+      const timer = setTimeout(() => runs.stop(runId), CONNECTOR_TEST_TIMEOUT_MS);
+      try {
+        return connectorTestSummary(await runs.waitForRun(runId), Date.now() - started);
+      } finally {
+        clearTimeout(timer);
+      }
+    }
+    for (const connector of candidates) {
+      if (connector.status !== "detected") continue;
+      if (isCliProvider(connector.id)) {
+        if (!providers.get(connector.id)) continue;
+        if (!connectorTestMode(connector.id)) {
+          results.push({
+            id: connector.id, name: connector.name, status: "skipped",
+            message: "This connector needs a manual handoff and cannot be tested automatically.",
+          });
+          continue;
+        }
+        results.push(await testInChat(connector.id, connector.name));
+      } else if (connector.id.startsWith("chat:")) {
+        const connection = chatProfiles.connection(connector.id);
+        if (!connection.model && !connection.manualModel) {
+          results.push({
+            id: connector.id, name: connector.name, status: "skipped",
+            message: "Choose a model before testing this connection.",
+          });
+          continue;
+        }
+        results.push(await testInChat(connector.id, connector.name, connection.model || connection.manualModel));
+      } else if (connector.id === COPILOT_ID || connector.id === WEB_COPILOT_ID) {
+        results.push({
+          id: connector.id, name: connector.name, status: "skipped",
+          message: connector.id === COPILOT_ID
+            ? "Runs in the Microsoft Copilot desktop app. Test it from Chats."
+            : "Runs through the signed-in Copilot website. Test it from Chats.",
+        });
+      }
+    }
+    return results;
   })()));
   handle("copilot-handoff", (id) => copilot.copyDraft(id));
   handle("copilot-reply", (request) => {

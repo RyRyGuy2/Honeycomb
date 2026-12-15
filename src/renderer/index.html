@@ -104,6 +104,7 @@
         <button type="button" id="add-connector" class="button sidebar-action" aria-controls="connector-catalog">
           <span aria-hidden="true">+</span> Add connector
         </button>
+        <button type="button" id="test-connectors" class="button sidebar-action" title="Send a short test prompt to every connected connector. Each test opens in Chats.">Test all connectors</button>
         <div class="sidebar-list">
           <div id="cli-connector-list" class="sidebar-list"></div>
           <div id="chat-connector-list" class="sidebar-list"></div>
@@ -324,6 +325,11 @@
     </main>
 
     <main id="connectors" class="library" hidden>
+      <section id="connector-test-results" class="connector-card" aria-labelledby="connector-test-title" hidden>
+        <h2 id="connector-test-title">Connector test results</h2>
+        <p id="connector-test-status" class="connector-note" role="status"></p>
+        <div id="connector-test-list"></div>
+      </section>
       <section id="connector-catalog" aria-labelledby="connector-catalog-title" hidden>
         <div class="library-header">
           <h1 id="connector-catalog-title">Add connector</h1>

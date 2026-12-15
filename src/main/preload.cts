@@ -38,6 +38,7 @@ const api: HoneycombApi = {
   saveChatProfile: (profile) => invoke("save-chat-profile", profile),
   removeChatProfile: (id) => invoke("remove-chat-profile", id),
   testChatProfile: (selection) => invoke("test-chat-profile", selection),
+  testConnectors: () => invoke("test-connectors"),
   copilotHandoff: (runId) => invoke("copilot-handoff", runId),
   copilotReply: (request) => invoke("copilot-reply", request),
   signInCopilotWeb: () => invoke("sign-in-copilot-web"),
