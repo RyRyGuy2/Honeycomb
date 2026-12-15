@@ -1,3 +1,5 @@
+import { isEditOnlyConnector } from "./connector-roles.js";
+
 /** Verified public offers, not account balances. Refresh these notes when the linked terms change. */
 export const freeAgentCatalog = {
   nous: {
@@ -92,7 +94,7 @@ export const freeAgentNames = { kilo: freeAgentCatalog.kilo.name, kiro: freeAgen
   darce: freeAgentCatalog.darce.name, cursor: freeAgentCatalog.cursor.name, devin: freeAgentCatalog.devin.name,
   vibe: freeAgentCatalog.vibe.name, omi: freeAgentCatalog.omi.name, alysis: freeAgentCatalog.alysis.name, clixad: freeAgentCatalog.clixad.name, hermes: freeAgentCatalog.hermes.name, nous: freeAgentCatalog.nous.name };
 export function isEditOnlyAgent(id: unknown) {
-  return id === "cline" || id === "darce" || id === "cursor" || id === "devin" || id === "vibe" || id === "omi" || id === "alysis" || id === "hermes" || id === "nous";
+  return isEditOnlyConnector(id);
 }
 export function isFreeAgentId(id: unknown): id is FreeAgentId {
   return typeof id === "string" && Object.hasOwn(freeAgentCatalog, id);

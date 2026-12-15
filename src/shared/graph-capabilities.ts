@@ -1,11 +1,13 @@
 import type { WorkspaceMode } from "./contracts.js";
-import { isCliProvider, supportsWorktreeEditing } from "./editing.js";
+import { isCliProvider } from "./editing.js";
 import { isEditOnlyAgent } from "./free-agents.js";
+import { connectorRoleRow, isManualHandoffConnector, supportsConnectorRole } from "./connector-roles.js";
 
 /**
  * What a graph agent's connector can actually do in Honeycomb. Every row describes
  * the adapter in this repository, never what a provider's own documentation claims,
- * so an unavailable control is hidden or explained instead of promised.
+ * so an unavailable control is hidden or explained instead of promised. Role facts
+ * come from `connector-roles.ts`, the single connector capability registry.
  */
 export const CAPABILITY_PROVENANCE = "Honeycomb's connector adapters in this repository, exercised by the existing provider and run-service tests.";
 
@@ -37,18 +39,8 @@ export interface GraphCapabilities {
   contextMetrics: GraphCapabilityFact;
 }
 
-const LABELS: Record<string, string> = {
-  codex: "Codex", opencode: "OpenCode", claude: "[CC]", antigravity: "Google Antigravity",
-  "github-copilot": "GitHub Copilot", freecode: "Freecode", kilo: "Kilo Code", kiro: "Kiro CLI",
-  codebuddy: "CodeBuddy Code", junie: "Junie CLI", cline: "Cline CLI", darce: "Darce",
-  cursor: "Cursor / Grok Build", devin: "Devin CLI", vibe: "Mistral Vibe", omi: "Omi CLI",
-  alysis: "Alysis Code", clixad: "Clixad", hermes: "Hermes Agent", nous: "Nous Portal via Hermes",
-  freebuff: "Freebuff", "windows-copilot": "Microsoft Copilot for Windows", "copilot-web": "Copilot Web",
-};
-
 /** Connectors Honeycomb hands a thinking level to. */
 const EFFORT_PROVIDERS = new Set(["codex", "opencode", "claude"]);
-const CHAT_PROFILE = /^chat:[a-z0-9-]{1,64}$/i;
 
 function unavailable(reason: string): GraphCapabilityFact {
   return { supported: false, reason };
@@ -56,15 +48,15 @@ function unavailable(reason: string): GraphCapabilityFact {
 
 /** Rows are computed, not stored, so a connector that gains a path is described once. */
 export function graphCapabilities(providerId: string): GraphCapabilities {
+  const row = connectorRoleRow(providerId);
   const cli = isCliProvider(providerId);
-  const chatProfile = CHAT_PROFILE.test(providerId);
-  const manual = providerId === "freebuff" || providerId === "freecode";
+  const manual = isManualHandoffConnector(providerId);
   return {
     providerId,
-    label: LABELS[providerId] ?? (chatProfile ? "Chat connection" : providerId || "No connector"),
-    chat: cli || chatProfile || providerId === "windows-copilot" || providerId === "copilot-web",
-    code: cli || providerId === "freebuff",
-    editing: supportsWorktreeEditing(providerId),
+    label: row?.label ?? (providerId || "No connector"),
+    chat: supportsConnectorRole(providerId, "chat"),
+    code: cli || row?.group === "manual",
+    editing: supportsConnectorRole(providerId, "edit"),
     modelChoice: Boolean(providerId) && !manual,
     effortChoice: cli && EFFORT_PROVIDERS.has(providerId),
     honeycombFollowUp: Boolean(providerId) && !manual,
