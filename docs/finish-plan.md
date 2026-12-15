@@ -1,8 +1,10 @@
-# Honeycomb: the finished product and the plan to finish it
+# Honeycomb: the plan for personal use
 
 **Date:** 14 December 2026  
 **Baseline:** branch `dev` at `8462c17`, plus uncommitted live-usage work and the untracked connector activity plan.  
-**Purpose:** one place that shows what Honeycomb must be when it is finished, what already works, what is missing, and the order to finish it.
+**Purpose:** make Honeycomb a dependable, useful local workspace for its owner. This is a personal-use plan, not a public product launch. Preserve the broader backlog as a menu of useful work, and choose optional items according to actual use.
+
+**Scope and priorities:** Core means needed for safe, reliable everyday use on the owner's Windows machine. When used means needed only if that feature, connector, or client is part of the owner's workflow. Optional means valuable but not a personal-v1 gate. No assumed connector accounts, paid services, second machine, or second MCP host are required. Decide the actual active set during the baseline check; an untested or unavailable integration remains explicitly unverified.
 
 This plan does not replace the detailed designs. It points to them and adds the missing work.
 
@@ -22,9 +24,9 @@ Related documents:
 
 ---
 
-## 1. What the finished product is
+## 1. What the personal workspace is
 
-Honeycomb 1.0 is a local Windows desktop app that lets one person direct many coding agents from one place. The user installs agent command-line tools once. Honeycomb finds them, states what each one can do, and runs them for reviews, edits, saved workflows, agent graphs and external MCP clients.
+Personal v1 is a local Windows desktop app that lets its owner direct coding agents from one place. Honeycomb finds configured tools, states what each one can do, and runs them for the owner's chosen tasks. Documents, workflows, graphs and MCP remain useful goals; their unused capabilities do not block a usable personal v1.
 
 ### 1.1 The four promises
 
@@ -35,19 +37,19 @@ Honeycomb 1.0 is a local Windows desktop app that lets one person direct many co
 
 Honeycomb adds no account system and no analytics service. Prompts go only to the connector the user chooses.
 
-### 1.2 The first-run journey
+### 1.2 The personal-use journey
 
-The finished product passes this journey on a clean Windows machine with one signed-in connector.
+On the owner's Windows machine, verify the steps that match the active workflow. Steps for unused features are optional. One working signed-in connector is enough for the core journey.
 
 | Step | What the user does | Finished when |
 | --- | --- | --- |
-| 1 | Opens Honeycomb | The app opens to a checklist: add a connector, add a project, ask a question, make one reviewed edit, connect an MCP client. |
+| 1 | Opens Honeycomb | The owner can find the project, connector status, recent work, and how to recover a run. A checklist is optional. |
 | 2 | Adds a connector | The catalog shows install, sign-in, version, models, roles and known limits for that connector. **Refresh** reports the truth. |
 | 3 | Chats | A question returns a streamed answer with visible tool activity and a Stop control. History survives a restart. |
 | 4 | Code | A request in **Edit in worktree** shows the branch, worktree and per-file diff. Apply is offered only after review. |
 | 5 | Workflows | A saved workflow runs its steps, pauses at its gate and keeps each attempt. |
 | 6 | Agent graphs | Two agents run a dependency with a bounded result handoff. One review applies the shared worktree. |
-| 7 | MCP | The user writes the client entry from Settings, delegates a run from Codex, then from a second verified client, and reads the diff. |
+| 7 | MCP, if used | The owner configures the chosen client, delegates a run, and reads the diff. |
 | 8 | Usage | The tracker shows each connector's known windows, reset times and evidence. Unknown stays unknown. |
 | 9 | Documents | The user creates a folder, edits Markdown, and asks a chat provider for a proposed change that is applied or discarded. |
 
@@ -58,12 +60,12 @@ The finished product passes this journey on a clean Windows machine with one sig
 | **Chats** | Chat and Code modes, drafts, concurrent runs, follow-ups, bounded context, checkpoints, continue with another connector, worktree review and apply. | Two chats run at once; each keeps its messages and Stop; an edit is reviewed and applied or discarded. |
 | **Workflows** | Saved workflows, planner, templates, human and judge gates, bounded revisions, continuous Smart jobs, recovery, quota parking. | A saved workflow survives a quota stop, a restart, and a gate rejection without losing work. |
 | **Agent graphs** | Author, save, execute, inspect, replay and delete graphs. One shared worktree. Truthful capabilities. Native gates and bounded revisions. | A two-agent graph with a gate matches the legacy workflow gate behavior. |
-| **Connectors** | Every supported connector has a truthful card: roles, models, setup, usage reader, live-check date. A listed connector says what is missing. | Every supported row has a live check; every listed row has a reason. |
+| **Connectors** | Active connectors have truthful roles, models, setup, usage information and verification status. | Used roles have a live check; unverified roles are labeled. |
 | **Usage** | Per-account pools, reported and estimated windows, reset rules, budgets, alerts, full history. | A user can explain any percentage from saved evidence, and no estimate blocks work. |
 | **Documents** | Nested Markdown folders with `overview.md`, editor, search, per-document chat with apply/discard/undo. | The documents plan passes its own done criteria. |
 | **Settings** | Smart routing, route order, commit attribution, agent runs, MCP clients and workers, factory reset. Usage budgets and readings live in the Usage view. | Every setting is reachable without editing a file in the app-data folder. |
-| **Runtime and MCP** | Durable runs, plans, assignments, leases, workers, artifacts, reviewed apply, client setup for the main MCP hosts. | A run survives client exit; apply requires desktop approval; each supported host has a tested entry. |
-| **Release** | Signed installer and ZIP, versioned release notes, clean-machine check, documented limits. | A non-developer can install it without disabling security warnings. |
+| **Runtime and MCP** | Durable runs, plans, assignments, leases, workers, artifacts, reviewed apply and setup for chosen MCP hosts. | When used, a run survives client exit; apply requires desktop approval; the chosen host has a tested entry. |
+| **Personal install** | A repeatable local build or installer, a known data location, backups and an upgrade/rollback procedure. | The owner can start, update and recover the app on their machine. Signing and publication are optional. |
 
 ---
 
@@ -90,7 +92,7 @@ The finished product passes this journey on a clean Windows machine with one sig
 | MCP runtime | Shipped | Durable SQLite store, runs, plans, assignments, attempts, leases, workers, artifacts, recovery, authenticated local IPC, desktop start and restart. | `src/runtime/*`, `test/runtime.test.mjs`, `test/runtime-routing.test.mjs` | Packaged Electron run with `node:sqlite`; load beyond test sizes. |
 | MCP adapter | Shipped | Stdio server with 12 tools, route list, project scoping, durable start, read, diff, cancel, worker claim and submit. | `src/mcp/server.ts`, `test/mcp-server.test.mjs`, `test/mcp-worker.test.mjs` | Claude Code setup; reviewed apply; worker management UI. |
 | Documents tab | Missing | Nothing exists yet. Detailed plan is ready. | [documents-tab-implementation-plan.md](./documents-tab-implementation-plan.md) | Everything. |
-| Connector activity panel | Missing | Only the Freebuff panel exists. Detailed plan is ready. | [connector-activity-terminal-plan.md](./connector-activity-terminal-plan.md) | Everything. |
+| Connector activity panel | Missing | Only the Freebuff panel exists. Detailed plan is ready locally but is not committed. | `docs/connector-activity-terminal-plan.md` | Everything. |
 | Windows release | Shipped, unsigned | `electron-builder` NSIS installer and ZIP, draft GitHub release workflow, version check, checksums. | `electron-builder.yml`, `.github/workflows/` | Code signing, auto-update, clean-machine install. |
 
 **Recorded checks:** the repository has 52 test files. The last recorded full suite in the project documents is 434 passing tests on 10 December 2026 ([routing-mcp-progress.md](./routing-mcp-progress.md)). Later commits have their own tests. Run `npm test` for a current number before a release.
@@ -99,7 +101,7 @@ The finished product passes this journey on a clean Windows machine with one sig
 
 ## 3. What still needs finishing
 
-Each item has an ID, a size (S under a day, M one to three days, L over a week) and a done test.
+Each item has an ID, a rough size (S under a day, M one to three days, L over a week) and a done test. These are candidate capabilities, not universal release gates. Section 5 assigns the order and conditions for personal use. Where a row says every connector or host, apply it to the active set first; broader coverage is optional. Keep existing IDs so related documents remain useful.
 
 ### 3.1 UI
 
@@ -117,7 +119,7 @@ Each item has an ID, a size (S under a day, M one to three days, L over a week) 
 
 | ID | Work | Why it matters | Done when | Size |
 | --- | --- | --- | --- | --- |
-| CON-1 | **Live verification and support tiers.** Give every connector a tier: **supported** (live-checked in this release) or **listed** (adapter-tested only, with a reason). Run one read-only check per supported connector and one edit check per supported edit connector. | Most adapters are proven by fixtures only. Edit-only execution is the largest correctness gap. | `docs/connector-matrix.md` is generated from the capability source and shows each connector's tier, date, run ID and result. | L |
+| CON-1 | **Live verification and capability status.** Record a live check for each active connector role, and mark unavailable or untested roles unverified. | Most adapters are proven by fixtures only. Edit-only execution is the largest correctness gap. | Active roles have a dated result and run ID; unverified roles have a reason when known. A generated matrix is optional. | L |
 | CON-2 | **Capability truth in one place.** `src/shared/editing.ts`, `free-agents.ts` and `graph-capabilities.ts` each hold part of the answer. | Three lists can drift, and then the UI promises what the adapter refuses. | One module owns roles; the others derive from it; a test compares every connector. | S |
 | CON-3 | **Setup for every connector.** Install, sign in, refresh, test, model choice and limits in one card, including native installers and npm/uv paths. | Quick setup covers only some providers. | Every catalog entry has a setup path and a detection result; a missing native installer has a clear guide. | M |
 | CON-4 | **Fix what live checks find.** Expect defects in edit-only connectors, Freebuff reply matching, Antigravity, Copilot and model lists. | No amount of UI work helps if a run fails. | Each defect has a regression test. | M |
@@ -150,13 +152,32 @@ Each item has an ID, a size (S under a day, M one to three days, L over a week) 
 | ENG-9 | **Runtime and desktop run identity.** One run list, one truth for MCP runs in the desktop. | The runtime dialog and chats are separate histories; a user can lose track of a run. | Settings or a Runtime view lists every runtime run and its project; the deep link opens the same record. | M |
 | SEC-1 | **Security and dependency review.** Token scopes, path containment, secret redaction, IPC surface, Electron hardening, dependency and license audit. | The app runs local CLIs, an authenticated runtime and untrusted provider output. | A written review closes or accepts each risk; the dependency audit and license inventory are recorded. | M |
 
+### 3.5 Personal reliability and everyday use
+
+These are additions to the existing backlog, not claims about implemented behavior. Core items are gates in section 6; when-used items apply to the chosen features.
+
+| ID | Priority | Work | Done when |
+| --- | --- | --- | --- |
+| PERS-1 | Core | **Data inventory and backup.** Identify the actual app-data and runtime locations, projects, chats, settings, workflows, graphs, documents, usage journal, database and worktrees. Provide a repeatable backup, with a consistent SQLite snapshot or the runtime stopped; specify what is included, excluded and sensitive. | A dated backup can be verified and restored to an isolated location without overwriting current data. Existing per-store backups are accounted for. |
+| PERS-2 | Core | **Restore, upgrade and rollback.** Define schema and settings migration, compatibility, pre-upgrade backup and recovery. Worktrees depend on their Git repositories, paths and branch metadata; encrypted credentials may be tied to a Windows account or machine. | Restore a populated backup, verify representative records, and document how to reconnect projects, repair worktree references and reauthenticate. Test an upgrade; allow rollback only where data compatibility is verified, otherwise restore the pre-upgrade backup. |
+| PERS-3 | Core | **Failure and recovery.** Cover disk full, corrupt or partially written data, missing/moved projects or worktrees, interrupted processes, timeouts, network loss and expired sign-in. Never replay interrupted edits automatically. | The owner sees what happened, what was preserved and the next action; high-risk cases have tests or recorded manual checks. A failed write does not silently replace valid data. |
+| PERS-4 | Core | **Personal diagnostics.** Provide an on-demand local status view or export: app/runtime versions, paths, connector detection and versions, active runs, recent errors and recovery hints. | The owner can inspect what is included before sharing. Redact secrets and sensitive paths where feasible; prompts, output and project contents are excluded by default. Nothing is uploaded automatically. |
+| PERS-5 | Core | **Privacy and local security.** Map data sent to each chosen connector, local transcript and artifact retention, credentials, logs, runtime token access and project boundaries. Review untrusted provider output, prompt injection, path traversal and dependency risks. | Record controls and residual risks; test critical boundaries and redaction. Explain that connectors and their tools may access or transmit project data as authorized, and provide deletion/retention controls or documented manual steps. |
+| PERS-6 | Core | **Daily operations.** Make it easy to locate recent projects and runs, see running/failed/interrupted work, stop or resume where supported, open the worktree and diff, and recover an abandoned run. | A run can be found by project and status after restart, its next action is clear, and a worktree is never removed automatically. A documented manual route is acceptable until a UI exists. |
+| PERS-7 | Core | **Personal setup and maintenance.** Record Windows and architecture actually used, prerequisites and versions, app/data paths, local build/start/update commands, connector login, offline limitations, storage use and uninstall behavior. | The owner can rebuild and run the app, identify where data lives, update safely and restore from backup using the notes. No clean second machine is required. |
+| PERS-8 | When used | **Costs, quotas and control.** Make known limits, billing mode, evidence, resets, configured budgets, selected route and fallback visible; retain unknowns and label estimates. | An active connector's route and quota evidence are understandable; explicit budget policies behave as configured and estimates alone never block a run. Avoid claiming providers enforce an app-side budget. |
+| PERS-9 | When used | **Worktree review and cleanup.** Show the base, branch, changed and untracked files, diff and relevant conflicts; provide keep, discard and explicit cleanup with confirmation. | Apply requires approval bound to the current reviewed diff; stale reviews fail. The owner can identify and safely remove an abandoned worktree without deleting a project or unreviewed work by accident. |
+| PERS-10 | When used | **Usability for the owner's routine.** Check the views actually used for keyboard access, readable contrast, focus, scaling, narrow windows, long paths, useful errors and persisted layout. | A short recorded pass covers active views and fixes defects that interfere with the owner's work. Broader accessibility and screen coverage remain useful optional work. |
+| PERS-11 | Optional | **Personal productivity.** Consider search across runs, pinned projects and prompts, reusable templates, notifications, shortcuts, export, retention and disk usage, and a quick way to reopen context. | Implement only selected pain points, with a clear use case and a check that saved context and privacy settings survive restart. |
+| PERS-12 | When used | **Local and offline behavior.** Identify which features require network access, a signed-in CLI, a running local model, or the background runtime; show failure and recovery clearly. | The owner's chosen local route can be tested without network if its provider supports that; network-dependent routes fail clearly and do not misrepresent readiness. |
+
 ---
 
 ## 4. Connector matrix
 
 Roles use the current adapters, not vendor claims. "Live" is a signed-in run on this machine.
 
-This table is a snapshot of adapter roles on 14 December 2026. It does not set the 1.0 support tier. `docs/connector-matrix.md` is the authoritative record: it is generated from the capability source and carries a tier, date and run ID for each row.
+This table is a snapshot of adapter roles on 14 December 2026, not proof of a current live run. A generated `docs/connector-matrix.md` is a planned deliverable under CON-1; it does not yet exist in the committed baseline. Until then, record active-connector results in `docs/live-verification.md` when that file is created.
 
 | Connector | Chat | Code review | Worktree edit | Usage reader | Live check |
 | --- | --- | --- | --- | --- | --- |
@@ -188,195 +209,141 @@ This table is a snapshot of adapter roles on 14 December 2026. It does not set t
 
 The eight chat presets are Ollama, FreeLLMAPI, LM Studio, OpenRouter, Google Gemini (API key), llama.cpp, vLLM and Custom OpenAI-compatible.
 
-**Tiers.** **Supported** means a signed-in live check passed in this release. **Listed** means the adapter and its tests exist, but no live account check was possible; the generated matrix records the reason. Only supported connectors need a live date for 1.0.
+**Status.** **Verified** means the relevant role passed on this machine, with a date, version and run ID, using sign-in where required. **Unverified** means it has not passed that check, including unavailable accounts and adapter-only coverage; record why when known. Select the active connectors first. No account or live check is required for integrations the owner does not use.
 
 **Reading the table:** "No" in Chat for Cline, Darce, Cursor, Devin, Vibe, Omi, Alysis, Hermes and Nous is an adapter limit: their headless mode is edit-only or unverified for review. The UI must say this and hide the role.
 
 ---
 
-## 5. The plan
+## 5. The personal-use plan
 
-Work in this order. Phase 0 is a gate: it tells you which "done" claims are true. Phase 0.5 fixes what the gate finds before more work sits on top.
+Work in this order for core needs. Within a phase, fix anything that prevents the next real task before adding polish. Features marked when used are gates only after the owner chooses them; optional work stays in the backlog. Keep a short dated record of checks, failures and decisions in `docs/live-verification.md` when it is created, without recording secrets or private prompts.
 
-### Phase 0 — Prove the baseline (gate)
+### Phase 0 — Establish the actual baseline
 
-Goal: replace "tests pass" with "these signed-in runs pass".
+1. Write down the projects, connectors, models, MCP clients and features actually used or wanted. Mark each connector role verified, unverified or unavailable. Do not assume an account is installed or signed in; sign in only where available and wanted.
+2. Record the app and connector versions, how to start the app, app-data and runtime locations, and the current Git state. Preserve the uncommitted usage work and the locally untracked connector activity plan. Commit or otherwise preserve that plan before relying on it from a different checkout.
+3. Refresh connector detection and route settings. For each active connector, run a short read-only smoke check only if that role is supported. For each active edit-capable connector, use a temporary Git project to check a harmless edit, diff, apply and discard. Record date, version, route, run ID and result; unavailable checks stay unverified.
+4. Check stop, restart, interrupted-run recovery and overlapping runs for the paths actually used. Check the packaged runtime database if using a packaged build or durable MCP.
+5. Inspect the views used at normal scaling and one constrained window size; record usability problems. Run the applicable checks in section 9.
 
-1. **P0.1 Restart and refresh.** Start the new build; open a new MCP session; refresh Connectors; sign in to Kiro (`kiro-cli login`).
-2. **P0.2 Clean the route orders.** In **Settings → Smart routing**, keep editing-only connectors out of the coordinator order. Keep them in the worker order.
-3. **P0.3 Read-only matrix.** Run one short prompt per connector that must return `HONEYCOMB_SMOKE_OK`. Record connector, route, attempt route, run ID, result.
-4. **P0.4 Edit matrix.** In a temporary project, run one harmless edit per edit-capable connector in **Edit in worktree**. Confirm the project is unchanged, the diff is correct, and apply and discard both work.
-5. **P0.5 Lifecycle.** Run the cancellation, restart-recovery and overlap checks in [next-steps.md](./next-steps.md) section 2.
-6. **P0.6 Visual pass.** Open every view and dialog at 100%, 150% and a narrow window. Take screenshots. Record defects. Do not fix them in this phase.
-7. **P0.7 Storage check (ENG-8).** Build the packaged app, create a runtime run, restart it and recover it. Confirm `runtime.db` works outside the test runner.
+**Exit:** the owner has a recorded active set, known working paths and a prioritized list of defects. Unavailable integrations do not block progress.
 
-**Deliverable:** `docs/live-verification.md` with the date, versions, run IDs and defects.  
-**Exit:** every defect is listed with a severity; no release claim depends on an unrun check.
+### Phase 1 — Protect work and unblock daily use
 
-### Phase 0.5 — Fix and unblock
+1. Fix baseline defects that risk data, change isolation, recovery or ordinary use. Do CON-2 where capability lists can misroute active work; add focused regression coverage for real failures.
+2. Complete PERS-1 and PERS-2: inventory data, create and verify a consistent backup, restore it in isolation, and document upgrade and rollback. Account for database consistency, project/worktree dependencies and credentials that may not transfer.
+3. Complete PERS-3, PERS-4, PERS-5, PERS-6 and PERS-7: recover from important failures, inspect local diagnostics, document data sharing and security boundaries, find recent work, and maintain the local install.
+4. Check PERS-9 for any editing route and PERS-10 for the views used. Keep apply bound to a reviewed diff and worktrees until the owner explicitly chooses cleanup.
 
-1. **CON-2** one capability source.
-2. **CON-4** the Phase 0 defects, starting with edit-only execution, each with a regression test.
+**Exit:** the owner can complete a real chat and, if used, a reviewed edit; locate and recover work after interruption; and restore representative data from a verified backup.
 
-**Exit:** every defect marked "blocks support" is fixed or explicitly deferred, and the capability source is single and tested.
+### Phase 2 — Make the chosen workflows comfortable
 
-### Phase 1 — Finish the UI
+Select work by actual use rather than completing every row:
 
-Build the two designed surfaces first, then close the settings gaps.
+1. **Activity and visibility:** UI-2 for the live panel, ENG-9 for runtime run identity, and PERS-11 for selected shortcuts, search, notifications or templates. Existing supported event detail must remain truthful; do not launch a second CLI to simulate activity.
+2. **Connectors and costs:** CON-1 through CON-4 for active connectors, UI-3 for useful capability/setup details, UI-4, ENG-6 and ENG-7 for the usage information actually needed, and PERS-8/PERS-12 for costs and local/offline behavior. CON-5 and CON-6 are optional additions chosen for a real need. Record unavailable integrations as unverified.
+3. **Documents:** UI-1 if the owner wants a document workspace. Follow its detailed plan and protect dirty edits and external changes.
+4. **Workflows and graphs:** ENG-2 and ENG-3 if saved workflows or continuous jobs are used; ENG-4 and ENG-5 if graph gates and cutover are needed. Preserve old records and keep the workflow editor until parity is demonstrated.
+5. **MCP:** MCP-1 for the chosen host, MCP-2 for reviewed apply if desired, MCP-3 and ENG-9 for any workers used, and MCP-5 for the active security boundaries. MCP-4 follows UI-1 only if document access is wanted. A second client is optional.
 
-1. **UI-1** Documents tab, following its plan.
-2. **UI-2** live connector panel, following its plan.
-3. **UI-3** and **UI-5** connector cards and MCP panel.
-4. **UI-4** usage editor: windows, evidence and alerts (priorities 3 and 5).
-5. **UI-6** and **UI-7** first-run checklist and accessibility pass.
+**Exit:** each selected feature has a recorded end-to-end check appropriate to its use. Unselected features remain open without blocking core personal v1.
 
-**Exit:** a person who did not write the code completes the first-run journey, and every surface has a screenshot and a keyboard pass.
+### Phase 3 — Maintain and extend
 
-### Phase 2 — Connectors
+1. Repeat backup/restore, upgrade and active-connector smoke checks after changes that could affect them. Review actual disk use and retention.
+2. Complete remaining useful items from sections 3.1–3.5 when they solve a real problem. Keep estimates advisory, capability claims truthful and recovery paths documented.
+3. Use a local build or unsigned installer as preferred. Packaging, signing, public release notes, automated updates, a second machine and marketplace coverage are optional. If public distribution is later desired, make a separate release plan.
 
-1. **CON-1** publish the generated matrix and assign tiers.
-2. **CON-3** setup coverage for every connector.
-3. **CON-5** Gemini CLI, then **CON-6** one connector at a time.
-4. **CON-7** write the Freebuff/Freecode decision.
-
-**Exit:** every connector card has a role list and a setup path; every supported connector has a live check; every listed connector states its reason.
-
-### Phase 3 — MCP
-
-1. **MCP-1** client setups; verify Claude Code first.
-2. **MCP-2** reviewed apply, with desktop approval and the commit result returned to the client.
-3. **MCP-3** workers and queue in Settings, plus **ENG-9**.
-4. **MCP-4** read-only usage and document tools after UI-1.
-5. **MCP-5** protocol and security tests.
-
-**Exit:** a delegate-run-review-apply loop works from Codex and at least one other verified host, and every worker can be seen and revoked.
-
-### Phase 4 — Parity and data trust
-
-1. **ENG-2** and **ENG-3** saved workflow quota parking and continuous checkpoints.
-2. **ENG-6** and **ENG-7** usage identity, counters, resets, alerts and scale.
-3. **ENG-4** then **ENG-5** graph gates, revisions, migration and cutover.
-4. **ENG-1** route health cleanup.
-
-**Exit:** workflows, graphs and usage keep their work across limits, restarts and route changes. Old records stay readable.
-
-### Phase 5 — Release
-
-1. **SEC-1** security and dependency review.
-2. Choose signing and update policy. Buy or use a code-signing certificate; decide whether auto-update ships in 1.0.
-3. Set version `0.1.0` → `1.0.0`, update the lockfile, and write release notes with known limits.
-4. Install on a clean Windows machine. Check install, first run, connector setup, one edit and apply, one MCP run, upgrade and uninstall (app data kept).
-5. Run the final checks: typecheck, full suite, build, packaging, a signed-in smoke run.
-6. Publish the draft release after review.
-
-**Exit:** the section 6 checklist is complete and recorded.
+**Exit:** there is no permanent finish line; the personal-v1 checklist below is the milestone for a dependable setup.
 
 ---
 
-## 6. Definition of done for 1.0
+## 6. Personal-v1 checklist
 
-Mark each item only with evidence.
+Mark items with dated evidence. For a when-used item, record either the check or that the feature is not currently used; do not treat an untested capability as verified.
 
-**Function**
+**Core daily use**
 
-- [ ] A new user completes the nine-step journey in section 1.2.
-- [ ] Chat and Code work in both modes with one connector.
-- [ ] Two chats run at once; each keeps its own messages and Stop.
-- [ ] An edit is reviewed, applied as one commit, kept and discarded.
-- [ ] Continue with another connector works on a finished worktree.
-- [ ] A checkpoint exports, imports and resumes where its worktree exists.
-- [ ] A saved workflow runs, gates, revises and recovers after a restart.
-- [ ] A saved workflow parks on quota and continues on a chosen route.
-- [ ] A graph runs two agents with a dependency, one worktree and a gate.
-- [ ] A graph execution is replayable by revision and deletable.
-- [ ] Documents: create, rename, move, delete, search, edit, save, undo.
-- [ ] Documents chat proposes a change; apply, discard and undo work.
-- [ ] The connector panel shows truthful activity for desktop, workflow, graph and runtime runs.
-- [ ] Every **supported** connector has a live-check date and run ID; every **listed** connector states why it is not supported.
-- [ ] The visual pass record lists every screen with a date.
-- [ ] MCP works from Codex and at least one other host.
-- [ ] MCP apply requires desktop approval and returns the commit.
-- [ ] Workers can be listed and revoked; queued runs can be cancelled.
+- [ ] The active projects and connectors are recorded; at least one chosen connector is live-checked, with its supported roles and limits.
+- [ ] A chat streams, stops, and retains history through restart; errors explain a useful next step.
+- [ ] The owner can find recent work, distinguish active, failed and interrupted runs, and locate preserved artifacts.
+- [ ] Important data and locations are inventoried; a consistent backup has been verified and restored in isolation.
+- [ ] An upgrade and the applicable rollback or restore procedure are recorded and checked against populated data.
+- [ ] Missing files, corrupt data, disk-full conditions, expired login, network loss and interruption have documented recovery paths; high-risk cases are exercised.
+- [ ] Diagnostics are locally available, reviewable and redacted before any sharing; nothing is automatically uploaded.
+- [ ] Data sent to active connectors, local retention, credentials and runtime access are understood; critical security boundaries and accepted risks are recorded.
+- [ ] The owner can build, start and maintain the app on the intended Windows machine, and knows where its data is stored.
+- [ ] Typecheck, relevant tests and build pass, or failures and their impact are recorded.
 
-**Trust and safety**
+**When used**
 
-- [ ] No apply, merge or push without a user approval bound to a reviewed diff.
-- [ ] A worktree that changed since review is refused and re-reviewed.
-- [ ] No dead run is replayed after a restart; it is marked interrupted.
-- [ ] Unknown usage stays unknown; estimates are labeled and never block work.
-- [ ] A route is never `ready` only because it is saved.
-- [ ] Secrets stay out of config files, transcripts, exports and tool arguments.
-- [ ] The runtime listens on the local endpoint only and requires a token.
-- [ ] The security and dependency review is complete and recorded.
-- [ ] Factory reset clears app data and leaves project files and worktrees.
-
-**Quality**
-
-- [ ] `npm run typecheck` passes.
-- [ ] The full `npm test` suite passes and the count is recorded.
-- [ ] `npm run build` passes.
-- [ ] A labeled test exists for every new behavior in this plan.
-- [ ] Every view passes the keyboard, contrast and reduced-motion check.
-
-**Release**
-
-- [ ] `npm run dist:win` produces the installer and ZIP.
-- [ ] The installer is signed, or its unsigned status is accepted in writing.
-- [ ] A clean Windows machine installs and runs the app.
-- [ ] README, MCP setup, usage docs and the connector matrix match the build.
-- [ ] The release draft has checksums and known limits.
-- [ ] Version 1.0.0 is set in `package.json` and the lockfile.
+- [ ] An edit runs in an isolated worktree; the owner can review the current diff, apply with approval, keep or discard it, and recover or explicitly clean up the worktree. Stale review is refused.
+- [ ] Concurrent chats keep their own messages, state and Stop controls.
+- [ ] Chosen connectors show honest status; unavailable or untested roles are marked unverified. Unknown usage stays unknown and estimates do not block work.
+- [ ] Chosen saved workflows, continuous jobs and graphs retain work through the limits and restarts they claim to support; gates and revisions are checked where used.
+- [ ] Documents protect dirty edits and external changes; proposed changes can be applied, discarded and undone.
+- [ ] The activity panel shows only available events for the active run and clearly identifies unsupported detail.
+- [ ] The chosen MCP host can delegate, inspect and cancel a run. If reviewed apply is used, desktop approval is required and stale review is refused.
+- [ ] Workers in use can be identified and revoked; queued work can be inspected and cancelled.
+- [ ] Local or offline routes and their dependencies behave as documented.
+- [ ] Active views are usable at the owner's normal settings, including keyboard and scaling needs.
 
 ---
 
-## 7. Decisions the owner must make
+## 7. Personal decisions and defaults
 
-| # | Decision | Recommended choice |
-| --- | --- | --- |
-| 1 | Code signing | Buy or use a certificate before 1.0. An unsigned app shows a security warning that will lose users. |
-| 2 | Auto-update | Ship without it in 1.0; add signed auto-update in 1.1. |
-| 3 | Freebuff automation | Keep the manual handoff. There is no vendor-approved unattended interface. |
-| 4 | Dynamic router in a granted fallback chain | Allow it only when the saved policy grants it, and label it. Today it is always skipped. |
-| 5 | Claude Code usage bridge | Do not write a `statusLine` command into user settings by default. Offer it as an explicit opt-in later. |
-| 6 | Gemini CLI | Add it after Phase 0. It is the largest gap between the catalog and the market. |
-| 7 | Graph cutover | Keep the workflow editor until graph gates and revisions pass the legacy fixtures. |
-| 8 | CodeArts and TRAE | Keep CodeArts as setup-only and TRAE excluded until a headless, signed-in path is verified. |
-| 9 | Platform scope | Ship Windows 1.0. Treat macOS as a later project; do not claim it in the README. |
-| 10 | Usage estimates | Keep them advisory. Do not block runs on an estimate. |
+These are recommendations, not assumed choices. Record the owner's actual selections as they become known.
+
+| Decision | Personal-use default |
+| --- | --- |
+| Active connectors, models and MCP hosts | Select only those the owner wants; verify the used roles and record unavailable integrations as unverified. |
+| Local installation | Use the existing development build or an unsigned local installer. Signing, publication and auto-update are optional. |
+| Backups | Keep a verified local backup and, if the owner wants protection from machine loss, another owner-controlled copy. Treat backup contents as sensitive. |
+| Credentials | Prefer existing OS-protected storage and connector sign-in. Document whether a restored setup needs reauthentication; do not promise credentials are portable. |
+| Freebuff and Freecode | Keep manual handoffs until the owner wants and verifies a different approach. |
+| Fallback routing | Allow only routes granted by saved policy; label dynamic routing and costs. |
+| Usage estimates | Keep estimates advisory and separate from explicitly configured budget policies. |
+| Graph cutover | Keep the existing workflow editor until the owner needs cutover and graph gates and revisions pass parity checks. |
+| Platform | Focus on the owner's Windows machine. Other operating systems and clean-machine qualification are optional. |
+| Gemini CLI and other additions | Add a connector when it serves a real workflow, then verify its used roles. |
 
 ---
 
-## 8. What not to build yet
+## 8. Keep out of the core milestone
 
-- Cloud sync, accounts or team features. Honeycomb is a local tool.
+These can be reconsidered if the owner wants them:
+
+- Public launch, code-signing purchase, a release service, automatic updates, marketplace coverage and support for other users.
+- Cloud sync, accounts or team features.
 - Automatic merge, push or worktree cleanup.
-- A second provider engine for the terminal panel.
-- Native session resume, live steering or provider child events for connectors that do not expose them.
-- More connectors than can be live-checked in the same release.
-- Rich documents, images or real-time collaboration in v1.
+- A second provider engine for the activity panel.
+- Native session resume, live steering or provider events for connectors that do not expose them.
+- New connectors or MCP hosts solely to expand a catalog.
+- Rich documents, images or real-time collaboration.
 - A general agent graph tool bridge that lets agents change their own graph.
 
 ---
 
 ## 9. Checks to run
 
-Run these from the repository root.
+Run from the repository root when relevant. The full test command builds first; packaging is optional for a local development install.
 
-```
+```sh
 npm run typecheck
 npm test
 npm run build
+# If using an installer:
 npm run dist:win
 ```
 
 Focused checks while working:
 
-```
+```sh
 node --test test/run-service.test.mjs test/worktree.test.mjs
 node --test test/runtime-routing.test.mjs test/mcp-server.test.mjs
 node --test test/connector-quota.test.mjs test/reset-rules.test.mjs
 ```
 
-Live checks need a signed-in account and a person. Record the connector version, the route, the run ID and the exact result. A fixture test is not a live check, and a live check does not prove account entitlement.
-
-For every finished task, add the evidence link here or in the matching design document. An item without evidence stays open.
+Live checks need the relevant installed and signed-in connector. Record its version, role, route, run ID and result, without secrets or private prompts. A fixture test is not a live check; an unavailable check remains unverified. Record backup, restore and upgrade results separately, including what was excluded and any reauthentication or worktree repair required.
