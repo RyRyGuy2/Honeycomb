@@ -56,6 +56,20 @@ export const omi: ProviderAdapter = {
   diagnoseStderr: diagnose("Omi", "omi login"),
 };
 
+const ALYSIS_ANSI = /\x1b\[[0-?]*[ -/]*[@-~]/g;
+
+/** Keeps only the final answer after Alysis's one-shot status block and rule line. */
+export function cleanAlysisOutput(output: string) {
+  const text = output.replace(ALYSIS_ANSI, "").replace(/\r\n?/g, "\n");
+  const lines = text.split("\n");
+  let start = -1;
+  for (let index = lines.length - 1; index >= 0; index--) {
+    if (/^\s*[─━]{10,}(?:\s.*)?$/.test(lines[index] ?? "")) { start = index + 1; break; }
+  }
+  const answer = (start >= 0 ? lines.slice(start) : lines).join("\n").trim();
+  return answer || text.trim();
+}
+
 export const alysis: ProviderAdapter = {
   id: "alysis", name: "Alysis Code", executableName: "alysis", override: "HONEYCOMB_ALYSIS_PATH",
   installDirectories: [localBin], npmLaunchers: [], authEnvironment: [], headless: true, editOnly: true, parseVersion,
@@ -70,6 +84,7 @@ export const alysis: ProviderAdapter = {
       input: scopedPrompt(prompt, mode), env: { PYTHONUTF8: "1" } };
   },
   decode() { return undefined; },
+  cleanOutput: cleanAlysisOutput,
   diagnoseStderr: diagnose("Alysis Code", "alysis login"),
 };
 

@@ -83,7 +83,8 @@ export async function streamHeadlessCli(
     if (!json) {
       const issue = provider.diagnoseOutput?.(result.output);
       if (issue) throw new Error(issue);
-      reply = provider.id === "junie" ? cleanJunieOutput(result.output) : result.output;
+      reply = provider.id === "junie" ? cleanJunieOutput(result.output)
+        : provider.cleanOutput ? provider.cleanOutput(result.output) : result.output;
     }
     else reply ??= parts.join("\n\n");
     if (!reply?.trim()) throw new Error(provider.id === "antigravity"

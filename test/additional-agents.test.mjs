@@ -3,7 +3,7 @@ import { test } from "node:test";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { alysis, clixad, hermes, nous, omi, vibe } from "../dist/providers/additional-agents.js";
+import { alysis, cleanAlysisOutput, clixad, hermes, nous, omi, vibe } from "../dist/providers/additional-agents.js";
 import { streamHeadlessCli } from "../dist/providers/stream.js";
 
 const fixture = (script) => ({ file: process.execPath, args: ["-e", script, "--"], env: process.env, timeoutMs: 5000 });
@@ -59,6 +59,28 @@ test("Alysis uses managed stdin, explicit auto mode and retains sensitive-comman
   const events = [];
   await streamHeadlessCli(alysis, fixture(`const fs=require('node:fs'),assert=require('node:assert/strict');assert.ok(fs.readFileSync(0,'utf8').endsWith(${JSON.stringify(prompt)}));console.log('Implemented and verified.');`), prompt, "exact-model", "edit", (event) => events.push(event));
   assert.match(events.at(-1).text, /verified/);
+});
+
+test("Alysis keeps only the final answer after its one-shot transcript and rule line", async () => {
+  const transcript = [
+    "honeycomb-chat-xHetYE · gpt-6-luna · auto │ Work only in the supplied Honeycomb Git worktree.",
+    "│ Connector test for Alysis Code. Reply with the single word OK.",
+    "• Understanding your request.",
+    "• Writing the final response.",
+    "──────────────────────────────────────────────── 5s",
+    "OK",
+  ].join("\n");
+  assert.equal(cleanAlysisOutput(transcript), "OK");
+  assert.equal(cleanAlysisOutput("\x1b[2K\r\n" + transcript + "\r\n"), "OK");
+  const multi = [
+    "header │ prompt",
+    "─".repeat(40) + " 12s",
+    "First line.",
+    "",
+    "Second line.",
+  ].join("\n");
+  assert.equal(cleanAlysisOutput(multi), "First line.\n\nSecond line.");
+  assert.equal(cleanAlysisOutput("Plain reply without a rule.\n"), "Plain reply without a rule.");
 });
 
 test("Clixad never edits or silently accepts an unsupported model override", () => {

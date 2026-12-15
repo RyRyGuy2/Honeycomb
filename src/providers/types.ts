@@ -49,4 +49,6 @@ export interface ProviderAdapter {
   decode(event: Record<string, unknown>): ProviderUpdate | undefined;
   diagnoseStderr?(stderr: string): string | undefined;
   diagnoseOutput?(stdout: string): string | undefined;
+  /** Removes terminal chrome from a plain-text reply before Honeycomb shows it. */
+  cleanOutput?(stdout: string): string;
 }
