@@ -566,10 +566,10 @@ body.resizing-details { cursor: col-resize; user-select: none; }
 .run-state .status-dot[data-status="running"], .run-state .status-dot[data-status="stopping"] { background: var(--accent); }
 .run-state .status-dot[data-status="failed"] { background: var(--accent-hover); }
 .run-state .status-dot[data-status="cancelled"] { background: var(--strong-border); }
-.run-facts { display: grid; gap: 8px; margin-top: 14px; }
-.run-facts > div { display: flex; gap: 12px; justify-content: space-between; font-size: 12px; }
-.run-facts dt { color: var(--muted); }
-.run-facts dd { inline-size: max-content; max-inline-size: 60%; overflow-wrap: anywhere; text-align: right; }
+.run-facts { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; margin-top: 14px; }
+.run-facts > div { display: flex; gap: 12px; justify-content: space-between; min-width: 0; font-size: 12px; }
+.run-facts dt { flex: 0 0 auto; color: var(--muted); }
+.run-facts dd { min-width: 0; inline-size: max-content; max-inline-size: 60%; overflow-wrap: anywhere; text-align: right; }
 .run-usage { margin-top: 20px; padding-top: 17px; border-top: 1px solid var(--border); }
 .run-usage h3 { font-size: 13px; }
 .run-usage p { margin-top: 8px; }
