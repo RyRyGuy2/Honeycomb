@@ -13,7 +13,7 @@ Related documents:
 | Document | Use |
 | --- | --- |
 | [design-order.md](./design-order.md) | Original milestones and verification rules. |
-| [documents-tab-implementation-plan.md](./documents-tab-implementation-plan.md) | Detailed design for the Documents tab. Ready to build; no code exists yet. |
+| [documents-tab-implementation-plan.md](./documents-tab-implementation-plan.md) | Detailed design for the Documents tab. Implemented 15 December 2026; fixture visual smoke passed, live chat and apply still open. |
 | `docs/connector-activity-terminal-plan.md` | Detailed design for the live connector panel. Ready to build; no code exists yet. Not committed, so it is not linked. |
 | [agent-graph-plan.md](./agent-graph-plan.md) | Graph phases 0–8. Phases 0–6 are in use; phase 7 is partial. |
 | [routing-mcp-design.md](./routing-mcp-design.md), [routing-mcp-progress.md](./routing-mcp-progress.md) | Routing and MCP design and history. |
@@ -21,6 +21,10 @@ Related documents:
 | [next-steps.md](./next-steps.md) | Live checks and small routing defects still open. |
 | [usage-tracking-next-plan.md](./usage-tracking-next-plan.md) | Usage work in five priorities. |
 | [continuous-workflows-progress.md](./continuous-workflows-progress.md) | Continuous Smart jobs and their known gaps. |
+| [connector-matrix.md](./connector-matrix.md) | Connector role table generated from the single role registry (CON-1, CON-2). |
+| [live-verification.md](./live-verification.md) | Dated record of checks run and checks still unverified. |
+| [personal-operations.md](./personal-operations.md) | Data inventory, backup/restore, recovery, maintenance and diagnostics (PERS-1, PERS-2, PERS-4, PERS-7). |
+| [security-review.md](./security-review.md), [privacy-data-flow.md](./privacy-data-flow.md) | Static security review and data-flow map (SEC-1, PERS-5). |
 
 ---
 
@@ -79,23 +83,23 @@ On the owner's Windows machine, verify the steps that match the active workflow.
 | Chats | Shipped | Chat and Code modes, model and thinking choice, 5–30 minute limits, streaming, Stop, follow-ups with bounded context, saved history, drafts. | `src/renderer/app.ts`, `src/service/runs.ts`, `test/chat.test.mjs` | Long live sessions with each connector. |
 | Concurrent chats | Shipped | Independent chats, scoped events, per-chat Stop, sidebar running and unread marks, 1–4 turn limit. | [concurrent-chats-plan.md](./concurrent-chats-plan.md), `test/run-service.test.mjs` | With real connectors at a raised limit. |
 | Editing in worktrees | Shipped | Branch and worktree per edit run, per-file diff, review token, apply as one local commit, keep or discard, leases, stale-review protection. | `src/service/worktree.ts`, `test/worktree.test.mjs` | Edit runs for most edit-only connectors. |
-| Continuation and checkpoints | Shipped | Bounded task packet, **Continue with…**, checkpoint export (`.md` and `.json`), import, resume checks, quota warning at 15%. | `src/shared/continuation.ts`, `src/shared/checkpoints.ts`, `test/continuation.test.mjs`, `test/checkpoint.test.mjs` | Cross-machine resume is refused by design: an imported checkpoint is read only until its worktree exists here. Visual check of the dialogs. |
+| Continuation and checkpoints | Shipped | Bounded task packet, **Continue with…**, checkpoint export (`.md` and `.json`), import, resume checks, quota warning at 15%. | `src/shared/continuation.ts`, `src/shared/checkpoints.ts`, `test/continuation.test.mjs`, `test/checkpoint.test.mjs` | Cross-machine resume is refused by design: an imported checkpoint is read only until its worktree exists here. Live resume with a real worker. |
 | Smart routing | Shipped | Saved route order, fallback modes, billing filter, quota pools, failure classes, automatic rotation, parking, durable handoff. | `src/shared/model-routes.ts`, `src/service/route-handoff.ts`, `test/route-selection.test.mjs` | The route editor was never seen in a running window. |
-| Saved workflows | Shipped | List, planner, templates, steps, gates, revisions, step inputs, attempts, recovery, run outline, Freebuff handoff. | `src/service/workflow-runner.ts`, `test/workflow.test.mjs`, `test/workflow-recovery.test.mjs` | Quota parking; visual pass. |
-| Continuous Smart jobs | Shipped | Versioned job, milestones, acceptance, budgets, review before completion, stop and resume, no replay. | `src/shared/continuous.ts`, `test/continuous-workflow.test.mjs` | Checkpoint export; visual pass. |
+| Saved workflows | Shipped | List, planner, templates, steps, gates, revisions, step inputs, attempts, recovery, run outline, Freebuff handoff, quota parking with **Continue on another route** at a safe boundary. | `src/service/workflow-runner.ts`, `test/workflow.test.mjs`, `test/workflow-recovery.test.mjs`, `test/workflow-parking.test.mjs` | Live connector parking and continuation. |
+| Continuous Smart jobs | Shipped | Versioned job, milestones, acceptance, budgets, review before completion, stop and resume, no replay, checkpoint export and resume with milestone state. | `src/shared/continuous.ts`, `src/shared/checkpoints.ts`, `test/continuous-workflow.test.mjs`, `test/continuous-checkpoint.test.mjs`, `test/continuous-adopt.test.mjs` | Real worktree resume. |
 | Agent graphs | Shipped through phase 6 | Canvas, add/move/connect/delete, undo, layout, templates, validation, execution, shared worktree, live changes, delegation limits, capabilities, replay, outline, delete. | `src/service/agent-graph-execution.ts`, `test/agent-graph-execution.test.mjs`, `test/graph-*.test.mjs` | Graph-native gates, cutover, historical run migration, two real agents live. |
-| CLI connectors | Shipped, uneven coverage | 20 adapters; detection; managed installs; quick setup; model lists for Codex, OpenCode, Claude, Kilo and others; read-only and edit paths; path overrides. | `src/providers/*`, `test/connectors.test.mjs`, `test/connector-discovery.test.mjs` | Live runs for most connectors; edit runs for edit-only connectors. |
+| CLI connectors | Shipped, uneven coverage | 20 adapters; detection; managed installs; quick setup; model lists for Codex, OpenCode, Claude, Kilo and others; read-only and edit paths; path overrides; one role registry drives editing, graph and free-agent rules. | `src/providers/*`, `src/shared/connector-roles.ts`, [connector-matrix.md](./connector-matrix.md), `test/connectors.test.mjs`, `test/connector-discovery.test.mjs`, `test/connector-roles.test.mjs` | Live runs for most connectors; edit runs for edit-only connectors. |
 | Chat connections | Shipped | Ollama, FreeLLMAPI, LM Studio, OpenRouter, Google Gemini (API key), llama.cpp, vLLM, custom OpenAI-compatible; encrypted keys; model discovery; test prompt; follow-ups. | `src/providers/http-chat.ts`, `src/service/chat-profiles.ts`, `test/http-chat.test.mjs` | Tool activity is not shown because these APIs do not report it. |
 | Copilot paths | Partial | Microsoft Copilot for Windows through accessibility controls; Copilot Web in a hidden profile; clipboard fallbacks. | `src/providers/windows-copilot.ts`, `src/providers/copilot-web.ts`, `test/copilot-clipboard.test.mjs` | Fragile UI automation; only partly live-checked. |
 | Freebuff and Freecode | Shipped as manual handoffs | Right-side Freebuff terminal panel, sessions, prompt copy, reply matching, timer; Freecode external terminal handoff. | `src/service/freebuff-session.ts`, `src/renderer/smart.ts`, `test/freebuff-matcher.test.mjs` | No automation by design; no reply import for Freecode. |
 | Usage tracker | Shipped core, partial live data | JSONL journal, budgets, manual readings, activity, CSV, reset rules, OpenCode learning, Codex and OpenCode Go readers, Antigravity reader (in progress). | `src/shared/usage-journal.ts`, `src/service/usage-*.ts`, `test/usage-*.test.mjs` | Account identity, per-request accounting, reset editor, alerts, large-history scale. |
-| MCP runtime | Shipped | Durable SQLite store, runs, plans, assignments, attempts, leases, workers, artifacts, recovery, authenticated local IPC, desktop start and restart. | `src/runtime/*`, `test/runtime.test.mjs`, `test/runtime-routing.test.mjs` | Packaged Electron run with `node:sqlite`; load beyond test sizes. |
+| MCP runtime | Shipped | Durable SQLite store, runs, plans, assignments, attempts, leases, workers, artifacts, recovery, authenticated local IPC, desktop start and restart, route health expiry and `checkedAt`. | `src/runtime/*`, `test/runtime.test.mjs`, `test/runtime-routing.test.mjs`, `test/route-health.test.mjs`, [live-verification.md](./live-verification.md) | Full packaged desktop run; load beyond test sizes. |
 | MCP adapter | Shipped | Stdio server with 12 tools, route list, project scoping, durable start, read, diff, cancel, worker claim and submit. | `src/mcp/server.ts`, `test/mcp-server.test.mjs`, `test/mcp-worker.test.mjs` | Claude Code setup; reviewed apply; worker management UI. |
-| Documents tab | Missing | Nothing exists yet. Detailed plan is ready. | [documents-tab-implementation-plan.md](./documents-tab-implementation-plan.md) | Everything. |
+| Documents tab | Shipped (tests), fixture visual check | Project-local `Documents` folder with nested folders and `.md` files, `overview.md` lifecycle, atomic saves with external-change guard, rename/move/delete, search, per-document chat proposals with apply/discard/undo, IPC and renderer view. | [documents-tab-implementation-plan.md](./documents-tab-implementation-plan.md), `src/shared/documents.ts`, `src/service/document-store.ts`, `src/service/document-chat.ts`, `src/renderer/documents-view.ts`, `test/document-store.test.mjs`, `test/document-chat.test.mjs` | Live document chat and apply; Copilot chat connections are not offered in document chat; chat history and undo are in memory only. |
 | Connector activity panel | Missing | Only the Freebuff panel exists. Detailed plan is ready locally but is not committed. | `docs/connector-activity-terminal-plan.md` | Everything. |
 | Windows release | Shipped, unsigned | `electron-builder` NSIS installer and ZIP, draft GitHub release workflow, version check, checksums. | `electron-builder.yml`, `.github/workflows/` | Code signing, auto-update, clean-machine install. |
 
-**Recorded checks:** the repository has 52 test files. The last recorded full suite in the project documents is 434 passing tests on 10 December 2026 ([routing-mcp-progress.md](./routing-mcp-progress.md)). Later commits have their own tests. Run `npm test` for a current number before a release.
+**Recorded checks:** the repository has 60 test files. On 15 December 2026 `npm run typecheck`, `npm run build` and `node --test` passed, with 500 tests passing and 0 failing ([live-verification.md](./live-verification.md)). Earlier records are in [routing-mcp-progress.md](./routing-mcp-progress.md). Run `npm test` for a current number before a release.
 
 ---
 
@@ -177,7 +181,7 @@ These are additions to the existing backlog, not claims about implemented behavi
 
 Roles use the current adapters, not vendor claims. "Live" is a signed-in run on this machine.
 
-This table is a snapshot of adapter roles on 14 December 2026, not proof of a current live run. A generated `docs/connector-matrix.md` is a planned deliverable under CON-1; it does not yet exist in the committed baseline. Until then, record active-connector results in `docs/live-verification.md` when that file is created.
+This table is a snapshot of adapter roles on 14 December 2026, not proof of a current live run. [connector-matrix.md](./connector-matrix.md) now holds the adapter role table generated from the single registry. Record active-connector live results in [live-verification.md](./live-verification.md). On 15 December 2026 no live connector run was made, so the matrix marks every row unverified.
 
 | Connector | Chat | Code review | Worktree edit | Usage reader | Live check |
 | --- | --- | --- | --- | --- | --- |
@@ -269,21 +273,21 @@ Mark items with dated evidence. For a when-used item, record either the check or
 - [ ] The active projects and connectors are recorded; at least one chosen connector is live-checked, with its supported roles and limits.
 - [ ] A chat streams, stops, and retains history through restart; errors explain a useful next step.
 - [ ] The owner can find recent work, distinguish active, failed and interrupted runs, and locate preserved artifacts.
-- [ ] Important data and locations are inventoried; a consistent backup has been verified and restored in isolation.
+- [ ] Important data and locations are inventoried; a consistent backup has been verified and restored in isolation. (15 Dec 2026: inventory, backup and isolated-restore scripts and tests exist; the check used temporary fixture data only, so the populated-data restore is still open.)
 - [ ] An upgrade and the applicable rollback or restore procedure are recorded and checked against populated data.
 - [ ] Missing files, corrupt data, disk-full conditions, expired login, network loss and interruption have documented recovery paths; high-risk cases are exercised.
-- [ ] Diagnostics are locally available, reviewable and redacted before any sharing; nothing is automatically uploaded.
-- [ ] Data sent to active connectors, local retention, credentials and runtime access are understood; critical security boundaries and accepted risks are recorded.
-- [ ] The owner can build, start and maintain the app on the intended Windows machine, and knows where its data is stored.
-- [ ] Typecheck, relevant tests and build pass, or failures and their impact are recorded.
+- [ ] Diagnostics are locally available, reviewable and redacted before any sharing; nothing is automatically uploaded. (15 Dec 2026: local export script with redaction tests exists in [personal-operations.md](./personal-operations.md); owner review of real output is open.)
+- [ ] Data sent to active connectors, local retention, credentials and runtime access are understood; critical security boundaries and accepted risks are recorded. (15 Dec 2026: [security-review.md](./security-review.md) and [privacy-data-flow.md](./privacy-data-flow.md) record the static review; owner review is open.)
+- [ ] The owner can build, start and maintain the app on the intended Windows machine, and knows where its data is stored. (15 Dec 2026: data paths and maintenance steps are in [personal-operations.md](./personal-operations.md); the development build passes; starting the desktop window was not rechecked.)
+- [x] Typecheck, relevant tests and build pass, or failures and their impact are recorded. (15 Dec 2026: `npm run typecheck`, `npm run build` and 500 tests passed; see [live-verification.md](./live-verification.md).)
 
 **When used**
 
 - [ ] An edit runs in an isolated worktree; the owner can review the current diff, apply with approval, keep or discard it, and recover or explicitly clean up the worktree. Stale review is refused.
 - [ ] Concurrent chats keep their own messages, state and Stop controls.
 - [ ] Chosen connectors show honest status; unavailable or untested roles are marked unverified. Unknown usage stays unknown and estimates do not block work.
-- [ ] Chosen saved workflows, continuous jobs and graphs retain work through the limits and restarts they claim to support; gates and revisions are checked where used.
-- [ ] Documents protect dirty edits and external changes; proposed changes can be applied, discarded and undone.
+- [ ] Chosen saved workflows, continuous jobs and graphs retain work through the limits and restarts they claim to support; gates and revisions are checked where used. (15 Dec 2026: saved-workflow quota parking and continuous checkpoints have automated tests; the fixture desktop check passed, but live continuation is still open.)
+- [ ] Documents protect dirty edits and external changes; proposed changes can be applied, discarded and undone. (15 Dec 2026: store, chat and IPC tests pass; the fixture desktop check passed, but live document chat and apply are still open.)
 - [ ] The activity panel shows only available events for the active run and clearly identifies unsupported detail.
 - [ ] The chosen MCP host can delegate, inspect and cancel a run. If reviewed apply is used, desktop approval is required and stale review is refused.
 - [ ] Workers in use can be identified and revoked; queued work can be inspected and cancelled.
@@ -347,3 +351,26 @@ node --test test/connector-quota.test.mjs test/reset-rules.test.mjs
 ```
 
 Live checks need the relevant installed and signed-in connector. Record its version, role, route, run ID and result, without secrets or private prompts. A fixture test is not a live check; an unavailable check remains unverified. Record backup, restore and upgrade results separately, including what was excluded and any reauthentication or worktree repair required.
+
+---
+
+## 10. Progress record — 15 December 2026
+
+Work done on branch `dev` on top of `cd09ff7`. Full checks and limits are in [live-verification.md](./live-verification.md). `npm run typecheck`, `npm run build` and `node --test` passed: 500 tests passed, 0 failed (60 test files). A fixture desktop pass checked the Documents tab, the parked route picker and the continuous resume dialog; the defects it found were fixed and are listed in [live-verification.md](./live-verification.md).
+
+| Item | Result | Evidence | Still unverified |
+| --- | --- | --- | --- |
+| UI-1 Documents tab | Built to the detailed plan: tree, overviews, atomic saves with external-change guard, search, per-document chat proposals with apply/discard/undo, IPC and renderer view. | `src/shared/documents.ts`, `src/service/document-store.ts`, `src/service/document-chat.ts`, `src/renderer/documents-view.ts`, `test/document-store.test.mjs`, `test/document-chat.test.mjs` | Live document chat and apply; Copilot connections in document chat; in-memory chat history and undo. |
+| CON-2 Capability truth | One registry owns connector roles; `editing.ts`, `free-agents.ts`, `graph-capabilities.ts` and `connectors` derivation use it. | `src/shared/connector-roles.ts`, `test/connector-roles.test.mjs` | — |
+| CON-1 Capability matrix (partial) | Generated adapter role table; every live check marked unverified until a dated signed-in run exists. | [connector-matrix.md](./connector-matrix.md) | Live role checks for the active connectors. |
+| ENG-1 Route health | Expired `route_health` rows are deleted on read and write; `checkedAt` is persisted and exposed in route views and `list_routes`. | `src/runtime/store.ts`, `src/runtime/service.ts`, `src/mcp/server.ts`, `test/route-health.test.mjs`, [mcp-setup.md](./mcp-setup.md), [runtime.md](./runtime.md) | — |
+| ENG-2 Saved workflow parking | Quota failure parks the step at a safe boundary, keeps the worktree and waits; desktop shows **Continue on another route**. | `src/service/workflow-runner.ts`, `src/main/index.ts`, `src/renderer/app.ts`, `test/workflow-parking.test.mjs` | Live quota park and continuation. |
+| ENG-3 Continuous checkpoints | Continuous jobs create checkpoint records; export/import/resume keeps milestone state and does not replay completed milestones. | `src/shared/checkpoints.ts`, `src/service/checkpoints.ts`, `src/service/smart-workflow.ts`, `src/main/index.ts`, `test/continuous-checkpoint.test.mjs`, `test/continuous-adopt.test.mjs` | Real worktree resume. |
+| ENG-8 Storage check | Packaged Electron 45.5.0 binary (Node v24.22.3) created, reopened and reconciled `runtime.db` with `node:sqlite`; expected experimental warning recorded. | [live-verification.md](./live-verification.md) | Full packaged desktop and runtime launch; load beyond test sizes. |
+| PERS-1, PERS-2, PERS-4, PERS-7 | Data inventory, backup/verify/isolated-restore scripts, local diagnostics export with redaction, operations and maintenance notes. | `scripts/personal-backup.mjs`, `scripts/personal-diagnostics.mjs`, [personal-operations.md](./personal-operations.md), `test/personal-ops.test.mjs` | Run against populated `%APPDATA%\Honeycomb`; upgrade test; Windows account or machine change; worktree repair; disk-full and corruption cases. |
+| SEC-1, PERS-5 | Static security review and privacy data-flow map with dependency and license inventory. | [security-review.md](./security-review.md), [privacy-data-flow.md](./privacy-data-flow.md) | Follow-up actions listed in the review; dynamic testing was not done. |
+| PERS-3, PERS-6 | Failure and recovery paths, daily operations, and backup/restore steps documented from the code. | [personal-operations.md](./personal-operations.md) | High-risk failure cases still need recorded manual checks on real data. |
+
+Open backlog after this pass: UI-2 to UI-7 (live connector panel, catalog cards, usage editor, MCP panel, first-run checklist, visual/accessibility pass); the live part of CON-1; CON-3 to CON-6; MCP-1 to MCP-5; ENG-4 to ENG-7 and ENG-9; PERS-8, PERS-11 and PERS-12; the remaining failures discovered by real connector checks.
+
+Next action for personal v1: complete Phase 0 with the owner's real active set, run the live smoke checks and the UI inspection, and run a real backup/verify/isolated restore. Unselected Phase 2 and Phase 3 items stay optional.
