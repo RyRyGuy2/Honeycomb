@@ -66,7 +66,7 @@ export const codebuddy: ProviderAdapter = {
   decode(event) {
     if (event.type !== "result") return;
     if (event.is_error === true || event.subtype && event.subtype !== "success") {
-      return { failed: typeof event.result === "string" ? event.result : "CodeBuddy could not complete the task." };
+      return { failed: codebuddyFailure(event) };
     }
     const usage = asRecord(event.usage);
     return { completed: true, events: [{ type: "message", text: event.result },
@@ -74,6 +74,27 @@ export const codebuddy: ProviderAdapter = {
   },
   diagnoseStderr: diagnose("CodeBuddy", "codebuddy"),
 };
+
+const CODEBUDDY_ERRORS: Record<string, string> = {
+  auth: "CodeBuddy rejected the credentials. Check CODEBUDDY_API_KEY, or sign in again with codebuddy.",
+  quota: "The CodeBuddy account is rate limited or out of credits. Wait for the quota to reset, or top up the account.",
+  network: "CodeBuddy could not reach its service. Check the network and proxy settings, then retry.",
+  model_service: "The CodeBuddy model service returned a server error. Try again shortly.",
+};
+
+function codebuddyFailure(event: Record<string, unknown>) {
+  const result = typeof event.result === "string" ? event.result.trim() : "";
+  if (result) return result;
+  const info = Array.isArray(event.errors_info) ? event.errors_info.map((entry) => asRecord(entry)).filter(Boolean) : [];
+  const category = info.map((entry) => typeof entry?.category === "string" ? entry.category : "").find((value) => CODEBUDDY_ERRORS[value]);
+  if (category) return CODEBUDDY_ERRORS[category];
+  const single = typeof event.error === "string" ? event.error.trim() : typeof event.message === "string" ? event.message.trim() : "";
+  if (single) return single;
+  const errors = Array.isArray(event.errors) ? event.errors.map((entry) => typeof entry === "string" ? entry.trim() : "").filter(Boolean) : [];
+  if (errors.length) return errors.join(" " );
+  const details = info.map((entry) => [entry?.message, entry?.details].filter((value): value is string => typeof value === "string" && Boolean(value.trim())).join(": ")).filter(Boolean);
+  return details[0] || "CodeBuddy could not complete the task.";
+}
 
 export const kiro: ProviderAdapter = {
   id: "kiro", name: freeAgentCatalog.kiro.name, executableName: "kiro-cli", override: "HONEYCOMB_KIRO_PATH", npmLaunchers: [],
