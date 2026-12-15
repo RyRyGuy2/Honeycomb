@@ -1,6 +1,6 @@
 import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, nativeTheme, Notification, protocol, safeStorage, session, shell } from "electron";
 import { mkdir, mkdtemp, readFile, rename, rmdir, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { claude, claudeModelCatalog, parseClaudeModel } from "../providers/claude.js";
@@ -27,6 +27,7 @@ import { applyFactoryReset, requestFactoryReset } from "../service/factory-reset
 import { runProcess } from "../service/process.js";
 import { FREEBUFF_EXPORT_PATTERN, configureManagedFreebuff, findFreebuffCommand, findFreebuffTerminal, findFreebuffTranscript, openFreebuffTerminal, readFreebuffTranscript, readSavedFreebuffExchange, readSavedFreebuffExchanges } from "../service/freebuff.js";
 import { createFreebuffSessions } from "../service/freebuff-session.js";
+import { createFreebuffMcpSetup } from "../service/freebuff-mcp-setup.js";
 import { findFreecodeTerminal } from "../service/freecode.js";
 import { createFreebuffHelper } from "./freebuff-helper.js";
 import { createConnectorQuotas, quotaWarning } from "../service/connector-quota.js";
@@ -486,6 +487,32 @@ function mcpLaunchSpec(): McpLaunchSpec {
   };
 }
 
+const freebuffMcp = createFreebuffMcpSetup({
+  home: () => homedir(),
+  launch: mcpLaunchSpec,
+  detectCli: async () => {
+    if (process.platform !== "win32") {
+      return { found: false, detail: "Freebuff CLI detection is available on Windows; setup still writes the shared config." };
+    }
+    try {
+      await findFreebuffCommand();
+      return { found: true };
+    } catch (error) {
+      return { found: false, detail: error instanceof Error ? error.message : String(error) };
+    }
+  },
+});
+
+async function setupFreebuffMcp(): Promise<McpSetupStatus> {
+  await runtimeHandleReady();
+  await freebuffMcp.setup();
+  const status = await mcpSetupStatus();
+  if (!status.freebuff.configured) {
+    throw new Error(status.freebuff.detail || "Freebuff did not keep the Honeycomb MCP entry.");
+  }
+  return status;
+}
+
 async function runCodexMcp(args: string[]): Promise<{ code: number | null; output: string }> {
   const provider = providers.get("codex");
   if (!provider) throw new Error("The Codex connector is not available in this build.");
@@ -511,6 +538,7 @@ async function mcpSetupStatus(): Promise<McpSetupStatus> {
     entry: launch.args[0] ?? "",
     runtimeRunning: false,
     codex: { found: false, configured: false },
+    freebuff: await freebuffMcp.status(),
     setupCommand: mcpSetupCommand(),
   };
   try {
@@ -2066,6 +2094,8 @@ function registerHandlers() {
   handle("mcp-setup-status", () => mcpSetupStatus());
   handle("mcp-setup-codex", () => setupCodexMcp());
   handle("copy-mcp-setup-command", () => clipboard.writeText(mcpSetupCommand()));
+  handle("mcp-setup-freebuff", () => setupFreebuffMcp());
+  handle("copy-mcp-freebuff-config", () => clipboard.writeText(freebuffMcp.copyText()));
   handle("sidebar-menu", async (request, window) => {
     const { target, id, x, y } = asRecord(request) ?? {};
     if ((target !== "project" && target !== "chat" && target !== "workflow") || typeof id !== "string" ||

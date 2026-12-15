@@ -4422,6 +4422,10 @@ get("agent-run-settings-form", HTMLFormElement).addEventListener("submit", (even
 });
 let mcpSetup: McpSetupStatus | undefined;
 let mcpSetupBusy = false;
+function syncMcpSetupButtons() {
+  get("mcp-setup-codex", HTMLButtonElement).disabled = mcpSetupBusy || !mcpSetup?.codex.found;
+  get("mcp-setup-freebuff", HTMLButtonElement).disabled = mcpSetupBusy;
+}
 function showMcpSetup(status: McpSetupStatus) {
   mcpSetup = status;
   get("mcp-runtime-status").textContent = status.runtimeRunning
@@ -4432,45 +4436,69 @@ function showMcpSetup(status: McpSetupStatus) {
     : status.codex.configured
       ? "Codex: set up. Start a new Codex session to use Honeycomb."
       : `Codex: found, not set up yet.${status.codex.detail ? ` ${status.codex.detail}` : ""}`;
-  get("mcp-setup-codex", HTMLButtonElement).disabled = mcpSetupBusy || !status.codex.found;
+  get("mcp-freebuff-status").textContent = status.freebuff.configured
+    ? "Freebuff: set up. Start a new Freebuff session to use Honeycomb."
+    : `Freebuff: ${status.freebuff.found ? "found" : "CLI not found on PATH"}, not set up yet.${status.freebuff.detail ? ` ${status.freebuff.detail}` : ""}`;
+  syncMcpSetupButtons();
 }
 function loadMcpSetup() {
   if (mcpSetupBusy) return;
   mcpSetupBusy = true;
   void api.mcpSetupStatus().then(showMcpSetup)
     .catch((error) => { get("mcp-setup-status").textContent = actionMessage(error, "Could not read MCP setup status."); })
-    .finally(() => { mcpSetupBusy = false; });
+    .finally(() => { mcpSetupBusy = false; syncMcpSetupButtons(); });
 }
-get("mcp-setup-codex", HTMLButtonElement).addEventListener("click", async (event) => {
+async function runMcpSetup(
+  button: HTMLButtonElement,
+  idleLabel: string,
+  action: () => Promise<McpSetupStatus>,
+  success: string,
+  failure: string,
+) {
   if (mcpSetupBusy) return;
-  const button = event.currentTarget as HTMLButtonElement;
   const status = get("mcp-setup-status");
   mcpSetupBusy = true;
-  button.disabled = true;
+  syncMcpSetupButtons();
   button.textContent = "Setting up…";
   status.textContent = "";
   status.dataset.error = "false";
   try {
-    showMcpSetup(await api.setupCodexMcp());
-    status.textContent = "Codex is set up. Start a new Codex session to use Honeycomb.";
+    showMcpSetup(await action());
+    status.textContent = success;
   } catch (error) {
-    status.textContent = actionMessage(error, "Could not set up Codex.");
+    status.textContent = actionMessage(error, failure);
     status.dataset.error = "true";
   } finally {
     mcpSetupBusy = false;
-    button.textContent = "Set up Codex";
-    button.disabled = !mcpSetup?.codex.found;
+    button.textContent = idleLabel;
+    syncMcpSetupButtons();
   }
-});
-get("mcp-copy-setup", HTMLButtonElement).addEventListener("click", () => {
+}
+function copyMcpSetupText(action: () => Promise<void>, success: string, failure: string) {
   const status = get("mcp-setup-status");
-  void api.copyMcpSetupCommand().then(() => {
-    status.textContent = "Setup command copied.";
+  void action().then(() => {
+    status.textContent = success;
     status.dataset.error = "false";
   }).catch((error) => {
-    status.textContent = actionMessage(error, "Could not copy the setup command.");
+    status.textContent = actionMessage(error, failure);
     status.dataset.error = "true";
   });
+}
+get("mcp-setup-codex", HTMLButtonElement).addEventListener("click", (event) => {
+  void runMcpSetup(event.currentTarget as HTMLButtonElement, "Set up Codex", () => api.setupCodexMcp(),
+    "Codex is set up. Start a new Codex session to use Honeycomb.", "Could not set up Codex.");
+});
+get("mcp-setup-freebuff", HTMLButtonElement).addEventListener("click", (event) => {
+  void runMcpSetup(event.currentTarget as HTMLButtonElement, "Set up Freebuff", () => api.setupFreebuffMcp(),
+    "Freebuff is set up. Start a new Freebuff session to use Honeycomb.", "Could not set up Freebuff.");
+});
+get("mcp-copy-setup", HTMLButtonElement).addEventListener("click", () => {
+  copyMcpSetupText(() => api.copyMcpSetupCommand(), "Codex setup command copied.", "Could not copy the Codex setup command.");
+});
+get("mcp-copy-freebuff", HTMLButtonElement).addEventListener("click", () => {
+  copyMcpSetupText(() => api.copyFreebuffMcpConfig(),
+    "Freebuff MCP config copied. Paste it into Freebuff Desktop's custom MCP form, or merge its honeycomb entry into an existing ~/.agents/mcp.json file.",
+    "Could not copy the Freebuff MCP config.");
 });
 get("factory-reset", HTMLButtonElement).addEventListener("click", async (event) => {
   const button = event.currentTarget as HTMLButtonElement;

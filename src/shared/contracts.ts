@@ -847,6 +847,8 @@ export interface IpcCalls {
   "mcp-setup-status": () => import("./mcp-setup.js").McpSetupStatus;
   "mcp-setup-codex": () => import("./mcp-setup.js").McpSetupStatus;
   "copy-mcp-setup-command": () => void;
+  "mcp-setup-freebuff": () => import("./mcp-setup.js").McpSetupStatus;
+  "copy-mcp-freebuff-config": () => void;
   "documents-list-tree": (projectPath: string) => DocumentNode[];
   "documents-read-overview": (request: { projectPath: string; folderPath: string }) => DocumentContent;
   "documents-read": (request: { projectPath: string; path: string }) => DocumentContent;
@@ -985,6 +987,8 @@ export interface HoneycombApi {
   mcpSetupStatus: Invoke<"mcp-setup-status">;
   setupCodexMcp: Invoke<"mcp-setup-codex">;
   copyMcpSetupCommand: Invoke<"copy-mcp-setup-command">;
+  setupFreebuffMcp: Invoke<"mcp-setup-freebuff">;
+  copyFreebuffMcpConfig: Invoke<"copy-mcp-freebuff-config">;
   listDocumentTree: Invoke<"documents-list-tree">;
   readDocumentOverview: Invoke<"documents-read-overview">;
   readDocument: Invoke<"documents-read">;
