@@ -511,11 +511,12 @@ function renderControls() {
   } else if (workflow && !isWorkflowInProgress(workflow)) {
     message = actionError || "Continue this workflow with another step in the same project.";
   }
-  get("composer-model-summary").textContent = [
-    providerField.selectedOptions[0]?.textContent,
-    !get("chat-model-control").hidden ? chatModelField.selectedOptions[0]?.textContent : "",
-    !thinkingField.hidden ? thinkingField.selectedOptions[0]?.textContent : "",
-  ].filter(Boolean).join(" · ") || "Model";
+  const providerName = providerField.selectedOptions[0]?.textContent?.trim() ?? "";
+  const modelName = !get("chat-model-control").hidden && chatModelField.value
+    ? chatModelField.selectedOptions[0]?.textContent?.trim() ?? "" : "";
+  const thinkingName = !thinkingField.hidden && thinkingField.value
+    ? thinkingField.selectedOptions[0]?.textContent?.trim() ?? "" : "";
+  get("composer-model-summary").textContent = [providerName, modelName, thinkingName].filter(Boolean).join(" · ") || "Model";
   if (chatStatus.textContent !== message) chatStatus.textContent = message;
 }
 
