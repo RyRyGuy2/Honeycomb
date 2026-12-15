@@ -14,8 +14,13 @@ test("editing adapters explicitly refuse unsupported Chat and read-only roles", 
     assert.equal(adapter.editOnly, true);
     for (const mode of ["chat", "review"]) assert.throws(() => adapter.command(prompt, undefined, undefined, mode), /editing workers only/);
     const command = adapter.command(prompt, "exact-model", undefined, "edit");
-    assert.ok(command.input.endsWith(prompt));
-    assert.ok(!command.args.some((arg) => arg.includes(prompt)));
+    if (adapter === omi) {
+      assert.ok(command.args.at(-1).endsWith(prompt));
+      assert.equal(command.input, "");
+    } else {
+      assert.ok(command.input.endsWith(prompt));
+      assert.ok(!command.args.some((arg) => arg.includes(prompt)));
+    }
     assert.equal(command.args[command.args.indexOf("--model") + 1], "exact-model");
   }
 });
@@ -30,15 +35,18 @@ test("Vibe uses accept-edits rather than bypassing all permissions, forwards thi
   assert.ok(!events.some((event) => event.type === "usage"));
 });
 
-test("Omi uses scoped edit approval and parses its final result without inventing split token usage", async () => {
+test("Omi uses scoped edit approval and passes the task as a positional argument", async () => {
   const command = omi.command(prompt, "fast", undefined, "edit");
-  assert.deepEqual(command.args, ["-p", "--auto-edit", "--output-format", "json", "--model", "fast"]);
+  assert.deepEqual(command.args.slice(0, 6), ["-p", "--auto-edit", "--output-format", "json", "--model", "fast"]);
+  assert.ok(command.args.at(-1).endsWith(prompt));
+  assert.equal(command.args.length, 7);
+  assert.equal(command.input, "");
   assert.throws(() => omi.command(prompt, "fast", undefined, "edit", "high"), /no verified per-run thinking flag/);
   const events = [];
-  await streamHeadlessCli(omi, fixture(`require('node:fs').readFileSync(0);console.log(JSON.stringify({ok:true,result:'Implemented with Omi',tokens:100,filesChanged:['app.js']}));`), prompt, "fast", "edit", (event) => events.push(event));
+  await streamHeadlessCli(omi, fixture(`const argv=process.argv.slice(1);if(!argv.at(-1).includes(${JSON.stringify(prompt)}))process.exit(2);console.log(JSON.stringify({ok:true,result:'Implemented with Omi',tokens:100,filesChanged:['app.js']}));`), prompt, "fast", "edit", (event) => events.push(event));
   assert.equal(events.at(-1).text, "Implemented with Omi");
   assert.ok(!events.some((event) => event.type === "usage"));
-  await assert.rejects(streamHeadlessCli(omi, fixture(`require('node:fs').readFileSync(0);console.log(JSON.stringify({ok:false,result:'',error:'Weekly usage limit reached'}));`), prompt, undefined, "edit", () => {}), /Weekly usage limit reached/);
+  await assert.rejects(streamHeadlessCli(omi, fixture(`console.log(JSON.stringify({ok:false,result:'',error:'Weekly usage limit reached'}));`), prompt, undefined, "edit", () => {}), /Weekly usage limit reached/);
 });
 
 test("Alysis uses managed stdin, explicit auto mode and retains sensitive-command confirmations", async () => {

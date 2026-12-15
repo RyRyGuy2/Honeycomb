@@ -43,7 +43,9 @@ export const omi: ProviderAdapter = {
   command(prompt, model, _version, mode = "review", effort) {
     editingOnly("Omi", mode);
     savedEffortOnly("Omi", effort);
-    return { args: ["-p", "--auto-edit", "--output-format", "json", ...(model ? ["--model", model] : [])], input: scopedPrompt(prompt, mode) };
+    // -p is the one-shot flag and the task is the final positional argument.
+    return { args: ["-p", "--auto-edit", "--output-format", "json", ...(model ? ["--model", model] : []),
+      scopedPrompt(prompt, mode)], input: "" };
   },
   decode(event) {
     if (event.ok === false || typeof event.error === "string") return { failed: typeof event.error === "string" ? event.error : "Omi could not complete the task." };
