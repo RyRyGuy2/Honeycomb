@@ -5,7 +5,6 @@ import type {
 import type { RouteBilling } from "../shared/model-routes.js";
 import type { RoutingPolicy } from "../shared/routing-policy.js";
 import { addRunUsage } from "../shared/workflows.js";
-import { isCliProvider } from "../shared/editing.js";
 import { groupWorkerOptions, quotaApplies } from "../shared/provider-usage.js";
 import { freeAgentNames, freeAgentCatalog, isFreeAgentId } from "../shared/free-agents.js";
 import { continuousBudgetText } from "../shared/continuous.js";
@@ -81,6 +80,198 @@ function describeReset(at: number, now: number) {
   return `${new Date(at).toLocaleString()}${countdown} · ${new Date(at).toISOString().replace(".000Z", "Z")}`;
 }
 
+const GAUGE_SIZE = 72;
+const GAUGE_CENTER = GAUGE_SIZE / 2;
+const GAUGE_RADIUS = 29;
+const SVG_NS = "http://www.w3.org/2000/svg";
+
+type GaugeState = "normal" | "low" | "unknown" | "partial" | "stale";
+
+function compactAmount(value: number) {
+  const absolute = Math.abs(value);
+  if (absolute >= 1_000_000) return `${(value / 1_000_000).toFixed(1).replace(/\.0$/, "")}M`;
+  if (absolute >= 1_000) return `${(value / 1_000).toFixed(1).replace(/\.0$/, "")}K`;
+  return formatNumber.format(value);
+}
+
+/** A window label, reduced to the reset period that a reader needs at a glance. */
+function labelKind(label: string) {
+  if (/monthly|billing cycle|credit renewal/i.test(label)) return "Monthly";
+  if (/weekly|seven-day/i.test(label)) return "Weekly";
+  if (/daily|24-hour|per day/i.test(label)) return "Daily";
+  if (/five-hour|5-hour|session/i.test(label)) return "5-hour";
+  if (/hourly|per hour/i.test(label)) return "Hourly";
+  return label;
+}
+
+function meterKind(meter: QuotaWindow) {
+  if (meter.id.startsWith("learned:")) return "Learned daily";
+  if (meter.id.includes(":monthly")) return "Monthly";
+  const minutes = meter.durationMinutes;
+  if (minutes === 10_080) return "Weekly";
+  if (minutes === 1_440) return "Daily";
+  if (minutes === 300) return "5-hour";
+  if (minutes === 60) return "Hourly";
+  if (minutes && minutes % 60 === 0) return `${minutes / 60}-hour`;
+  if (minutes) return `${minutes} min`;
+  return labelKind(meter.label);
+}
+
+function resetNoteAt(at: number | undefined, now: number) {
+  if (at === undefined) return "reset unknown";
+  const minutes = Math.ceil((at - now) / 60_000);
+  if (minutes <= 0) return "awaiting refresh";
+  if (minutes < 60) return `resets in ${minutes}m`;
+  if (minutes < 1_440) return `resets in ${Math.floor(minutes / 60)}h${minutes % 60 ? ` ${minutes % 60}m` : ""}`;
+  return `resets ${dayLabel.format(new Date(at))}`;
+}
+
+/** Read-only circular gauge: the arc is what remains and the diamond is its end. */
+function usageGauge(options: {
+  kind: string;
+  note: string;
+  description: string;
+  percent?: number;
+  amount?: number;
+  unit?: Exclude<QuotaWindow["unit"], "percent">;
+  state: GaugeState;
+}) {
+  const figure = node("figure", undefined, "usage-gauge");
+  figure.dataset.state = options.state;
+  figure.setAttribute("role", "img");
+  const accessible = [options.kind, options.description, options.note].filter(Boolean).join(" · ");
+  figure.setAttribute("aria-label", accessible);
+  figure.title = accessible;
+
+  const visual = node("div", undefined, "usage-gauge-visual");
+  const svg = document.createElementNS(SVG_NS, "svg");
+  svg.setAttribute("viewBox", `0 0 ${GAUGE_SIZE} ${GAUGE_SIZE}`);
+  svg.setAttribute("aria-hidden", "true");
+  svg.setAttribute("focusable", "false");
+  const track = document.createElementNS(SVG_NS, "circle");
+  track.setAttribute("class", "usage-gauge-track");
+  track.setAttribute("cx", String(GAUGE_CENTER));
+  track.setAttribute("cy", String(GAUGE_CENTER));
+  track.setAttribute("r", String(GAUGE_RADIUS));
+  svg.append(track);
+
+  const drawn = options.percent !== undefined && options.state !== "unknown" && options.state !== "partial";
+  if (drawn) {
+    const fraction = Math.max(0, Math.min(100, options.percent!));
+    const arc = document.createElementNS(SVG_NS, "circle");
+    arc.setAttribute("class", "usage-gauge-arc");
+    arc.setAttribute("cx", String(GAUGE_CENTER));
+    arc.setAttribute("cy", String(GAUGE_CENTER));
+    arc.setAttribute("r", String(GAUGE_RADIUS));
+    arc.setAttribute("pathLength", "100");
+    arc.setAttribute("stroke-dasharray", `${fraction} 100`);
+    arc.setAttribute("transform", `rotate(-90 ${GAUGE_CENTER} ${GAUGE_CENTER})`);
+    svg.append(arc);
+    if (fraction > 0) {
+      const angle = (-90 + fraction * 3.6) * Math.PI / 180;
+      const x = GAUGE_CENTER + GAUGE_RADIUS * Math.cos(angle);
+      const y = GAUGE_CENTER + GAUGE_RADIUS * Math.sin(angle);
+      const knob = document.createElementNS(SVG_NS, "rect");
+      knob.setAttribute("class", "usage-gauge-knob");
+      knob.setAttribute("x", "-4.3");
+      knob.setAttribute("y", "-4.3");
+      knob.setAttribute("width", "8.6");
+      knob.setAttribute("height", "8.6");
+      knob.setAttribute("rx", "1.1");
+      knob.setAttribute("transform", `translate(${x.toFixed(2)} ${y.toFixed(2)}) rotate(45)`);
+      svg.append(knob);
+    }
+  }
+
+  const value = node("div", undefined, "usage-gauge-value");
+  const display = options.percent !== undefined && options.amount === undefined
+    ? options.percent > 0 && options.percent < 1 ? "<1%" : `${Math.round(options.percent)}%`
+    : options.amount !== undefined
+      ? options.unit === "usd" ? `$${compactAmount(options.amount)}` : compactAmount(options.amount)
+      : "?";
+  value.append(node("span", display));
+  if (options.amount !== undefined && options.unit && options.unit !== "usd") {
+    value.append(node("small", options.unit, "usage-gauge-unit"));
+  }
+  visual.append(svg, value);
+
+  const caption = node("figcaption");
+  caption.append(node("span", options.kind, "usage-gauge-kind"));
+  if (options.note) caption.append(node("span", options.note, "usage-gauge-note"));
+  figure.append(visual, caption);
+  return figure;
+}
+
+function meterNote(meter: QuotaWindow, now: number) {
+  const badges = [
+    meter.incomplete ? "missing usage" : "",
+    meter.source === "manual" ? "manual" : meter.source === "estimated" ? "estimated" : "",
+    meter.advisory ? "advisory" : "",
+    meter.soft ? "soft" : "",
+  ];
+  return [...badges.filter(Boolean), resetNoteAt(meter.resetsAt, now)].join(" · ");
+}
+
+function meterGauge(percent: QuotaWindow | undefined, balance: QuotaWindow | undefined, now: number) {
+  const meter = percent ?? balance!;
+  const incomplete = Boolean(percent?.incomplete || balance?.incomplete);
+  const fraction = percent && !incomplete ? percent.remaining : undefined;
+  const expired = meter.resetsAt !== undefined && meter.resetsAt <= now;
+  const state: GaugeState = incomplete ? "unknown" : expired ? "stale" : fraction === undefined ? "partial" : fraction <= 20 ? "low" : "normal";
+  const left = incomplete ? "remaining unknown"
+    : percent && balance ? `${formatNumber.format(percent.remaining)}% left and ${formatNumber.format(balance.remaining)} ${balance.unit} left`
+    : percent ? `${formatNumber.format(percent.remaining)}% left`
+    : balance ? `${formatNumber.format(balance.remaining)} ${balance.unit} left`
+    : "remaining unknown";
+  const source = meter.source === "manual" ? "Manual reading" : meter.source === "estimated" ? "Estimated from Honeycomb activity" : "Provider reported";
+  const partner = percent && balance ? balance : percent;
+  const description = [left,
+    meter.resetsAt === undefined ? "reset unknown" : `resets ${new Date(meter.resetsAt).toLocaleString()}`,
+    source, meter.detail ?? partner?.detail ?? ""].filter(Boolean).join(" · ");
+  return usageGauge({
+    kind: meterKind(meter),
+    note: meterNote(meter, now),
+    description,
+    percent: state === "unknown" ? undefined : fraction,
+    amount: state === "unknown" ? undefined : balance?.remaining,
+    unit: balance && balance.unit !== "percent" ? balance.unit : undefined,
+    state,
+  });
+}
+
+/** Windows that share a local budget are one meter: the percentage fills the ring and the balance labels it. */
+function meterGrid(windows: readonly QuotaWindow[], now: number) {
+  const grid = node("div", undefined, "usage-gauge-grid");
+  const percents = new Map(windows.filter((window) => window.unit === "percent").map((window) => [window.id, window]));
+  const balances = new Map<string, QuotaWindow>();
+  for (const window of windows) {
+    if (window.unit === "percent") continue;
+    balances.set(window.id.replace(/^local-balance:/, "local-budget:"), window);
+  }
+  for (const [id, percent] of percents) grid.append(meterGauge(percent, balances.get(id), now));
+  for (const [id, balance] of balances) if (!percents.has(id)) grid.append(meterGauge(undefined, balance, now));
+  return grid;
+}
+
+function scheduleGauge(entry: NonNullable<ConnectorQuota["schedule"]>[number], now: number) {
+  const kind = labelKind(entry.label);
+  const note = entry.nextResetAt !== undefined ? resetNoteAt(entry.nextResetAt, now)
+    : entry.expectedResetAt !== undefined ? "awaiting reading"
+    : entry.status === "awaiting-start" ? "not started"
+    : entry.status === "none" ? "no refill"
+    : "reset unknown";
+  const confidence = entry.confidence === "provider" ? "Provider reported reset"
+    : entry.confidence === "published" ? "Published reset"
+    : entry.confidence === "hypothesis" ? "Hypothesized reset"
+    : entry.confidence === "account-specific" ? "Account-specific reset" : "Unconfirmed reset";
+  return usageGauge({
+    kind: /\bcredits?\b/i.test(entry.label) && kind === "Monthly" ? "Monthly credits" : kind,
+    note,
+    description: ["Balance unknown", confidence, entry.note ?? ""].filter(Boolean).join(" · "),
+    state: "unknown",
+  });
+}
+
 type Activity = { name: string; connector: string; model: string; at: number; usage: RunUsage; count: number };
 
 function timeBucket(at: number, period: string) {
@@ -130,7 +321,6 @@ export function createSmartUi(api: HoneycombApi, sources: {
   let quotaBusy = false;
   let settings: SmartSettings | undefined;
   let settingsBusy = false;
-  const usageModels = new Map<string, string[]>();
   const drafts = new Map<string, { reply: string; model: string; error: string; notice: string }>();
   const working = new Set<string>();
   const dialog = elem("freebuff-terminal-dialog");
@@ -228,9 +418,62 @@ export function createSmartUi(api: HoneycombApi, sources: {
       };
       card.append(node("h3", name));
       if (isFreeAgentId(id)) card.append(node("p", `Plan offer, not current balance: ${freeAgentCatalog[id].allowance}`, "connector-note"));
-      if (quota?.windows.length) {
-        const windows = node("ul", undefined, "quota-windows");
-        for (const meter of quota.windows) {
+      const windows = quota?.windows ?? [];
+      const periodActivity = activity.filter((entry) => entry.connector === id && entry.at >= Math.floor(threshold / 3_600_000) * 3_600_000);
+      const modelIds = new Set<string>();
+      for (const window of windows) for (const model of window.models ?? []) modelIds.add(model);
+      for (const entry of periodActivity) if (entry.model && entry.model !== "CLI default") modelIds.add(entry.model);
+      // Windows without a model apply to the whole connector, so they are shown once as a shared allowance
+      // instead of repeating under every model heading.
+      const scoped = windows.filter((window) => Boolean(window.models?.length));
+      const meters = node("div", undefined, "usage-models");
+      if (windows.length) {
+        const groups = scoped.length
+          ? [...modelIds].sort((left, right) => left.localeCompare(right)).map((model) => ({
+              title: model, meters: scoped.filter((window) => quotaApplies(window, id, model)),
+            }))
+          : [{ title: "All models", meters: [...windows] }];
+        for (const group of groups) {
+          if (!group.meters.length) continue;
+          const section = node("section", undefined, "usage-model");
+          const heading = node("h4", group.title);
+          heading.title = group.title;
+          section.append(heading, meterGrid(group.meters, now));
+          meters.append(section);
+        }
+        if (!meters.childElementCount) {
+          const section = node("section", undefined, "usage-model");
+          section.append(node("h4", "All models"), meterGrid(windows, now));
+          meters.append(section);
+        } else if (scoped.length) {
+          const shared = windows.filter((window) => !scoped.includes(window));
+          if (shared.length) {
+            const section = node("section", undefined, "usage-model");
+            section.append(node("h4", "Shared allowance"), meterGrid(shared, now));
+            meters.append(section);
+          }
+        }
+      } else if (quota?.schedule?.length) {
+        const section = node("section", undefined, "usage-model");
+        const grid = node("div", undefined, "usage-gauge-grid");
+        for (const entry of quota.schedule.slice(0, 4)) grid.append(scheduleGauge(entry, now));
+        section.append(node("h4", "All models"), grid);
+        meters.append(section);
+      }
+      if (meters.childElementCount) card.append(meters);
+      if (!windows.length) {
+        card.append(node("p", id === "freebuff"
+          ? "Check current allowance in Freebuff with /model. Record a reading or set a local budget to fill the ring."
+          : quota?.schedule?.length ? "No balance is reported. Record a reading or set a local budget to fill the ring."
+          : "Quota unavailable.", "connector-note"));
+        if (quota?.schedule?.some((entry) => /\bcredits?\b/i.test(entry.label))) {
+          card.append(button("Set allocated credits", () => { void openCreditBudget(id as SmartConnector); }));
+        }
+      } else {
+        const readings = cardDetails("readings");
+        readings.append(node("summary", "Window readings"));
+        const list = node("ul", undefined, "quota-windows");
+        for (const meter of windows) {
           const minutes = meter.durationMinutes;
           const duration = meter.id.endsWith(":monthly") ? "Monthly" : minutes === 10_080 ? "Weekly"
             : minutes === 1_440 ? "Daily" : minutes && minutes % 60 === 0 ? `${minutes / 60}h` : minutes ? `${minutes} min` : "";
@@ -244,11 +487,10 @@ export function createSmartUi(api: HoneycombApi, sources: {
           const label = node("li", `${[meter.label, duration].filter(Boolean).join(" · ")} · ${remaining} left${reset}${source}`);
           if (meter.resetsAt) label.title = new Date(meter.resetsAt).toLocaleString();
           if (meter.detail) label.append(node("span", ` — ${meter.detail}`, "connector-note"));
-          windows.append(label);
+          list.append(label);
         }
-        card.append(windows);
-      } else {
-        card.append(node("p", id === "freebuff" ? "Check current allowance in Freebuff with /model." : "Quota unavailable.", "connector-note"));
+        readings.append(list);
+        card.append(readings);
       }
       if (quota?.schedule?.length) {
         const schedule = cardDetails("reset-schedule");
@@ -293,19 +535,8 @@ export function createSmartUi(api: HoneycombApi, sources: {
         for (const observation of quota.observations) history.append(node("p", `${observation.model} · limit hit ${new Date(observation.exhaustedAt).toLocaleString()} · ${observation.resetObservedAt ? `working again by ${new Date(observation.resetObservedAt).toLocaleString()}` : "next reset unknown unless configured"}`, "connector-note"));
         card.append(history);
       }
-      const models = usageModels.get(id) ?? [];
-      if (models.length) {
-        const details = cardDetails("models"); details.append(node("summary", `${models.length} models`));
-        const list = node("ul", undefined, "quota-windows");
-        for (const model of models) {
-          const meters = quota?.windows.filter((window) => window.models && window.unit === "percent" && quotaApplies(window, id, model)) ?? [];
-          const known = meters.filter((window) => !window.incomplete && (!window.resetsAt || window.resetsAt > now));
-          list.append(node("li", `${model}${known.length ? ` · model-specific limit: ${formatNumber.format(Math.min(...known.map((window) => window.remaining)))}% remaining` : ""}`));
-        }
-        details.append(list); card.append(details);
-      }
       // History was filtered before bucketing; the first hour may begin before the exact cutoff.
-      const selected = activity.filter((entry) => entry.connector === id && entry.at >= Math.floor(threshold / 3_600_000) * 3_600_000);
+      const selected = periodActivity;
       if (!selected.length) {
         card.append(node("p", "No Honeycomb activity in this period.", "connector-note"));
         return card;
@@ -345,11 +576,6 @@ export function createSmartUi(api: HoneycombApi, sources: {
     status.textContent = "Checking connector quota…";
     try {
       quotas = await api.connectorQuotas(force);
-      await Promise.allSettled(sources.connectors().filter((connector) => connector.status === "detected" && !connector.hidden && isCliProvider(connector.id)).map(async (connector) => {
-        const catalog = await api.listModels(connector.id);
-        usageModels.set(connector.id, catalog.models.filter((model) => model.available).map((model) => model.id));
-      }));
-      if (settings) usageModels.set("freebuff", settings.strengths.filter((entry) => entry.connector === "freebuff").map((entry) => entry.model));
       status.textContent = "";
     } catch (error) {
       status.textContent = errorText(error);
@@ -642,6 +868,7 @@ export function createSmartUi(api: HoneycombApi, sources: {
     const container = elem("usage-budget-fields");
     const rows = (state.usageBudgets ?? []).map((budget, index) => {
       const row = node("fieldset", undefined, "smart-usage-card");
+      row.dataset.budgetIndex = String(index);
       row.append(node("legend", `${connectorNames[budget.connector]} · ${budget.provider || "Shared provider allowance"}${budget.model ? ` · model exception: ${budget.model}` : ""}`));
       const select = (title: string, values: readonly string[], current: string, change: (value: string) => void) => {
         const input = node("select", undefined, "connector-input");
@@ -652,7 +879,7 @@ export function createSmartUi(api: HoneycombApi, sources: {
       };
       const number = (title: string, current: number, change: (value: number) => void) => {
         const input = node("input", undefined, "connector-input"); input.type = "number"; input.min = "0"; input.step = "any"; input.value = String(current);
-        input.addEventListener("input", () => change(Number(input.value))); row.append(field(title, input));
+        input.addEventListener("input", () => change(Number(input.value))); row.append(field(title, input)); return input;
       };
       if (budget.connector === "opencode") {
         const provider = node("input", undefined, "connector-input"); provider.value = budget.provider ?? "";
@@ -666,7 +893,7 @@ export function createSmartUi(api: HoneycombApi, sources: {
       }));
       select("Unit", ["requests", "tokens", "credits", "usd", "hours"], budget.unit, (value) => { budget.unit = value as UsageBudget["unit"]; if (value === "credits") budget.tokensPerCredit ??= 1; });
       number("Tokens per credit (required for credit estimates)", budget.tokensPerCredit ?? 1, (value) => { budget.tokensPerCredit = value; });
-      number("Allowance", budget.limit, (value) => { budget.limit = value; });
+      number("Allowance", budget.limit, (value) => { budget.limit = value; }).dataset.usageBudgetLimit = "";
       number("Already used at tracking start", budget.used, (value) => { budget.used = value; });
       select("Reset", ["manual", "day", "month"], budget.period, (value) => { budget.period = value as UsageBudget["period"]; });
       select("Reset timezone", ["local", "utc"], budget.timezone, (value) => { budget.timezone = value as UsageBudget["timezone"]; });
@@ -686,6 +913,30 @@ export function createSmartUi(api: HoneycombApi, sources: {
         used: 0, since: Date.now(), period: id === "github-copilot" ? "day" : "manual", timezone: "local" });
       renderBudgets();
     }));
+  }
+
+  /** Credit-only connectors: pre-fill one monthly credit budget so the ring can show the allocation. */
+  async function openCreditBudget(connector: SmartConnector) {
+    const status = elem("usage-budget-status");
+    settings ??= await api.smartSettings().catch((error) => {
+      status.textContent = errorText(error);
+      return undefined;
+    });
+    const state = settings;
+    if (!state) return;
+    const budgets = state.usageBudgets ??= [];
+    let budget = budgets.find((item) => item.connector === connector && !item.model && item.unit === "credits" && item.period === "month");
+    if (!budget) {
+      budget = { connector, provider: connector, model: "", unit: "credits", period: "month", timezone: "local", limit: 1, used: 0, since: Date.now() };
+      budgets.push(budget);
+    }
+    renderBudgets();
+    const index = budgets.indexOf(budget);
+    elem("usage-budget-title").scrollIntoView({ behavior: "smooth", block: "start" });
+    const input = elem("usage-budget-fields").querySelector<HTMLInputElement>(`[data-budget-index="${index}"] [data-usage-budget-limit]`);
+    input?.focus();
+    input?.select();
+    status.textContent = "Enter the allocated credits, then save the budgets.";
   }
 
   function resizeTerminal(session: TerminalSession) {

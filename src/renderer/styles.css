@@ -782,7 +782,7 @@ input[type="range"].connector-input, input[type="range"].workflow-input {
 
 .chat-status { min-height: 24px; padding: 7px 4px 0; color: var(--muted); font-size: 12px; line-height: 1.45; }
 .chat-status[data-error="true"] { color: var(--danger); }
-#factory-reset-status:empty, #connector-action-status:empty, #workflow-plan-status:empty, #smart-settings-status:empty, #commit-settings-status:empty, #agent-run-settings-status:empty, #mcp-setup-status:empty, #usage-budget-status:empty, #manual-reading-status:empty, #usage-export-status:empty { display: none; }
+#factory-reset-status:empty, #connector-action-status:empty, #workflow-plan-status:empty, #smart-settings-status:empty, #commit-settings-status:empty, #agent-run-settings-status:empty, #mcp-setup-status:empty, #mcp-worker-settings-status:empty, #usage-budget-status:empty, #manual-reading-status:empty, #usage-export-status:empty { display: none; }
 
 /* ==========================================================================
    Chat workspace
@@ -2176,6 +2176,127 @@ body.resizing-details { cursor: col-resize; user-select: none; }
 /* ==========================================================================
    Dialogs
    ========================================================================== */
+
+.usage-models {
+  display: grid;
+  gap: .85rem;
+  margin: .35rem 0 .2rem;
+  min-width: 0;
+}
+
+.usage-model {
+  display: grid;
+  gap: .45rem;
+  min-width: 0;
+}
+
+.usage-model h4 {
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.usage-gauge-grid {
+  display: flex;
+  flex-wrap: wrap;
+  gap: .8rem .5rem;
+}
+
+.usage-gauge {
+  display: grid;
+  justify-items: center;
+  gap: .3rem;
+  width: 96px;
+  margin: 0;
+}
+
+.usage-gauge-visual {
+  position: relative;
+  width: 72px;
+  height: 72px;
+}
+
+.usage-gauge svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+.usage-gauge-track {
+  fill: none;
+  stroke: color-mix(in srgb, var(--text) 20%, transparent);
+  stroke-width: 4.5;
+}
+
+.usage-gauge-arc {
+  fill: none;
+  stroke: var(--text);
+  stroke-width: 4.5;
+  stroke-linecap: round;
+  transition: stroke-dasharray .35s ease;
+}
+
+.usage-gauge-knob {
+  fill: var(--text);
+  stroke: var(--surface);
+  stroke-width: 1.2;
+}
+
+.usage-gauge-value {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 1px;
+  font-size: 13px;
+  font-weight: 650;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+}
+
+.usage-gauge-unit {
+  color: var(--subtle);
+  font-size: 8px;
+  font-weight: 600;
+  letter-spacing: .04em;
+  text-transform: uppercase;
+}
+
+.usage-gauge figcaption {
+  display: grid;
+  gap: 1px;
+  width: 100%;
+  text-align: center;
+}
+
+.usage-gauge-kind {
+  font-size: 11px;
+  font-weight: 620;
+}
+
+.usage-gauge-note {
+  color: var(--subtle);
+  font-size: 10px;
+  line-height: 1.3;
+  overflow-wrap: anywhere;
+}
+
+.usage-gauge[data-state="low"] .usage-gauge-arc { stroke: var(--accent); }
+.usage-gauge[data-state="low"] .usage-gauge-knob { fill: var(--accent); }
+.usage-gauge[data-state="low"] .usage-gauge-value { color: var(--accent); }
+.usage-gauge[data-state="stale"] .usage-gauge-arc { stroke: var(--muted); opacity: .5; }
+.usage-gauge[data-state="stale"] .usage-gauge-knob { fill: var(--muted); opacity: .5; }
+.usage-gauge[data-state="stale"] .usage-gauge-value { color: var(--muted); }
+.usage-gauge[data-state="unknown"] .usage-gauge-track,
+.usage-gauge[data-state="partial"] .usage-gauge-track {
+  stroke: var(--border-strong);
+  stroke-dasharray: 3 4;
+  opacity: .7;
+}
+.usage-gauge[data-state="unknown"] .usage-gauge-value { color: var(--muted); font-size: 16px; }
 
 .apply-dialog {
   width: min(850px, 92vw);
