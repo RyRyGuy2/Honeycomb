@@ -4443,6 +4443,7 @@ function showAgentRunLimitError(message: string) {
 function showAgentRunSettings(saved: AgentRunSettings) {
   agentRunSettings = saved;
   get("agent-run-limit", HTMLInputElement).value = String(saved.maxConcurrentRuns);
+  get("mcp-worker-default-mode", HTMLSelectElement).value = saved.workerDefaultMode;
   showAgentRunLimitError("");
 }
 function loadAgentRunSettings() {
@@ -4468,7 +4469,9 @@ get("agent-run-settings-form", HTMLFormElement).addEventListener("submit", (even
   agentRunSettingsBusy = true;
   status.textContent = "Saving…";
   status.dataset.error = "false";
-  void api.saveAgentRunSettings({ maxConcurrentRuns: limit }).then((saved) => {
+  void api.saveAgentRunSettings({
+    maxConcurrentRuns: limit, workerDefaultMode: agentRunSettings?.workerDefaultMode ?? "self",
+  }).then((saved) => {
     showAgentRunSettings(saved);
     refreshCapacity();
     status.textContent = saved.maxConcurrentRuns === 1
@@ -4477,6 +4480,24 @@ get("agent-run-settings-form", HTMLFormElement).addEventListener("submit", (even
   }).catch((error) => {
     // A failed write leaves the effective limit unchanged; the field keeps the typed value for correction.
     status.textContent = actionMessage(error, "Could not save agent run settings.");
+    status.dataset.error = "true";
+  }).finally(() => { agentRunSettingsBusy = false; });
+});
+get("mcp-worker-settings-form", HTMLFormElement).addEventListener("submit", (event) => {
+  event.preventDefault();
+  if (agentRunSettingsBusy) return;
+  const status = get("mcp-worker-settings-status");
+  const mode = get("mcp-worker-default-mode", HTMLSelectElement).value === "delegate" ? "delegate" : "self";
+  agentRunSettingsBusy = true;
+  status.textContent = "Saving…";
+  status.dataset.error = "false";
+  void (async () => {
+    const current = agentRunSettings ?? await api.agentRunSettings();
+    const saved = await api.saveAgentRunSettings({ maxConcurrentRuns: current.maxConcurrentRuns, workerDefaultMode: mode });
+    showAgentRunSettings(saved);
+    status.textContent = "MCP worker default saved.";
+  })().catch((error) => {
+    status.textContent = actionMessage(error, "Could not save the MCP worker default.");
     status.dataset.error = "true";
   }).finally(() => { agentRunSettingsBusy = false; });
 });

@@ -543,6 +543,17 @@
           <button type="button" id="mcp-copy-freebuff" class="button">Copy Freebuff config</button>
         </div>
         <p id="mcp-setup-status" class="chat-status" role="status"></p>
+        <form id="mcp-worker-settings-form">
+          <label class="model-field" for="mcp-worker-default-mode">Default when a worker pulls work
+            <select id="mcp-worker-default-mode" class="connector-input" aria-describedby="mcp-worker-default-mode-help">
+              <option value="self">Do the work in the calling session</option>
+              <option value="delegate">Delegate to the assignment's planned route</option>
+            </select>
+          </label>
+          <p id="mcp-worker-default-mode-help" class="connector-note">App default for <code>work_as_worker</code> when the call and the worker set no mode. A worker can save its own default, and each call can choose a mode.</p>
+          <button type="submit" class="button button-primary">Save MCP worker default</button>
+          <p id="mcp-worker-settings-status" class="chat-status" role="status"></p>
+        </form>
       </section>
       <section class="connector-card" aria-labelledby="factory-reset-title">
         <h2 id="factory-reset-title">Factory reset</h2>

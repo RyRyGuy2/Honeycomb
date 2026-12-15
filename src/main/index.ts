@@ -636,6 +636,7 @@ async function syncRuntimeConfig(): Promise<void> {
       coordinatorRoutes,
       workerRoutes,
       maxConcurrentAssignments: agentRunSettings.maxConcurrentRuns,
+      workerDefaultMode: agentRunSettings.workerDefaultMode,
       maxAssignmentsPerRun: 12,
       maxAttemptsPerAssignment: 2,
       leaseMs: 120_000,

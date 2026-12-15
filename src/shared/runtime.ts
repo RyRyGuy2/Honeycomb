@@ -24,6 +24,10 @@ export type AssignmentCapability = typeof ASSIGNMENT_CAPABILITIES[number];
 
 export type WorkerKind = "native" | "external";
 
+/** How work_as_worker handles a pulled assignment: the caller does it or Honeycomb delegates it. */
+export const WORKER_EXECUTION_MODES = ["self", "delegate"] as const;
+export type WorkerExecutionMode = typeof WORKER_EXECUTION_MODES[number];
+
 export interface RuntimeConnector {
   connector: string;
   models: string[];
@@ -100,6 +104,8 @@ export interface RuntimeConfig {
   leaseMs: number;
   /** How long an external worker may take to claim before a native worker is used. */
   externalClaimWindowMs: number;
+  /** App default for work_as_worker when the call and the worker set no mode. */
+  workerDefaultMode: WorkerExecutionMode;
   budgets: RuntimeBudget[];
 }
 
@@ -112,6 +118,7 @@ export const DEFAULT_RUNTIME_CONFIG: Omit<RuntimeConfig, "revision" | "allowedPr
   maxAttemptsPerAssignment: 2,
   leaseMs: 120_000,
   externalClaimWindowMs: 3_000,
+  workerDefaultMode: "self",
   budgets: [],
 };
 
@@ -204,6 +211,10 @@ export function parseRuntimeConfig(value: unknown): RuntimeConfig {
   }
   const budgets = entry.budgets ?? [];
   if (!Array.isArray(budgets) || budgets.length > MAX_BUDGETS) throw new Error("Budgets must be a list of at most 100.");
+  const workerDefaultMode = entry.workerDefaultMode ?? "self";
+  if (workerDefaultMode !== "self" && workerDefaultMode !== "delegate") {
+    throw new Error("The worker default mode must be self or delegate.");
+  }
   return {
     revision: integer(entry.revision, "Configuration revision", 1, Number.MAX_SAFE_INTEGER),
     allowedProjects: stringList(entry.allowedProjects, "Allowed projects", MAX_PROJECTS, 2_000).map((path) => pathText(path, "An allowed project")),
@@ -217,6 +228,7 @@ export function parseRuntimeConfig(value: unknown): RuntimeConfig {
     maxAttemptsPerAssignment: integer(entry.maxAttemptsPerAssignment ?? 2, "Attempts per assignment", 1, 10),
     leaseMs: integer(entry.leaseMs ?? 120_000, "Lease time", 5_000, 3_600_000),
     externalClaimWindowMs: integer(entry.externalClaimWindowMs ?? 3_000, "External claim window", 0, 60_000),
+    workerDefaultMode,
     budgets: budgets.map(parseBudget),
   };
 }
