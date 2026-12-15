@@ -277,6 +277,7 @@ function element<Tag extends keyof HTMLElementTagNameMap>(tag: Tag, className?: 
 }
 
 function showView(name: string) {
+  document.body.dataset.view = name;
   for (const button of viewButtons) {
     const view = button.dataset.view;
     if (!view) continue;

@@ -242,9 +242,11 @@ export function createDocumentsView(api: HoneycombApi, options: DocumentsViewOpt
     } else {
       row.append(create("span", "document-tree-spacer"));
     }
-    const label = create("button", "document-tree-label", node.name);
+    const label = create("button", "document-tree-label");
     label.type = "button";
     label.dataset.path = node.path;
+    label.title = node.name;
+    label.append(create("span", "document-tree-name", node.name));
     if (selectedNode && isSamePath(selectedNode.path, node.path)) {
       label.classList.add("selected");
       label.setAttribute("aria-current", "true");
