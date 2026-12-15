@@ -49,6 +49,7 @@ export interface Connector {
   downloadAvailable?: boolean;
   chatOnly?: boolean;
   editOnly?: boolean;
+  hidden?: boolean;
 }
 
 export type ConnectorTestStatus = "passed" | "failed" | "skipped";
@@ -752,6 +753,8 @@ export interface IpcCalls {
   "chat-profiles": () => ChatProfile[];
   "save-chat-profile": (profile: SaveChatProfile) => ChatProfile;
   "remove-chat-profile": (id: ChatProfileId) => void;
+  "remove-connector": (id: CliProviderId) => void;
+  "restore-connector": (id: CliProviderId) => void;
   "test-chat-profile": (selection: { id: ChatProfileId; model: string }) => void;
   "test-connectors": () => ConnectorTestResult[];
   "install-opencode": () => void;
@@ -891,6 +894,8 @@ export interface HoneycombApi {
   chatProfiles: Invoke<"chat-profiles">;
   saveChatProfile: Invoke<"save-chat-profile">;
   removeChatProfile: Invoke<"remove-chat-profile">;
+  removeConnector: Invoke<"remove-connector">;
+  restoreConnector: Invoke<"restore-connector">;
   testChatProfile: Invoke<"test-chat-profile">;
   testConnectors: Invoke<"test-connectors">;
   installOpenCode: Invoke<"install-opencode">;

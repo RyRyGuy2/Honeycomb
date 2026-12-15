@@ -15,6 +15,7 @@ import { listOpenCodeEfforts, listOpenCodeModels, testOpenCode } from "../provid
 import { opencode, parseOpenCodeModel } from "../providers/opencode.js";
 import { parseEffort } from "../providers/stream.js";
 import { createChatProfileStore, parseChatModel } from "../service/chat-profiles.js";
+import { createConnectorPreferences } from "../service/connector-preferences.js";
 import {
   CONNECTOR_TEST_TIMEOUT_MS, connectorTestErrorResult, connectorTestMode, connectorTestPrompt, connectorTestSummary,
 } from "../service/connector-smoke.js";
@@ -201,6 +202,7 @@ const chatProfiles = createChatProfileStore(() => join(app.getPath("userData"), 
     }
   },
 });
+const connectorPreferences = createConnectorPreferences(() => join(app.getPath("userData"), "connector-preferences.json"));
 const commitSettingsPath = () => join(app.getPath("userData"), "commit-settings.json");
 let commitSettings = parseCommitSettings(undefined);
 const agentRunSettingsPath = () => join(app.getPath("userData"), "agent-runs.json");
@@ -251,6 +253,7 @@ const runs = createRunService((run) => {
   // in their own worktrees.
   parallelRuns: () => agentRunSettings.maxConcurrentRuns,
   parallelCode: true,
+  isProviderAvailable: (id) => !connectorPreferences.isHidden(id),
 });
 /** A limit that is close is worth a desktop notification, not just a transcript line. */
 function notifyQuotaWarning(message: string) {
@@ -746,7 +749,8 @@ async function smartOpenCodeEfforts(model: string) {
 async function smartCatalog(settings: SmartSettings, forceQuota = false): Promise<SmartCatalogEntry[]> {
   if (!catalogCache || Date.now() - catalogCache.at > 60_000) {
     const inspected = await trackConnectorJob(inspectProviders(getOpenCodePath()));
-    const detected = inspected.flatMap(({ id, status }) => status === "detected" && isCliProvider(id) ? [id] : []);
+    const detected = inspected.flatMap(({ id, status }) =>
+      status === "detected" && isCliProvider(id) && !connectorPreferences.isHidden(id) ? [id] : []);
     const entries = await Promise.all(detected.map(async (connector) => ({
       connector,
       catalog: await trackConnectorJob(listCliModels(connector, connectorAbort.signal))
@@ -844,6 +848,9 @@ async function smartRequest(value: unknown) {
   const selection = asRecord(request?.orchestrator);
   const connector = selection?.connector;
   if (!isCliProvider(connector)) throw new Error("Choose a CLI connector and model to orchestrate the workflow.");
+  if (connectorPreferences.isHidden(connector)) {
+    throw new Error("This connector is removed from Honeycomb. Add it again in Connectors.");
+  }
   const continuous = parseContinuousRequest(asRecord(request)?.continuous);
   const task: SmartRunRequest = {
     goal, access, orchestrator: {
@@ -874,8 +881,11 @@ async function removeProject(path: string) {
 }
 
 function requireProviderId(value: unknown): CliProviderId {
-  if (isCliProvider(value)) return value;
-  throw new Error("Choose a CLI connector.");
+  if (!isCliProvider(value)) throw new Error("Choose a CLI connector.");
+  if (connectorPreferences.isHidden(value)) {
+    throw new Error("This connector is removed from Honeycomb. Add it again in Connectors.");
+  }
+  return value;
 }
 
 async function listClaudeModels(signal: AbortSignal) {
@@ -1098,6 +1108,9 @@ function registerHandlers() {
     const existing = typeof id === "string" ? worktrees.find(id) : undefined;
     // A saved worktree remembers which terminal CLI it belongs to.
     const freecodeHandoff = existing ? existing.handoff === "freecode" : handoff === "freecode";
+    if (freecodeHandoff && connectorPreferences.isHidden("freecode")) {
+      throw new Error("This connector is removed from Honeycomb. Add it again in Connectors.");
+    }
     const label = freecodeHandoff ? "Freecode" : "Freebuff";
     if (typeof prompt !== "string" || prompt.length > 8000 || prompt.includes("\0") || (!id && !prompt.trim())) {
       throw new Error(`Enter a prompt to copy to ${label}.`);
@@ -1167,12 +1180,22 @@ function registerHandlers() {
     return [...connectors.map((connector) => ({
       ...connector,
       ...(connector.id === "opencode" ? { downloadAvailable: Boolean(openCodeRelease()) } : {}),
+      ...(isCliProvider(connector.id) && connectorPreferences.isHidden(connector.id) ? { hidden: true } : {}),
     })),
       ...chatProfiles.list().map(({ id, name }) => ({ id, name, status: "detected" as const, chatOnly: true }))];
   });
   handle("chat-profiles", chatProfiles.list);
   handle("save-chat-profile", (request) => trackConnectorJob(chatProfiles.save(request)));
   handle("remove-chat-profile", (id) => trackConnectorJob(chatProfiles.remove(id)));
+  const setConnectorHidden = (id: unknown, hidden: boolean) => trackConnectorJob((async () => {
+    if (hidden) await connectorPreferences.hide(id);
+    else await connectorPreferences.restore(id);
+    catalogCache = undefined;
+    smartEffortCache.clear();
+    void syncRuntimeConfig();
+  })());
+  handle("remove-connector", (id) => setConnectorHidden(id, true));
+  handle("restore-connector", (id) => setConnectorHidden(id, false));
   handle("test-chat-profile", (request) => trackConnectorJob((async () => {
     const selection = asRecord(request);
     const connection = chatProfiles.connection(selection?.id);
@@ -1215,7 +1238,7 @@ function registerHandlers() {
       }
     }
     for (const connector of candidates) {
-      if (connector.status !== "detected") continue;
+      if (connector.status !== "detected" || connector.hidden) continue;
       if (isCliProvider(connector.id)) {
         if (!providers.get(connector.id)) continue;
         if (!connectorTestMode(connector.id)) {
@@ -1426,6 +1449,9 @@ function registerHandlers() {
     if (mode !== workspaceMode || (project && folder?.path !== project.path)) throw new Error("The selected project changed. Try again.");
     if (workflowRunIsActive()) throw new Error("Finish or stop the running workflow first.");
     const { providerId, prompt, conversationId, effort, model, edit } = payload;
+    if (isCliProvider(providerId) && connectorPreferences.isHidden(providerId)) {
+      throw new Error("This connector is removed from Honeycomb. Add it again in Connectors.");
+    }
     return runs.start(project, { providerId, prompt, conversationId, effort, model, edit, mode: workspaceMode, timeoutMs: payload.timeoutMs }, freebuffContext);
   });
   handle("continue-run", async (value) => {
@@ -1446,6 +1472,9 @@ function registerHandlers() {
     if (!await worktrees.exists(record)) throw new Error("The worktree for this run is no longer available.");
     const providerId = payload.providerId;
     if (!isCliProvider(providerId)) throw new Error("Choose a CLI connector to continue.");
+    if (connectorPreferences.isHidden(providerId)) {
+      throw new Error("This connector is removed from Honeycomb. Add it again in Connectors.");
+    }
     if (!supportsWorktreeEditing(providerId)) {
       throw new Error("Choose Codex, OpenCode, Claude Code or GitHub Copilot CLI to edit in this worktree. Freebuff keeps its manual handoff.");
     }
@@ -1734,7 +1763,7 @@ function registerHandlers() {
       return `User: ${turn.prompt.slice(0, 350)}\nPlanner: ${turn.reply.slice(0, 250)}`;
     }).join("\n") : "";
     const available = (await inspectProviders(getOpenCodePath())).flatMap((connector) =>
-      connector.status === "detected" && isCliProvider(connector.id) ? [connector.id] : []);
+      connector.status === "detected" && isCliProvider(connector.id) && !connectorPreferences.isHidden(connector.id) ? [connector.id] : []);
     if (cli && !available.includes(cli)) throw new Error("Choose an installed connector to plan this workflow.");
     const catalogs = await Promise.all(available.map(async (id) => {
       const catalog = await trackConnectorJob(listCliModels(id, connectorAbort.signal)).catch(() => undefined);
@@ -1915,7 +1944,8 @@ function registerHandlers() {
     return settings;
   });
   handle("connector-quotas", (force) => Promise.all(
-    [...CLI_PROVIDER_IDS, "freebuff" as const].map((connector) => connectorUsage(connector, force === true)),
+    [...CLI_PROVIDER_IDS.filter((connector) => !connectorPreferences.isHidden(connector)), "freebuff" as const]
+      .map((connector) => connectorUsage(connector, force === true)),
   ));
   handle("usage-plan", async () => readFile(new URL("../renderer/usage-plan.md", import.meta.url), "utf8"));
   handle("usage-history", (value) => {
@@ -2259,7 +2289,10 @@ app.whenReady().then(async () => {
     console.error("Could not finish importing project workflows", error);
   });
   try { kiloFreeOnly = JSON.parse(await readFile(join(app.getPath("userData"), "kilo-free-only.json"), "utf8")) !== false; } catch { /* Default to free models. */ }
-  await Promise.all([chatProfiles.load().catch((error) => console.error("Could not read chat connections", error)), ...CLI_PROVIDER_IDS.map(async (providerId) => {
+  await Promise.all([
+    chatProfiles.load().catch((error) => console.error("Could not read chat connections", error)),
+    connectorPreferences.load().catch((error) => console.error("Could not read connector preferences", error)),
+    ...CLI_PROVIDER_IDS.map(async (providerId) => {
     try {
       selectedModels[providerId] = modelParsers[providerId](await readFile(modelFile(providerId), "utf8"));
     } catch {

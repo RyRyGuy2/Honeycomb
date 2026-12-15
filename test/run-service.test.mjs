@@ -340,3 +340,13 @@ test("a Code run without a leased worktree stays exclusive", async () => {
   assert.throws(() => service.start(project, { ...code, prompt: "Also inspect the project" }), /active run/);
   await service.shutdown();
 });
+
+test("a removed CLI connector cannot start runs", async () => {
+  const service = createRunService(() => {}, undefined, undefined, undefined, {
+    isProviderAvailable: (id) => id !== "codex",
+  });
+  const project = { name: "Example", path: process.cwd() };
+  assert.throws(() => service.start(project, { providerId: "codex", mode: "code", prompt: "Inspect" }), /removed from Honeycomb/);
+  assert.throws(() => service.start(undefined, { providerId: "codex", mode: "chat", prompt: "Hello" }), /removed from Honeycomb/);
+  await service.shutdown();
+});

@@ -409,8 +409,9 @@ function renderControls() {
   freebuffOption.hidden = smartSelected || mode !== "code";
   freebuffOption.disabled = smartSelected || mode !== "code";
   const freecodeOption = get("freecode-provider", HTMLOptionElement);
-  freecodeOption.hidden = smartSelected || mode !== "code";
-  freecodeOption.disabled = smartSelected || mode !== "code";
+  const freecodeHidden = connectors.some((connector) => connector.id === "freecode" && connector.hidden);
+  freecodeOption.hidden = smartSelected || mode !== "code" || freecodeHidden;
+  freecodeOption.disabled = smartSelected || mode !== "code" || freecodeHidden;
   const freebuff = !smartSelected && handoffProvider() !== undefined;
   const handoffName = handoffProvider() === "freecode" ? "Freecode" : "Freebuff";
   const modelRequired = providerId.startsWith("chat:") || (providerId === "kilo" && modelCatalogs.kilo?.freeOnly !== false);
@@ -432,7 +433,7 @@ function renderControls() {
   const smartMode = get("smart-mode", HTMLButtonElement);
   smartMode.setAttribute("aria-pressed", String(smartSelected));
   smartMode.disabled = busy;
-  providerField.disabled = (!smartSelected && Boolean(selectedChatId)) || busy;
+  providerField.disabled = (!smartSelected && Boolean(selectedChatId)) || busy || !providerField.value;
   projectPicker.disabled = navigating;
   for (const button of document.querySelectorAll<HTMLButtonElement>(".project-new-chat")) {
     button.disabled = navigating;
@@ -525,24 +526,41 @@ function chatProviderId(): ProviderId {
 /** Freebuff and Freecode are manual terminal handoffs rather than runs Honeycomb starts. */
 function handoffProvider(): "freebuff" | "freecode" | undefined {
   const value = providerField.value;
-  return value === "freebuff" || value === "freecode" ? value : undefined;
+  if (value === "freebuff") return "freebuff";
+  if (value === "freecode" && !connectors.some((connector) => connector.id === "freecode" && connector.hidden)) return "freecode";
+  return undefined;
 }
 
 function renderChatProviders(first = chatTurns()[0]) {
   const previous = (smartSelected ? undefined : first?.providerId) ?? providerField.value;
   const freebuffOption = get("freebuff-provider", HTMLOptionElement);
   const freecodeOption = get("freecode-provider", HTMLOptionElement);
+  const freecodeHidden = connectors.some((connector) => connector.id === "freecode" && connector.hidden);
   const available = composerConnectors(connectors, { mode, smart: smartSelected })
     // Freecode is never runnable, so it is offered only as its own handoff entry.
     .filter((connector) => connector.id !== "freecode");
-  providerField.replaceChildren(...available.map((connector) => {
+  const options = available.map((connector) => {
     const option = element("option", "", connector.name);
     option.value = connector.id;
     if (connector.chatOnly) option.dataset.chatConnector = "";
     return option;
-  }), freebuffOption, freecodeOption);
+  });
+  options.push(freebuffOption);
+  if (!freecodeHidden) options.push(freecodeOption);
   const choices: string[] = available.map((connector) => connector.id);
-  if (mode === "code" && !smartSelected) choices.push("freebuff", "freecode");
+  if (mode === "code" && !smartSelected) {
+    choices.push("freebuff");
+    if (!freecodeHidden) choices.push("freecode");
+  }
+  if (!choices.length) {
+    const checking = connectors.some((connector) => connector.status === "checking");
+    const placeholder = element("option", "", checking ? "Checking connectors…" : "No connectors connected");
+    placeholder.value = "";
+    placeholder.disabled = true;
+    placeholder.selected = true;
+    options.unshift(placeholder);
+  }
+  providerField.replaceChildren(...options);
   providerField.value = previous && choices.includes(previous) ? previous : choices[0] ?? "";
 }
 
@@ -1038,7 +1056,7 @@ function showContinueDialog() {
   continuePacketDetails.hidden = continuous;
   continuePacketDetails.open = false;
   continueStart.textContent = continuous ? "Resume continuous job" : "Start in this worktree";
-  const choices = connectors.filter((entry) => isCliProvider(entry.id) && supportsWorktreeEditing(entry.id) && entry.status === "detected");
+  const choices = connectors.filter((entry) => isCliProvider(entry.id) && !entry.hidden && supportsWorktreeEditing(entry.id) && entry.status === "detected");
   continueProvider.replaceChildren(...(choices.length
     ? choices.map((entry) => {
       const option = element("option", "", providerNames[entry.id as CliProviderId]);
@@ -1839,6 +1857,9 @@ function renderConnectors() {
   use.disabled = connector.status !== "detected";
   const openCode = connector.id === "opencode";
   get("opencode-actions").hidden = !openCode;
+  get("connector-remove").hidden = connector.status !== "detected" || Boolean(connector.hidden);
+  const remove = get("remove-connector", HTMLButtonElement);
+  remove.disabled = checking || connectorBusy || connectorTestBusy;
   const status = get("connector-action-status");
   status.hidden = status.dataset.provider !== connector.id;
   const download = get("download-opencode", HTMLButtonElement);
@@ -1892,18 +1913,34 @@ function renderCatalog() {
     text.append(
       element("h2", "", connector.name),
       element("p", "connector-note", connectorDescriptions[connector.id]),
-      element("p", "connector-note", connectorLabels[connector.status]),
+      element("p", "connector-note", connector.hidden ? "Removed from Honeycomb" : connectorLabels[connector.status]),
       installCommand(connector.id, connector.name),
     );
     const actions = element("div", "connector-actions");
-    const details = element("button", "button button-small", `View ${connector.name}`);
-    details.type = "button";
-    details.addEventListener("click", () => {
-      selectConnector(connector.id);
-      get("connector-title").focus();
-    });
-    actions.append(details, quickSetupButton(connector.id));
-    if (connector.id === "freecode") {
+    if (connector.hidden) {
+      const restore = element("button", "button button-small button-primary", "Add to Honeycomb");
+      restore.type = "button";
+      restore.disabled = connectorBusy;
+      restore.addEventListener("click", () => {
+        void connectorAction(connector.id, async () => {
+          await api.restoreConnector(connector.id);
+          await refreshConnectors();
+          selectConnector(connector.id);
+          get("connector-title").focus();
+        }, `Adding ${connector.name}…`, `${connector.name} added.`,
+        (error) => window.alert(actionMessage(error, "Honeycomb could not add this connector.")));
+      });
+      actions.append(restore, quickSetupButton(connector.id));
+    } else {
+      const details = element("button", "button button-small", `View ${connector.name}`);
+      details.type = "button";
+      details.addEventListener("click", () => {
+        selectConnector(connector.id);
+        get("connector-title").focus();
+      });
+      actions.append(details, quickSetupButton(connector.id));
+    }
+    if (!connector.hidden && connector.id === "freecode") {
       const use = element("button", "button button-small", "Use Freecode");
       use.type = "button";
       use.addEventListener("click", async () => {
@@ -1916,14 +1953,14 @@ function renderCatalog() {
       });
       actions.append(use);
     }
-    if (isFreeAgentId(connector.id)) {
+    if (!connector.hidden && isFreeAgentId(connector.id)) {
       const offer = freeAgentCatalog[connector.id];
       const info = element("button", "button button-small", "Free-tier details");
       info.type = "button";
       info.addEventListener("click", () => { void api.openReplyLink(offer.source).catch(showError); });
       actions.append(info);
     }
-    if (connector.downloadAvailable && !(connector.managed && connector.status === "detected")) {
+    if (!connector.hidden && connector.downloadAvailable && !(connector.managed && connector.status === "detected")) {
       const download = element("button", "button button-small button-primary", "Download OpenCode");
       download.type = "button";
       download.disabled = connectorBusy;
@@ -2374,6 +2411,18 @@ async function refreshConnectors() {
     }));
   } finally {
     checking = false;
+    if (!catalogOpen && !profilePreset) {
+      const selected = connectors.find((entry) => entry.id === selectedConnectorId);
+      if (selected?.hidden) {
+        const next = configuredConnectors(connectors).find((entry) => !entry.chatOnly);
+        if (next) {
+          selectedConnectorId = next.id;
+          profileMessage = "";
+        } else {
+          openConnectorCatalog(false);
+        }
+      }
+    }
     renderConnectors();
     renderChatProviders();
     renderComposerProvider();
@@ -2387,6 +2436,15 @@ const workflowProviderOptions: ReadonlyArray<readonly [WorkflowProviderId, strin
   ["antigravity", providerNames.antigravity], ["github-copilot", providerNames["github-copilot"]], ["freebuff", "Freebuff"],
   ...Object.entries(freeAgentNames).map(([id, name]): [WorkflowProviderId, string] => [id as WorkflowProviderId, name]),
 ];
+
+function workflowProviderOptionsFor(current?: WorkflowProviderId): ReadonlyArray<readonly [WorkflowProviderId, string]> {
+  const options = workflowProviderOptions.filter(([id]) =>
+    id === "freebuff" || !connectors.some((entry) => entry.id === id && entry.hidden));
+  if (current && !options.some(([id]) => id === current)) {
+    return [...options, [current, `${providerNames[current]} (removed)`]];
+  }
+  return options;
+}
 
 function workflowAgentLabel(step: WorkflowAgentStep) {
   return step.providerId === "freebuff" ? `Freebuff · ${step.model || "manual handoff"}`
@@ -2420,7 +2478,7 @@ function isPlannerProvider(value: string): value is WorkflowPlanRequest["provide
 function renderPlannerModels() {
   const selectedProvider = plannerProvider.value;
   const selectedModel = plannerModel.value;
-  const available = connectors.filter((connector) => connector.status === "detected" && !connector.editOnly && isPlannerProvider(connector.id));
+  const available = connectors.filter((connector) => connector.status === "detected" && !connector.hidden && !connector.editOnly && isPlannerProvider(connector.id));
   plannerProvider.replaceChildren(...available.map((connector) => {
     const option = element("option", "", connector.name);
     option.value = connector.id;
@@ -2535,7 +2593,7 @@ function renderSubagentModels() {
   for (const list of document.querySelectorAll<HTMLDataListElement>("[data-subagent-models]")) {
     const provider = list.dataset.subagentModels;
     if (!isCliProvider(provider)) continue;
-    if (!modelCatalogs[provider] && connectors.some((entry) => entry.id === provider && entry.status === "detected")) {
+    if (!modelCatalogs[provider] && connectors.some((entry) => entry.id === provider && entry.status === "detected" && !entry.hidden)) {
       void refreshModels(provider);
     }
     list.replaceChildren(...(modelCatalogs[provider]?.models ?? []).filter((entry) => entry.available).map((entry) => {
@@ -3564,7 +3622,7 @@ function editorStepCard(step: WorkflowStep, index: number, steps: readonly Workf
   card.append(head);
 
   if (step.kind === "agent") {
-    const connector = workflowField("Connector", workflowSelect(workflowProviderOptions, step.providerId, "providerId", step.id));
+    const connector = workflowField("Connector", workflowSelect(workflowProviderOptionsFor(step.providerId), step.providerId, "providerId", step.id));
     if (step.providerId === "freebuff") {
       card.append(connector, element("p", "workflow-note", "Honeycomb copies the prompt when this step starts. Send it in Freebuff, then paste the reply into the workflow."));
     } else {
@@ -4198,7 +4256,7 @@ function parkedStep(record: WorkflowRun): WorkflowAgentStep | undefined {
 }
 
 function parkedRouteChoices(step: WorkflowAgentStep) {
-  return connectors.filter((entry) => isCliProvider(entry.id) && entry.status === "detected" &&
+  return connectors.filter((entry) => isCliProvider(entry.id) && !entry.hidden && entry.status === "detected" &&
     entry.id !== "freecode" &&
     (step.edit ? supportsWorktreeEditing(entry.id) : !isEditOnlyAgent(entry.id)));
 }
@@ -4523,15 +4581,17 @@ for (const button of modeButtons) {
     if (next === "code" || next === "chat") void switchMode(next);
   });
 }
-get("add-connector").addEventListener("click", () => {
+function openConnectorCatalog(focusSearch = true) {
   catalogOpen = true;
+  profilePreset = undefined;
   get("connector-catalog").hidden = false;
   get("connector-settings").hidden = true;
   get("chat-connector-settings").hidden = true;
   get("add-connector").setAttribute("aria-current", "true");
   renderConnectors();
-  get("connector-search").focus();
-});
+  if (focusSearch) get("connector-search").focus();
+}
+get("add-connector").addEventListener("click", () => openConnectorCatalog());
 get("connector-search").addEventListener("input", renderCatalog);
 get("download-opencode").addEventListener("click", downloadOpenCode);
 get("refresh-models").addEventListener("click", () => { void refreshModels(selectedConnectorId); });
@@ -4576,6 +4636,19 @@ get("remove-chat-connection").addEventListener("click", () => {
     selectConnector("codex");
     renderChatProviders();
   }, "Removing connection…", "");
+});
+get("remove-connector").addEventListener("click", () => {
+  const connector = connectors.find((entry) => entry.id === selectedConnectorId);
+  if (!connector || !isCliProvider(connector.id) || connectorBusy || checking || connector.hidden) return;
+  const providerId = connector.id;
+  if (!window.confirm(`Remove ${connector.name} from Honeycomb? Its CLI and sign-in stay on this computer. You can add it again from Add connector.`)) return;
+  void connectorAction(providerId, async () => {
+    await api.removeConnector(providerId);
+    delete modelCatalogs[providerId];
+    await refreshConnectors();
+    const next = configuredConnectors(connectors).find((entry) => !entry.chatOnly);
+    if (next) selectConnector(next.id);
+  }, "Removing connector…", "");
 });
 get("new-workflow").addEventListener("click", () => {
   workflowView = { kind: "edit", draft: blankWorkflow(), existing: false };

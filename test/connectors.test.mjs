@@ -10,6 +10,7 @@ test("the connector sidebar only includes connected and configured connectors", 
     { id: "codex", name: "Codex", status: "detected" },
     { id: "opencode", name: "OpenCode", status: "missing" },
     { id: "claude", name: "Claude Code", status: "checking" },
+    { id: "kilo", name: "Kilo Code", status: "detected", hidden: true },
     { id: "chat:local", name: "Local", status: "detected", chatOnly: true },
   ];
 
@@ -23,6 +24,7 @@ test("the Chats connector dropdown only includes connected connectors for the cu
     { id: "codex", name: "Codex", status: "detected" },
     { id: "opencode", name: "OpenCode", status: "missing" },
     { id: "claude", name: "Claude Code", status: "checking" },
+    { id: "kilo", name: "Kilo Code", status: "detected", hidden: true },
     { id: "chat:local", name: "Local", status: "detected", chatOnly: true },
   ];
 

@@ -9,7 +9,8 @@ const STATE_FILES = [
   "commit-settings.json", "commit-settings.json.tmp",
   "agent-runs.json", "agent-runs.json.tmp",
   "usage-ledger.json", "usage-ledger.json.tmp", "usage-journal.jsonl", "usage-journal.jsonl.tmp",
-  "chat-connections.json", "chat-connections.json.tmp", ...CLI_PROVIDER_IDS.map((id) => id + "-model"),
+  "chat-connections.json", "chat-connections.json.tmp",
+  "connector-preferences.json", "connector-preferences.json.tmp", ...CLI_PROVIDER_IDS.map((id) => id + "-model"),
 ];
 
 export async function requestFactoryReset(userData: string) {

@@ -20,7 +20,8 @@ test("factory reset clears app state on startup and preserves project and worktr
   await writeFile(join(workflows, "saved-workflow.json"), "workflow");
   await mkdir(join(userData, "agent-graphs", "definitions"), { recursive: true });
   await writeFile(join(userData, "agent-graphs", "definitions", "example.json"), "graph");
-  const files = ["workspace.json", "workflow-runs.json", "chat-connections.json", "chat-connections.json.tmp", "codex-model", "usage-journal.jsonl"];
+  const files = ["workspace.json", "workflow-runs.json", "chat-connections.json", "chat-connections.json.tmp",
+    "connector-preferences.json", "connector-preferences.json.tmp", "codex-model", "usage-journal.jsonl"];
   for (const name of files) await writeFile(join(userData, name), "saved");
   let clears = 0;
   const clearBrowserData = async () => { clears++; };

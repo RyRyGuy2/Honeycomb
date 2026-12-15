@@ -72,6 +72,7 @@ async function createFixture({ minimal = false } = {}) {
       baseUrl: PRIVATE_URL, model: "test/model", encryptedKey: ENCRYPTED_BLOB,
     }],
   });
+  await writeJson(join(dataDir, "connector-preferences.json"), { version: 1, hidden: ["claude"] });
   await writeJson(join(dataDir, "smart-settings.json"), {
     agentControl: 1, order: ["codex"], disabled: [], freebuff: "fallback",
     strengths: [{ connector: "codex", model: "gpt-test", strengths: ["coding"], billing: "free" }],
@@ -173,7 +174,7 @@ test("backup creates a verified manifest and excludes transient and sensitive co
   assert.equal(manifest.createdAt, "2026-12-15T10:00:00.000Z");
   const paths = manifest.files.map((entry) => entry.path);
   for (const expected of [
-    "workspace.json", "chat-connections.json", "smart-settings.json", "codex-model",
+    "workspace.json", "chat-connections.json", "connector-preferences.json", "smart-settings.json", "codex-model",
     "workflows/demo.json", "agent-graphs/definitions/graph-1.json", "usage-journal.jsonl",
     "usage-backups/corrupt-123.jsonl", "runtime/config.json", "runtime/runtime.version",
     "runtime/runtime.db", "worktrees/wt-1/hello.txt", "worktrees/wt-1/.git", "runtime/worktrees/rt-1/note.txt",
@@ -255,6 +256,8 @@ test("restore writes a verified isolated copy and refuses live or non-empty targ
   assert.equal(await readFile(join(restored, "workspace.json"), "utf8"), originalWorkspace);
   const connections = JSON.parse(await readFile(join(restored, "chat-connections.json"), "utf8"));
   assert.equal(connections.profiles[0].encryptedKey, ENCRYPTED_BLOB);
+  const preferences = JSON.parse(await readFile(join(restored, "connector-preferences.json"), "utf8"));
+  assert.deepEqual(preferences.hidden, ["claude"]);
   assert.equal(await readFile(join(restored, "worktrees", "wt-1", "hello.txt"), "utf8"), "worktree content\n");
   assert.equal(existsSync(join(restored, "runtime", "owner-token")), false);
   assert.equal(existsSync(join(restored, "connectors")), false);
@@ -416,7 +419,7 @@ test("missing optional files and absent folders are handled", async () => {
   const backup = await backupAppData({ dataDir, outDir });
   assert.equal(backup.ok, true);
   assert.ok(backup.manifest.files.some((entry) => entry.path === "workspace.json"));
-  for (const missing of ["runtime/runtime.db", "runtime/config.json", "workflows", "agent-graphs", "chat-connections.json"]) {
+  for (const missing of ["runtime/runtime.db", "runtime/config.json", "workflows", "agent-graphs", "chat-connections.json", "connector-preferences.json"]) {
     assert.ok(backup.manifest.missing.includes(missing), `missing should include ${missing}`);
   }
   assert.equal(backup.manifest.sqlite, undefined);

@@ -14,7 +14,7 @@ import type {
   CliProviderId, FinishedRunStatus, FreebuffContext, ProjectFolder, Run, RunCapacity, RunEventData, RunUsage, WorktreeState,
 } from "../shared/contracts.js";
 import { compareTurns, conversationContext, conversationId, followUpPrompt, runMode } from "../shared/conversations.js";
-import { supportsWorktreeEditing } from "../shared/editing.js";
+import { isCliProvider, supportsWorktreeEditing } from "../shared/editing.js";
 import { asRecord } from "../shared/records.js";
 import { MAX_PLAN_PROMPT } from "./workflow-planner.js";
 import { samePath } from "./worktree.js";
@@ -93,6 +93,8 @@ export function createRunService(
     maxActiveRuns?: number; maxRunsPerProvider?: number; parallelCode?: boolean; parallelRuns?: () => number;
     /** Read-only Code runs may overlap. Only a caller that schedules them itself, such as the runtime, sets this. */
     parallelReads?: boolean;
+    /** A connector removed from Honeycomb cannot start new runs, including saved workflow and graph steps. */
+    isProviderAvailable?: (id: CliProviderId) => boolean;
   } = {},
 ) {
   const history: Run[] = [];
@@ -428,6 +430,9 @@ export function createRunService(
       if (mode !== "code" && mode !== "chat") throw new Error("Choose Code or Chat.");
       if (mode === "code" && !folder) throw new Error("Choose a project folder first.");
       const providerId = payload?.providerId;
+      if (isCliProvider(providerId) && options.isProviderAvailable?.(providerId) === false) {
+        throw new Error("This connector is removed from Honeycomb. Add it again in Connectors.");
+      }
       if ([...active.values()].filter(({ run }) => run.providerId === providerId).length >= providerLimitFor()) {
         throw new Error("Stop or finish the active run for this connector before starting another.");
       }

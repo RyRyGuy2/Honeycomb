@@ -29,7 +29,7 @@ export const CLI_PROVIDER_IDS = [
 
 /** Top-level app-data files owned by the desktop app. All are optional. */
 export const STATE_FILES = [
-  "workspace.json", "checkpoints.json", "chat-connections.json", "commit-settings.json",
+  "workspace.json", "checkpoints.json", "chat-connections.json", "connector-preferences.json", "commit-settings.json",
   "agent-runs.json", "usage-ledger.json", "usage-journal.jsonl", "workflow-runs.json",
   "smart-runs.json", "smart-settings.json", "kilo-free-only.json",
   ...CLI_PROVIDER_IDS.map((id) => `${id}-model`),

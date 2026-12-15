@@ -207,7 +207,7 @@ export function createSmartUi(api: HoneycombApi, sources: {
       elem("quota-status").textContent = `Usage history could not be refreshed: ${errorText(error)}`;
     }
     const activity: Activity[] = [...activityHistory];
-    const providers = new Map(sources.connectors().filter(({ status }) => status === "detected").map(({ id, name }) => [id as string, name]));
+    const providers = new Map(sources.connectors().filter(({ status, hidden }) => status === "detected" && !hidden).map(({ id, name }) => [id as string, name]));
     for (const quota of quotas) if (quota.windows.length && !providers.has(quota.connector)) providers.set(quota.connector, quota.connector);
     for (const row of activity) if (!providers.has(row.connector)) providers.set(row.connector, row.name);
     providers.set("freebuff", "Freebuff");
@@ -334,7 +334,7 @@ export function createSmartUi(api: HoneycombApi, sources: {
     status.textContent = "Checking connector quota…";
     try {
       quotas = await api.connectorQuotas(force);
-      await Promise.allSettled(sources.connectors().filter((connector) => connector.status === "detected" && isCliProvider(connector.id)).map(async (connector) => {
+      await Promise.allSettled(sources.connectors().filter((connector) => connector.status === "detected" && !connector.hidden && isCliProvider(connector.id)).map(async (connector) => {
         const catalog = await api.listModels(connector.id);
         usageModels.set(connector.id, catalog.models.filter((model) => model.available).map((model) => model.id));
       }));
@@ -355,7 +355,9 @@ export function createSmartUi(api: HoneycombApi, sources: {
     renderBudgets();
     const fields = elem("smart-settings-fields");
     const ordering = node("ol", undefined, "smart-connector-order");
-    for (const [index, id] of state.order.entries()) {
+    const hiddenIds = new Set(sources.connectors().filter((connector) => connector.hidden).map((connector) => connector.id as string));
+    const visibleOrder = state.order.filter((id) => id === "freebuff" || !hiddenIds.has(id));
+    for (const [index, id] of visibleOrder.entries()) {
       const row = node("li");
       const enabled = node("input");
       enabled.type = "checkbox";
@@ -366,8 +368,11 @@ export function createSmartUi(api: HoneycombApi, sources: {
       const label = node("label");
       label.append(enabled, document.createTextNode(` ${connectorNames[id]}`));
       const move = (destination: number) => {
-        state.order.splice(index, 1);
-        state.order.splice(destination, 0, id);
+        const visible = new Set(visibleOrder);
+        const next = visibleOrder.filter((entry) => entry !== id);
+        next.splice(Math.max(0, Math.min(next.length, destination)), 0, id);
+        let cursor = 0;
+        state.order = state.order.map((entry) => visible.has(entry) ? next[cursor++] ?? entry : entry);
         renderSettings();
       };
       const up = button("↑", () => move(index - 1));
@@ -375,7 +380,7 @@ export function createSmartUi(api: HoneycombApi, sources: {
       up.disabled = index === 0;
       const down = button("↓", () => move(index + 1));
       down.setAttribute("aria-label", `Move ${connectorNames[id]} down`);
-      down.disabled = index === state.order.length - 1;
+      down.disabled = index === visibleOrder.length - 1;
       row.append(label, up, down);
       ordering.append(row);
     }
@@ -402,7 +407,7 @@ export function createSmartUi(api: HoneycombApi, sources: {
       strengthList.append(row);
     }
     const connectors = node("select", undefined, "connector-input");
-    for (const id of state.order) {
+    for (const id of visibleOrder) {
       const option = node("option", connectorNames[id]);
       option.value = id;
       connectors.append(option);
@@ -562,7 +567,7 @@ export function createSmartUi(api: HoneycombApi, sources: {
       routeList.append(row);
     }
     const routeConnector = node("select", undefined, "connector-input");
-    for (const id of state.order) {
+    for (const id of visibleOrder) {
       const option = node("option", connectorNames[id]);
       option.value = id;
       routeConnector.append(option);

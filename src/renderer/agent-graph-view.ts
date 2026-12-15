@@ -476,8 +476,9 @@ export function createAgentGraphView(options: AgentGraphViewOptions) {
 
   function addAgent() {
     if (!definition || !editable() || definition.agents.length >= MAX_GRAPH_AGENTS) return;
-    const provider = options.connectors().find((connector) => connector.status === "detected")?.id
-      ?? options.connectors()[0]?.id ?? "codex";
+    const available = options.connectors().filter((connector) => !connector.hidden);
+    const provider = available.find((connector) => connector.status === "detected")?.id
+      ?? available[0]?.id ?? "codex";
     const agent = blankAgent(provider as GraphAgent["providerId"], definition.agents.length + 1);
     if (execution) {
       void apiCall(() => options.api.addGraphAgent({ executionId: execution!.id, agent }));
@@ -879,6 +880,7 @@ export function createAgentGraphView(options: AgentGraphViewOptions) {
     const select = element("select", "workflow-input");
     for (const [key, entry] of Object.entries(data)) select.dataset[key] = entry;
     const connectors: Array<{ id: string; name: string }> = options.connectors()
+      .filter((connector) => !connector.hidden)
       .map((connector) => ({ id: connector.id, name: connector.name }));
     if (value === "freebuff") connectors.push({ id: "freebuff", name: "Freebuff (manual handoff)" });
     if (value && !connectors.some((connector) => connector.id === value)) {
@@ -1625,8 +1627,9 @@ export function createAgentGraphView(options: AgentGraphViewOptions) {
     saved = false;
     savedAgentIds = undefined;
     layoutPersistence = undefined;
-    const provider = options.connectors().find((connector) => connector.status === "detected")?.id
-      ?? options.connectors()[0]?.id ?? "codex";
+    const available = options.connectors().filter((connector) => !connector.hidden);
+    const provider = available.find((connector) => connector.status === "detected")?.id
+      ?? available[0]?.id ?? "codex";
     setDefinition(blankGraph(provider as GraphAgent["providerId"]));
     selected = { kind: "agent", id: definition!.agents[0]!.id };
     dirty = true;
