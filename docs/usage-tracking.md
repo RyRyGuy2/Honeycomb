@@ -57,7 +57,6 @@ if all of them are known.
 | Alysis | 30-day renewal plus rolling five-hour and seven-day caps | Account-specific / Published |
 | Clixad | Daily free credits at midnight UTC | Published |
 | Hermes | One-time welcome model; other backends inherit their own rules | Published |
-| Microsoft Copilot (Windows and Web) | Unknown until the app reports it | Unknown |
 | Custom API profile | Backend-defined; local inference has no hosted quota | Unknown |
 | Huawei CodeArts | Setup only | None |
 

@@ -33,7 +33,7 @@ Run from the repository root on 15 December 2026:
 | --- | --- |
 | `npm run typecheck` | Passed |
 | `npm run build` | Passed |
-| `node --test` (full suite) | 500 tests, 500 passed, 0 failed (about 55 seconds) |
+| `node --test` (full suite) | 537 tests, 537 passed, 0 failed (about 80 seconds) |
 | Focused new tests (`document-store`, `document-chat`, `renderer-resources`, `route-health`, `connector-roles`, `workflow-parking`, `continuous-checkpoint`, `personal-ops`) | 42 tests, 42 passed |
 | `node --test test/personal-ops.test.mjs` | 8 tests passed against temporary fixture folders |
 
@@ -45,6 +45,7 @@ New test files in this pass:
 - `test/workflow-parking.test.mjs` (saved workflow quota parking)
 - `test/continuous-checkpoint.test.mjs`, `test/continuous-adopt.test.mjs` (continuous job checkpoints)
 - `test/personal-ops.test.mjs` (backup, verify, isolated restore, diagnostics redaction)
+- `test/connector-preferences.test.mjs` (connector removal preference store and wiring)
 
 ## Packaged storage check (ENG-8)
 
@@ -126,8 +127,7 @@ Still not checked in a window:
 
 Notes from the implementation that the owner should check in a window:
 
-- Document chat offers saved chat connections (`chat:*`); Microsoft Copilot connections are
-  not in its provider select.
+- Document chat offers saved chat connections (`chat:*`).
 - Document chat history, pending proposals and undo history are kept in memory and reset on
   restart.
 - External document changes are detected on open, on window focus and on save conflict, not by

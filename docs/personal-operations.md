@@ -12,13 +12,14 @@ Honeycomb's desktop app-data folder is Electron's `app.getPath("userData")`. On 
 
 The background runtime uses `%APPDATA%\Honeycomb\runtime` by default (see `defaultRuntimeDataDir` in `src/runtime/launcher.ts`). `HONEYCOMB_RUNTIME_DATA_DIR` or `--data-dir` can move it. The desktop always passes its own `runtime/` subfolder.
 
-Source references: `src/main/index.ts` (all `app.getPath("userData")` stores), `src/service/factory-reset.ts`, `src/service/workspace.ts`, `src/service/usage-store.ts`, `src/service/usage-ledger.ts`, `src/service/chat-profiles.ts`, `src/service/workflows.ts`, `src/service/agent-graphs.ts`, `src/service/checkpoints.ts`, `src/service/worktree.ts`, `src/service/connector-setup.ts`, `src/providers/opencode-install.ts`, `src/providers/copilot-web.ts`, `src/runtime/main.ts`, `src/runtime/store.ts`.
+Source references: `src/main/index.ts` (all `app.getPath("userData")` stores), `src/service/factory-reset.ts`, `src/service/workspace.ts`, `src/service/usage-store.ts`, `src/service/usage-ledger.ts`, `src/service/chat-profiles.ts`, `src/service/connector-preferences.ts`, `src/service/workflows.ts`, `src/service/agent-graphs.ts`, `src/service/checkpoints.ts`, `src/service/worktree.ts`, `src/service/connector-setup.ts`, `src/providers/opencode-install.ts`, `src/runtime/main.ts`, `src/runtime/store.ts`.
 
 | Location | Contents | Sensitivity | In personal backup? |
 | --- | --- | --- | --- |
 | `workspace.json` | Last project, project list, chat runs and events (prompts, replies, tool text, usage, worktree records), mode. | Private prompts, replies, project names and paths. | Yes |
 | `checkpoints.json` | Saved run checkpoints with task text, bounded result snippets, files and quota risk. | Private task and result text. | Yes |
 | `chat-connections.json` | Chat connection profiles: preset, name, base URL, model, `encryptedKey` (Electron `safeStorage`, Windows DPAPI). | API keys and private endpoints. | Yes. The key stays encrypted and may need re-entry on another Windows account or machine. |
+| `connector-preferences.json` | CLI connectors removed from Honeycomb (`hidden` provider IDs). | Low; local preference only. | Yes |
 | `commit-settings.json`, `agent-runs.json`, `smart-settings.json`, `kilo-free-only.json` | Commit attribution, concurrency settings, Smart route order, models, budgets, provider preferences. | Low to medium; reveals provider and project choices. | Yes |
 | `usage-journal.jsonl` | Append-only JSONL usage observations and learning records. Nothing in the store prunes history. | Usage history and account/model use. | Yes |
 | `usage-ledger.json` | Freebuff usage run and workflow counters. | Usage history. | Yes |
@@ -37,12 +38,12 @@ Source references: `src/main/index.ts` (all `app.getPath("userData")` stores), `
 | `runtime/runtime.json`, `runtime/runtime.owner`, `runtime/runtime-start.cmd` | PID/endpoint state, owner lock and generated launch script. | Process state. | No |
 | `runtime/runtime.log`, `runtime/runtime-start.log`, `*.log` | Runtime logs. May contain paths, run IDs and errors. | Local operational data. | No; logs are excluded. |
 | `runtime/runtime.db-wal`, `runtime.db-shm`, `runtime.db-journal` | Live SQLite side files. | Database state. | No; the snapshot replaces them. |
-| `Partitions/`, `Cache/`, `Code Cache/`, `GPUCache/`, `DawnCache/`, `ShaderCache/`, `Local Storage/`, `Session Storage/`, `Preferences`, `Local State`, `Cookies` | Electron browser profile and caches, including the Copilot Web sign-in partition (`persist:honeycomb-copilot-web`). | Sign-in cookies and caches; machine-bound. | No; sign in again after restore. |
+| `Partitions/`, `Cache/`, `Code Cache/`, `GPUCache/`, `DawnCache/`, `ShaderCache/`, `Local Storage/`, `Session Storage/`, `Preferences`, `Local State`, `Cookies` | Electron browser profile and caches. Legacy profile data from older versions may remain; factory reset clears the retired Copilot Web partition. | Browser cookies and caches; machine-bound. | No; sign in again after restore. |
 | `factory-reset.pending`, `*.tmp`, `*.pending` | Transient reset marker and incomplete writes. | None; stale partial data. | No |
 | Project folders (outside app data) | Selected project folders, their Git repositories, `Documents/` and `.honeycomb/workflows` inside a project. | Owner project data. | No. Back up projects separately. |
 | CLI sign-in state (outside app data) | Files and credential stores used by Codex, OpenCode, Claude Code, Copilot CLI and other CLIs. | Account credentials. | No. Sign in again where needed. |
 
-**Factory reset scope.** The reset code in `src/service/factory-reset.ts` removes `workspace.json`, `workflow-runs.json`, `smart-runs.json`, `smart-settings.json`, `commit-settings.json`, `agent-runs.json`, `usage-ledger.json`, `usage-journal.jsonl`, `chat-connections.json` and `{provider}-model` files (and their `.tmp` files), plus the folders `agent-graphs/`, `connectors/`, `workflows/` and `usage-backups/`. It also clears Electron browser data for the default session and Copilot Web. Project files and Git worktrees stay on disk. Files such as `checkpoints.json`, `kilo-free-only.json`, `worktrees/` and `runtime/` are not in that reset list; remove them manually if you want a completely clean folder.
+**Factory reset scope.** The reset code in `src/service/factory-reset.ts` removes `workspace.json`, `workflow-runs.json`, `smart-runs.json`, `smart-settings.json`, `commit-settings.json`, `agent-runs.json`, `usage-ledger.json`, `usage-journal.jsonl`, `chat-connections.json`, `connector-preferences.json` and `{provider}-model` files (and their `.tmp` files), plus the folders `agent-graphs/`, `connectors/`, `workflows/` and `usage-backups/`. It also clears Electron browser data for the default session and the retired Copilot Web partition. Project files and Git worktrees stay on disk. Files such as `checkpoints.json`, `kilo-free-only.json`, `worktrees/` and `runtime/` are not in that reset list; remove them manually if you want a completely clean folder.
 
 **Do not copy a live data folder manually while the desktop or runtime is running.** Use `personal-backup.mjs`, which snapshots SQLite consistently and lists what it excluded.
 
@@ -124,8 +125,7 @@ After a restore, expect to do these things:
 
 - **Chat API keys:** `chat-connections.json` keeps the encrypted key. If the Windows account or machine changed, Electron cannot decrypt it. Enter the key again in Connectors. The profile and other settings stay.
 - **Runtime token:** `runtime/owner-token` is not in the backup. The runtime creates a new token and stores its hash in `runtime.db`; the desktop and MCP adapter read the token file from the data folder, so they reconnect without manual token edits.
-- **Copilot Web:** sign in again. Its browser partition is not backed up.
-- **Connectors:** managed installs in `connectors/` are not included. Reinstall them with connector setup, or use an installed CLI on PATH. CLI sign-ins outside app data are unchanged on the same machine.
+- **Connectors:** managed installs in `connectors/` are not included. Reinstall them with connector setup, or use an installed CLI on PATH. CLI sign-ins outside app data are unchanged on the same machine. Connectors removed from Honeycomb stay removed after a restore; add them again from **Add connector**.
 - **Worktrees:** restored worktrees are plain file trees whose `.git` file points to the original project repository. If a project moved, move it back or repair the link in the project repository (`git worktree repair <worktree-path>` is a manual Git command). If a worktree is no longer wanted, review its diff and discard it explicitly in Honeycomb. Never delete a worktree that has unreviewed work.
 - **Projects:** project folders are not in the backup. Restore them separately if they were lost or moved. Documents inside a project also need a project-level backup.
 - **Usage:** the journal, ledger and backups are restored. Unknown or missing estimates stay unknown; no estimate blocks a run.
@@ -155,7 +155,7 @@ For an unsigned local installer or ZIP: `npm run dist:win`. Install it over the 
 **Data compatibility:**
 
 - `runtime.db` uses `PRAGMA user_version = 1` and `CREATE TABLE IF NOT EXISTS`. A newer build may add tables or columns; older builds do not know them.
-- JSON state files carry version fields or validators: `workspace.json` (version 1, plus project array checks), `chat-connections.json` (version 1), `usage-ledger.json` (version 1), checkpoints (`version: 1`), usage exports (`JOURNAL_VERSION`), workflows and graphs (validated before use). Unsupported or malformed files are refused or ignored by their stores rather than silently rewritten.
+- JSON state files carry version fields or validators: `workspace.json` (version 1, plus project array checks), `chat-connections.json` (version 1), `connector-preferences.json` (version 1), `usage-ledger.json` (version 1), checkpoints (`version: 1`), usage exports (`JOURNAL_VERSION`), workflows and graphs (validated before use). Unsupported or malformed files are refused or ignored by their stores rather than silently rewritten.
 - Agent graph history has explicit migration support (`migrate-agent-graphs`); old workflow definitions in a project can be imported once through the workflows store marker. There is no general automatic downgrade of newer state files.
 
 **Rollback rule:** roll back only when the restored data is compatible with the older build. If a newer version wrote data that the older version cannot read, do not downgrade in place. Restore the pre-upgrade backup instead:
@@ -295,7 +295,7 @@ These were not run against the owner's populated app-data folder in this pass:
 4. Perform the live replacement steps (§2.4) on a day when you can stop the desktop and runtime, then start Honeycomb and confirm projects, history, worktrees and connector sign-ins.
 5. Test an actual upgrade with populated data and the rollback/restore procedure. Confirm how a newer `runtime.db` or JSON state behaves in the older build.
 6. Confirm the SQLite snapshot while the runtime is actively writing (the test used a closed fixture database). The script uses SQLite's `VACUUM INTO` and a 5-second busy timeout, but a busy database can still fail the backup with an error; retry or stop the runtime.
-7. Confirm behavior on a different Windows account or machine: chat API keys may need re-entry; worktree repository links may need repair; Copilot Web and CLI sign-ins need to be redone.
+7. Confirm behavior on a different Windows account or machine: chat API keys may need re-entry; worktree repository links may need repair; CLI sign-ins need to be redone.
 8. Exercise failure cases manually where practical: disk full, corrupt JSON, corrupt `runtime.db`, moved project, moved worktree, expired CLI sign-in, network loss during a cloud chat. Tests cover script behavior and fixture data, not every app recovery path on populated data.
 9. Confirm a packaged installer build opens, backs up and restores the same data layout (the packaged runtime with `node:sqlite` is a separate finish-plan check, ENG-8).
 10. Review `personal-diagnostics` output on real data before sharing; confirm the redaction and exclusions meet your privacy expectation for that machine.

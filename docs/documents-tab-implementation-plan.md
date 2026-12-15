@@ -11,7 +11,7 @@ The Documents tab gives each Honeycomb project a lightweight workspace for organ
 - **Folder overviews:** every folder, including the documents root, has exactly one `overview.md` explaining the folder and listing its immediate documents and subfolders with relative links and short descriptions. Overviews are created with the folder and kept current by Honeycomb; user-written descriptions are preserved.
 - **Agent navigation:** agents must read a folder's `overview.md` before opening any other document in that folder, recursively for subfolders. This is an operational rule enforced through Honeycomb's document-access features and documented for external agents and raw-file tools; the filename alone cannot enforce it.
 - **Manual editing:** open any Markdown document, edit it with a readable preview, save to the real project file, persist across restarts, protect unsaved edits when switching documents, and flag external changes instead of silently overwriting.
-- **Document chat:** right-side panel where the user selects a chat provider (reusing Honeycomb's existing connections, including Microsoft Copilot) and requests edits to the one open document. Context is the selected document plus relevant folder overviews; replies become proposed changes the user can apply, discard, or undo. Conversations stay associated with their document.
+- **Document chat:** right-side panel where the user selects a chat provider (reusing Honeycomb's existing chat connections) and requests edits to the one open document. Context is the selected document plus relevant folder overviews; replies become proposed changes the user can apply, discard, or undo. Conversations stay associated with their document.
 - **Search:** document names and contents across folders.
 
 Three-panel layout: expandable folder tree on the left, selected document in the center, document chat panel on the right.
@@ -32,7 +32,7 @@ Three-panel layout: expandable folder tree on the left, selected document in the
 | Area | Current code | How documents use it |
 | --- | --- | --- |
 | Projects/folders | `src/service/workspace.ts` | Selected project path and folder |
-| Chat providers | `src/providers/*` | Reuse existing Copilot and other chat connections for document editing |
+| Chat providers | `src/providers/*` | Reuse existing chat connections for document editing |
 | IPC | `src/shared/contracts.ts`, `src/main/preload.cts`, `src/main/index.ts` `handle()` | Add typed document channels behind the same frame-origin check |
 | Renderer views | `src/renderer/index.html`, `src/renderer/app.ts` `showView()` | New Documents tab beside Chats/Workflows; keep existing views unchanged |
 | Persistence | `src/service/chat-profiles.ts` | Mirror atomic JSON writes for any UI-state store |
@@ -121,7 +121,7 @@ Enforcement: Honeycomb's document-access features make the overview the entry po
 
 ## 8. Document chat
 
-- Right-side panel: provider select backed by Honeycomb's existing chat connections (Microsoft Copilot and other supported providers). This is document-by-document chat editing, separate from Chats and Codex coding sessions.
+- Right-side panel: provider select backed by Honeycomb's existing chat connections. This is document-by-document chat editing, separate from Chats and Codex coding sessions.
 - Context sent to the provider: the selected document (clearly identified by name and path), its full text bounded, plus relevant folder overviews (the document's folder and ancestors). Other documents are included only when explicitly selected by the user.
 - Provider replies are turned into proposed document changes (full replacement or bounded range edit) shown as a diff preview with Apply / Discard.
 - Conversations are keyed by document path, so switching files does not mix editing context; sessions are preserved per document.

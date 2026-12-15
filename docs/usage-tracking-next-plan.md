@@ -131,7 +131,7 @@ This review uses code inspection, deterministic fixtures, and integration tests.
 | B | OpenCode free / Zen | Confirmed free model routing, daily pool scope and reset evidence, complete normal-work periods, and verified limit classification. Keep midnight UTC provisional until confirmed. |
 | C | Claude, Antigravity, GitHub Copilot, Kiro, CodeBuddy, Vibe, Omi | Supported CLI/account status formats and actual plan anchors; preserve manual/unknown states when a stable reader is unavailable. |
 | D | Kilo, Cline, Darce, Cursor/Grok Build, Devin, Alysis, Clixad | Actual unit and shared-pool scope, plan-specific windows, promotion changes, and hourly/rolling semantics where applicable. |
-| E | Freecode, Freebuff, Hermes, Nous, Microsoft Copilot Windows/Web, custom profiles | Confirmed handoff/session billing or backend/account binding; no invented token counters or automatic quota assumptions. |
+| E | Freecode, Freebuff, Hermes, Nous, custom profiles | Confirmed handoff/session billing or backend/account binding; no invented token counters or automatic quota assumptions. |
 | Setup only | Huawei CodeArts | A runnable integration and account entitlement must exist before tracking can be advertised. |
 
 Prioritize identity and counter semantics before adding new percentage bars. A published schedule can ship independently, clearly labelled, even when an exact balance cannot yet be obtained.

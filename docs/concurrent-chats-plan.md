@@ -35,7 +35,7 @@ Validation: Switch chats during streaming and confirm messages and stop actions 
 - Define how normal chats, graph agents, and workflows share the total limit; internal agents must not bypass it.
 - Allow runs in separate conversations when total and per-connector capacity permit.
 - Give each concurrent editing session its own branch and worktree. Never permit concurrent writers to the same worktree or redirect edits into the main checkout.
-- Retain connector-specific serialization where a connector shares a single session or handoff state, including Copilot connections where needed.
+- Keep one active turn per chat; independent chats share the run limit.
 - Explain capacity or connector restrictions clearly. Preserve drafts when a launch is blocked or fails.
 
 Validation: Run two independent conversations, complete or stop either one, and confirm the other continues. Check shared capacity with workflow agents and verify editing isolation.
@@ -46,7 +46,7 @@ Validation: Run two independent conversations, complete or stop either one, and 
 - Keep exclusive operations scoped to the resources they affect. Block merge, cleanup, or deletion of a worktree while it is in use.
 - Ensure one failed launch or completed run releases only its own capacity and resources.
 - Preserve conversations and history across restart; clearly mark interrupted runs rather than implying they resumed automatically.
-- Add focused regression coverage for navigation during work, draft isolation, event routing, per-chat cancellation, capacity limits, connector serialization, and worktree isolation.
+- Add focused regression coverage for navigation during work, draft isolation, event routing, per-chat cancellation, capacity limits, and worktree isolation.
 - Run relevant tests and typecheck, then manually verify two chats running with navigation between them.
 
 ## Completion criteria
@@ -62,5 +62,5 @@ Inspect the current renderer, main-process handlers, run service, connector stat
 
 - Navigation and drafts: New chat, project selection, mode switches and conversation switching stay available while a run or workflow continues. Each conversation keeps its draft, attachment, edit setting and time limit by key, and a full scheduler disables Send with an explanation instead of blocking the draft.
 - Scoped activity: streamed messages, tool activity, errors and completion stay keyed by their own run, Stop targets the selected conversation's turn, the sidebar marks a running chat or a new reply, and a new empty chat reports how many other chats are working.
-- Concurrent execution: ordinary chats, graph agents and workflow steps are admitted by the run service's limit from Settings. Editing runs each create or lease their own worktree, worktree creation is queued per repository so Git commands cannot race, and Copilot connectors stay serialized. Saved and Smart workflows still start their steps exclusively, so a chat waits for one, and Smart mode asks for the free run slots before it starts.
-- Audits and coverage: mode, project, continuation, checkpoint, planning and Smart continuation no longer wait for an unrelated active run, while worktree actions, workflow starts and quitting stay exclusive. A failed launch releases only its own capacity and lease, and restore still marks interrupted runs as failed. `test/run-service.test.mjs` covers shared capacity, serialized connectors and Code runs without a leased worktree.
+- Concurrent execution: ordinary chats, graph agents and workflow steps are admitted by the run service's limit from Settings. Editing runs each create or lease their own worktree, worktree creation is queued per repository so Git commands cannot race. Saved and Smart workflows still start their steps exclusively, so a chat waits for one, and Smart mode asks for the free run slots before it starts.
+- Audits and coverage: mode, project, continuation, checkpoint, planning and Smart continuation no longer wait for an unrelated active run, while worktree actions, workflow starts and quitting stay exclusive. A failed launch releases only its own capacity and lease, and restore still marks interrupted runs as failed. `test/run-service.test.mjs` covers shared capacity and Code runs without a leased worktree.

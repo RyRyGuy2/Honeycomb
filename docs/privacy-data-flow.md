@@ -3,6 +3,8 @@
 **Date:** 2026-12-15  
 **Baseline:** branch `dev`, HEAD `cd09ff7`, read statically. No live network capture was made.
 
+**Updated:** 2026-12-15: Microsoft Copilot for Windows and Copilot Web were removed; references were updated.
+
 ## 1. Summary
 
 Honeycomb is a local workspace. It has no Honeycomb account, no analytics, no crash reporting and no server of its own. Prompts, replies, project files and diffs are not sent anywhere by Honeycomb except to the connector, chat connection or local service that the owner chooses for that run.
@@ -11,7 +13,6 @@ Data can leave the machine in these ways:
 
 - A chosen provider CLI (Codex, OpenCode, Claude Code, Copilot CLI, and the other CLI adapters) sends the prompt and anything it reads to its provider, under the owner's sign-in and the provider's terms.
 - An HTTP chat connection (Ollama, LM Studio, OpenRouter, Gemini, vLLM, llama.cpp, FreeLLMAPI, custom OpenAI-compatible) sends the conversation to the configured base URL. A local URL stays local; a remote URL receives the messages.
-- Copilot Web sends the prompt inside a signed-in Copilot browser page. Microsoft Copilot for Windows is a manual/clipboard handoff into the desktop app.
 - Freebuff and Freecode are manual handoffs; the provider CLI or app the owner uses handles any upload.
 - Connector refresh and setup may download installers or packages (npm, uv, GitHub release for OpenCode) and may run provider CLIs that contact their service for model lists or usage.
 
@@ -27,6 +28,7 @@ Default app-data folder on Windows: `%APPDATA%\Honeycomb` (`app.getPath("userDat
 | --- | --- | --- |
 | `workspace.json` | Projects, selected project and mode, chat runs (prompts, events, replies, tool output, diffs, continuation data), worktree records (project path, worktree path, branch, base commit). | Plaintext UTF-8. Created by `src/service/workspace.ts` from the state in `src/main/index.ts`. |
 | `chat-connections.json` | Saved HTTP chat connections: name, preset, base URL, model, and `encryptedKey`. | API key is encrypted with Electron `safeStorage` and stored base64; the rest is plaintext. |
+| `connector-preferences.json` | CLI connectors removed with **Remove from Honeycomb** (`hidden` IDs). | Plaintext preference only; it does not contain CLI credentials or uninstall a CLI. |
 | `checkpoints.json` | Up to 40 handoff checkpoints: goal, task, completed/decision notes, changed file names, test results, blockers, worktree reference. | Plaintext. Imported values are bounded and redacted by `validateCheckpoint`. |
 | `workflow-runs.json`, `smart-runs.json` | Desktop workflow and continuous job run state, including prompts, step inputs and results. | Plaintext. |
 | `smart-settings.json` | Smart routing settings, route policy, strengths, usage budgets. | Policy values are validated to reject secret fields and secret-looking values in `src/shared/model-routes.ts`. |
@@ -40,7 +42,7 @@ Default app-data folder on Windows: `%APPDATA%\Honeycomb` (`app.getPath("userDat
 | `connectors/` | App-managed installs (npm/uv managed tools, downloaded OpenCode under `connectors/opencode/<version>/`, connector setup working directory `connectors/setup/`). | Removed by factory reset. |
 | `worktrees/` | Git worktrees for desktop editing runs. | Each is a real checkout of the owner's project with a `honeycomb/edit-*` branch. Kept until keep/discard/apply; never removed automatically. |
 | `runtime/` | Background runtime data. See 2.2. | Not removed by factory reset (see section 7). |
-| Chromium session data | Default Electron session cache, cookies and storage; Copilot Web persistent partition `Partitions/honeycomb-copilot-web` (sign-in cookies). | Cleared by factory reset through `session.clearData()` and `clearAuthCache()`. |
+| Chromium session data | Default Electron session cache, cookies and storage; legacy Chromium profile data such as `Partitions/`, `Cache/` and `Code Cache/` may remain under app data. | The default session and the legacy Copilot Web partition (`persist:honeycomb-copilot-web`) are cleared by factory reset through `session.clearData()` and `clearAuthCache()`; other legacy profile folders are not included in backups and can be removed manually while closed. |
 
 ### 2.2 Runtime folder
 
@@ -63,7 +65,6 @@ Default app-data folder on Windows: `%APPDATA%\Honeycomb` (`app.getPath("userDat
 - Freebuff exports `freebuff-result*.md` in its worktree. Honeycomb reads it and Freebuff's own local chat history at `%USERPROFILE%\.config\manicode\projects\<worktree-folder>\chats\<timestamp>\chat-messages.json` (or `FREEBUFF_CONFIG_DIR`) to match a reply. That history belongs to Freebuff and is not copied into Honeycomb app data.
 - Connector sign-ins and credentials (Codex/Claude/OpenCode/Kilo/Kiro/etc.) live in each CLI's own storage (`CODEX_HOME`, `GROK_HOME`, `~/.local/share/junie`, and similar). Honeycomb does not copy those credentials. Honeycomb passes a narrow allowlist of environment variables plus that connector's documented auth variable names (for example `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `GH_TOKEN`) to its child CLI.
 - The chat API key is never returned to the renderer. The renderer sees `hasApiKey` and the profile fields only.
-- Copilot Web cookies are owned by the persistent Electron partition; Microsoft Copilot for Windows uses the signed-in Windows app and a helper process that reads the conversation through accessibility controls.
 
 ## 3. What is sent to each chosen connector
 
@@ -78,8 +79,6 @@ For every run, Honeycomb sends the prompt and the context that the feature build
 | Agent graphs | Agent prompt, shared goal, assigned dependencies' bounded results, and the shared worktree. | Each agent's selected connector. |
 | MCP / runtime | Caller-supplied prompt and goal, project path, explicit route requirements, dependency results, acceptance criteria; worker checkpoints and results return to the runtime. The runtime then uses the same native connector adapters. | Local runtime over the named pipe; the actual prompt goes to the chosen native connector. |
 | HTTP chat connections | The chat messages (including follow-ups) and selected model, to `<baseUrl>/chat/completions`; model list to `<baseUrl>/models`; bearer API key in the request header. Redirects are refused. | The configured server. HTTPS is recommended unless the URL is local. |
-| Copilot Web | The prompt typed into the signed-in Copilot web page; replies read from the page. | Microsoft Copilot in the hidden Electron window. |
-| Microsoft Copilot for Windows | Prompt through the Copilot desktop app (clipboard/UI automation helper); reply read back through accessibility or pasted into Honeycomb. | Local Windows app and its account. |
 | Freebuff / Freecode | Honeycomb copies the prompt or opens a terminal/worktree; the owner sends it in Freebuff/Freecode. Freebuff replies are read from its local history or export. | Freebuff/Freecode and their providers. |
 
 The chosen connector CLI and its tools may read, modify or transmit project files as authorized by the owner's sign-in and the connector's own settings. Honeycomb's worktree isolates edits only for editing runs; it does not sandbox a CLI or the whole machine. Review each provider's data terms and avoid putting secrets or sensitive files in a project or prompt unless the chosen provider may receive them.
@@ -111,10 +110,9 @@ The chosen connector CLI and its tools may read, modify or transmit project file
 | Workflows, graphs, graph executions | Until deleted in the UI or files removed. | Delete actions in the app; factory reset removes `workflows/` and `agent-graphs/`. |
 | Worktrees | Kept until explicit keep, apply or discard. Never removed automatically; discarded/applied directories stay on disk but records move to terminal states. | Discard in the app (confirmation required) or manual `git worktree remove` plus `git branch -D honeycomb/edit-<id>`. |
 | Runtime logs | Append-only; no rotation. | Stop the runtime, then delete `runtime/runtime.log` and `runtime/runtime-start.log`. |
-| Copilot Web sign-in and cookies | Persistent Electron partition until cleared. | Factory reset clears both sessions; otherwise delete `Partitions/honeycomb-copilot-web` while the app is closed or sign out in the page. |
 | Freebuff history | Owned by Freebuff. | Manage in Freebuff or delete under `%USERPROFILE%\.config\manicode`. Honeycomb does not remove it. |
 | Connector CLI sign-ins | Owned by each connector. | Sign out in the connector CLI or delete its own config. |
-| Electron caches and storage | Kept in `%APPDATA%\Honeycomb`. | Factory reset calls `clearData()`; manual folder removal while closed also works. |
+| Electron caches and storage | Kept in `%APPDATA%\Honeycomb`. | Factory reset clears the default session and the legacy Copilot Web partition; manual folder removal while closed also removes other legacy `Partitions/` data. |
 
 ## 7. Deletion and retention controls
 
@@ -122,16 +120,16 @@ In-app actions inspected:
 
 - Delete a chat in the sidebar (removes it from `workspace.json`).
 - Delete a saved workflow, agent graph or graph execution.
-- Discard a worktree with confirmation; replace or remove a chat connection in Connectors (removing the connection removes its stored encrypted key).
+- Discard a worktree with confirmation; replace or remove a chat connection in Connectors (removing the connection removes its stored encrypted key); remove a CLI connector in Connectors (hides it in Honeycomb, stops new runs and routing for it, and keeps the CLI, its sign-in and its saved model).
 - Usage export/import and manual readings. No "delete all usage history" button was found.
-- Factory reset (Settings) clears listed files and folders: `workspace.json`, `workflow-runs.json`, `smart-runs.json`, `smart-settings.json`, `commit-settings.json`, `agent-runs.json`, `usage-ledger.json`, `usage-journal.jsonl`, `chat-connections.json`, per-connector model files, `agent-graphs/`, `connectors/`, `workflows/`, `usage-backups/`, and Electron/Copilot Web browser data. It keeps project files and Git worktrees by design.
+- Factory reset (Settings) clears listed files and folders: `workspace.json`, `workflow-runs.json`, `smart-runs.json`, `smart-settings.json`, `commit-settings.json`, `agent-runs.json`, `usage-ledger.json`, `usage-journal.jsonl`, `chat-connections.json`, `connector-preferences.json`, per-connector model files, `agent-graphs/`, `connectors/`, `workflows/`, `usage-backups/`, default Electron browser data, and the legacy Copilot Web partition. It keeps project files and Git worktrees by design.
 
 Factory reset gaps (`src/service/factory-reset.ts`): it does not remove `runtime/` (runtime history, owner token, config, logs, runtime worktrees), `checkpoints.json`, `worktrees/` or `kilo-free-only.json`. The confirmation dialog does not list these. Planned fix in `docs/finish-plan.md` PERS items; until then, use the manual steps below.
 
 Manual steps for a fuller erasure:
 
 1. Close Honeycomb. The background runtime can stay alive after the window closes. Read `pid` from `%APPDATA%\Honeycomb\runtime\runtime.json` and end that process (for example `taskkill /PID <pid> /T /F` from a terminal), or call the runtime's `shutdown_runtime` through an owner client.
-2. Delete the chosen items under `%APPDATA%\Honeycomb`: `runtime/` (all runtime history, credentials, logs and runtime worktrees), `checkpoints.json`, `worktrees/` (prefer discarding worktrees in the app first), `Partitions/honeycomb-copilot-web/` (Copilot Web sign-in), `kilo-free-only.json`, `*.tmp`. Do not delete the whole folder unless you also want to remove projects settings; project folders live elsewhere and are never inside `%APPDATA%\Honeycomb`.
+2. Delete the chosen items under `%APPDATA%\Honeycomb`: `runtime/` (all runtime history, credentials, logs and runtime worktrees), `checkpoints.json`, `worktrees/` (prefer discarding worktrees in the app first), `Partitions/` (legacy browser profile data, if present), `kilo-free-only.json`, `*.tmp`. Do not delete the whole folder unless you also want to remove projects settings; project folders live elsewhere and are never inside `%APPDATA%\Honeycomb`.
 3. For worktrees removed outside the app, use `git -C <project> worktree remove <worktree-path>` and `git -C <project> branch -D honeycomb/edit-<id>`. Never delete a project checkout to clean up a worktree.
 4. Remove project workflow files under `<project>/.honeycomb/workflows` only if the owner wants them gone; Honeycomb keeps those project files.
 5. Sign out of connector CLIs separately, and clear Freebuff history in Freebuff if wanted.
@@ -145,8 +143,7 @@ Backups: treat `%APPDATA%\Honeycomb` as sensitive. Stop the runtime before copyi
 | --- | --- | --- |
 | Chat/Code/Workflow/Graph/MCP run | The chosen CLI's provider | Prompt/context as described in section 3, and whatever the CLI's tools read. |
 | HTTP chat profile, model discovery, test prompt | Configured base URL only (redirects refused) | Messages, model ID, API key header. |
-| Copilot Web | `copilot.com`, `copilot.cloud.microsoft`, `m365.cloud.microsoft`, and Microsoft sign-in hosts | Prompt/reply in the page; account cookies in the dedicated partition. |
-| Copilot for Windows / Freebuff / Freecode handoffs | Local app or terminal; the provider handled by that app | Prompt via clipboard/app/terminal. |
+| Freebuff / Freecode handoffs | Local terminal; the provider handled by Freebuff or Freecode | Prompt via clipboard or terminal. |
 | Connector refresh, model or usage reader | The installed CLI (which may call its provider) | Version/help/model/usage queries. Managed installs fetch npm/uv packages or the pinned OpenCode GitHub release (SHA-256 verified). |
 | MCP client and desktop | Local named pipe / Unix socket | Runtime requests and responses; no remote endpoint. |
 

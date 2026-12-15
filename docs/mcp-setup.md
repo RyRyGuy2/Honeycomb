@@ -7,18 +7,49 @@ accepted work when the adapter or the desktop window exits.
 The runtime uses the same run service, provider adapters and worktree manager as the desktop. It is
 not a second provider implementation.
 
+## Provider account terms
+
+For CLI connectors, Honeycomb's MCP runtime launches the connector's official CLI under the owner's
+sign-in. Manual handoffs stay manual. It does not share provider accounts or create model API
+access. Provider terms still apply to every run that MCP starts.
+
+- Use only your own provider accounts. Keep the runtime data folder and owner token private.
+  Anyone with the owner token can start runs that use your signed-in connectors.
+- Do not use MCP or a wrapper to share, resell or proxy provider access to other people. Several
+  providers expressly prohibit plan sharing, credential routing, raw model proxies or third-party
+  automation harnesses.
+- Some connectors fit automation less clearly than others. Freebuff and Freecode stay manual
+  handoffs. Kiro documents native `kiro-cli` headless mode but bars third-party automation
+  harnesses that route requests outside Kiro's native interfaces, so use the unmodified CLI and
+  no direct endpoint. Nous Portal permits automatic-request programs that Nous made available;
+  Hermes is Nous's official CLI, so use its documented interfaces or Portal API keys, and do not
+  copy Hermes tokens. OpenCode bans processes that run while you are not logged in; keep the
+  session active. Clixad's `-p` headless mode is read-only. Check the notes for every connector
+  you route through MCP.
+- MCP does not change a provider's data use. Free and consumer plans often use prompts for training
+  unless you opt out; paid API accounts differ.
+
+[Provider account terms](provider-account-terms.md) lists each connector and chat connection, with
+links to the official documents checked on 15 December 2026. That summary is not legal advice.
+
 ## Set up from the app
 
-Open **Settings → MCP server**. The card shows whether the runtime is running, whether Codex was
-found, and whether Codex already has the Honeycomb entry.
+Open **Settings → MCP server**. The card shows whether the runtime is running, whether Codex and
+Freebuff were found, and whether each has the Honeycomb entry.
 
 Choose **Set up Codex**. Honeycomb starts the runtime, replaces any old `honeycomb` entry, and
 writes a new one that launches Honeycomb's own executable with `ELECTRON_RUN_AS_NODE=1`. The entry
 also points at the same runtime data folder as the desktop. It needs no global Node and no token.
 
 Start a new Codex session after setup. If you move or reinstall Honeycomb, open Settings and choose
-**Set up Codex** again. **Copy command** copies the same `codex mcp add` command when you want to
-run it yourself.
+**Set up Codex** again. **Copy Codex command** copies the same `codex mcp add` command when you want
+to run it yourself.
+
+Choose **Set up Freebuff** to write the `honeycomb` entry in `~/.agents/mcp.json`, the shared
+Freebuff config that both the CLI and Desktop read. It keeps other servers and top-level fields.
+It refuses to overwrite a file it cannot parse. If Freebuff previously imported Honeycomb in the
+off state, setup removes `honeycomb` from `~/.agents/mcp-imported-off.json` so the CLI loads it.
+**Copy Freebuff config** copies the same JSON for pasting into Freebuff Desktop.
 
 The app does not start the MCP adapter for you. An MCP client starts the adapter over stdio. The
 adapter then starts or joins the runtime, which the desktop also starts at launch.
@@ -62,6 +93,33 @@ used.
 
 Codex asks for approval before tools that change state. In `codex exec` nobody can answer, so pass
 `--approve-for-me`, or use the interactive CLI and approve. Read tools run without a prompt.
+
+## Freebuff
+
+Freebuff can use Honeycomb as an MCP client while the owner runs Freebuff normally. This does not
+automate Freebuff and does not change the manual-handoff [Freebuff MCP decision](freebuff-mcp-decision.md).
+
+1. Open **Settings → MCP server** and choose **Set up Freebuff**.
+2. Start a new Freebuff CLI session in the project folder, or open a new Freebuff Desktop chat.
+   The CLI trusts `~/.agents/mcp.json` from the home folder without a project prompt. Freebuff
+   Desktop may ask you to approve the Honeycomb server under **Integrations → Custom**; Desktop
+   keeps approvals in `~/.freebuff/mcp.json`.
+3. Ask Freebuff to use Honeycomb's tools. Freebuff finds them with `search_mcp_tools` and calls
+   them with `call_mcp_tool`.
+
+A long-running Freebuff session can stay open and call Honeycomb on later turns. The runtime
+outlives Freebuff: if Freebuff exits, accepted runs continue, and a new session can call `get_run`
+with `latest: true`. A Freebuff session can also use the external worker tools (`register_worker`,
+`claim_assignment` with `waitMs`, `checkpoint_assignment`, `submit_result`), but Honeycomb does
+not start, drive or loop Freebuff automatically. The Freebuff CLI has no documented headless
+worker mode, and a turn ends when Freebuff finishes or stops making progress; keeping a session
+open does not make it poll forever.
+
+**Copy Freebuff config** returns the complete `{ "mcpServers": { "honeycomb": ... } }` object.
+Paste the whole object into Freebuff Desktop's custom MCP form, or merge its
+`mcpServers.honeycomb` entry into an existing `~/.agents/mcp.json` so other servers are preserved.
+For a single project, merge the same entry into that project's `.agents/mcp.json`. A home entry
+is trusted; a project entry needs trust in the Freebuff CLI.
 
 ## Claude Code
 
@@ -183,7 +241,7 @@ Checked on 2026-12-10:
 - The runtime survived `taskkill /T /F` on a test host that had started it. This is covered by
   `test/runtime.test.mjs`.
 
-Not checked: Claude Code, the Freebuff desktop MCP client, and provider accounts other than the local Codex login.
+Not checked: Claude Code, the Freebuff CLI and desktop MCP client, and provider accounts other than the local Codex login.
 
 For the checks that still need a person, and the follow-up engineering work, see [next steps](next-steps.md).
 

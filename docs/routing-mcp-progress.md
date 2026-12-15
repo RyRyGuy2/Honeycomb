@@ -55,7 +55,7 @@ owner's request, for review. Nothing is merged or published; those stay with the
   are carried forward as the plan's own evidence, not as verified here. No account is
   considered healthy from version detection alone.
 - App data root: `app.getPath("userData")` in `src/main/index.ts`. Connector paths used there
-  include `workspace.json`, `chat-connections.json`, `usage-ledger.json`, `usage-journal.jsonl`,
+  include `workspace.json`, `chat-connections.json`, `connector-preferences.json`, `usage-ledger.json`, `usage-journal.jsonl`,
   `usage-backups/`, `worktrees/`, `<provider>-model`, and `managedOpenCodePath(userData)`.
 - Credentials were not inventoried. Presence and status were not checked, and no value was read.
 
