@@ -45,7 +45,7 @@ if all of them are known.
 | Codex | Provider-reported five-hour and weekly windows | Provider |
 | OpenCode | Zen free: midnight UTC daily (unconfirmed) and daily capacity learning; Go: weekly Monday 00:00 UTC, five-hour and monthly from the usage API | Hypothesis / Published / Account-specific |
 | Claude Code | Five-hour session from first use, weekly | Account-specific |
-| Google Antigravity | Weekly refresh, paid five-hour entitlement | Account-specific |
+| Google Antigravity | Live model-group quota and reset times from `agy usage --json` (CLI 1.5.22+); weekly and paid five-hour schedules remain account-specific | Provider / Account-specific |
 | GitHub Copilot | Included monthly credits, first of the month at 00:00 UTC | Published |
 | Freecode | Signed-in daily allowance at midnight UTC; guest trial is one-time | Published |
 | Freebuff | Daily session hours at local midnight; paid monthly bonus | Published / Account-specific |
@@ -64,6 +64,12 @@ An upstream model brand is not an account identity: DeepSeek through OpenCode, K
 allowance because the model names match (`resolveAccount`).
 
 The coverage test fails when a registered connector has no strategy.
+
+Antigravity reports shared quota by model group. Honeycomb displays each reported percentage and reset,
+but does not infer which exact model IDs belong to a group or use these readings to block or rank routes.
+The CLI's usage command does not support Gemini API-key sign-in; those accounts remain unavailable or manual.
+Older CLIs, failed checks, and unsupported response formats do not create a balance. See Google's
+[usage command documentation](https://antigravity.google/docs/cli/commands/usage/).
 
 ## Learning an unpublished daily allowance
 

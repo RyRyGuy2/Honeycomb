@@ -66,7 +66,7 @@ const STRATEGIES: ConnectorStrategy[] = [
     win("claude:session", "claude", "Five-hour session from first use", fiveHourSession, "account-specific", ["https://support.claude.com/en/articles/11647753-how-do-usage-and-length-limits-work"]),
     win("claude:weekly", "claude", "Weekly window", weekly, "account-specific", ["https://support.claude.com/en/articles/11647753-how-do-usage-and-length-limits-work"]),
   ] },
-  { id: "antigravity", name: "Google Antigravity", telemetry: "manual-or-observed", note: "Free and AI Plus refresh weekly; paid plans add a five-hour entitlement.", windows: [
+  { id: "antigravity", name: "Google Antigravity", telemetry: "account-api", note: "Antigravity CLI 1.5.22+ reports account quota by model group; exact model routing is not inferred.", windows: [
     win("antigravity:weekly", "antigravity", "Weekly refresh", weekly, "account-specific", ["https://antigravity.google/docs/plans"]),
     win("antigravity:session", "antigravity", "Five-hour entitlement (paid plans)", fiveHourSession, "account-specific", ["https://antigravity.google/docs/plans"]),
   ] },

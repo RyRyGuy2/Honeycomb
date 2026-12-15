@@ -1,9 +1,12 @@
 import { codex } from "../providers/codex.js";
-import { checkProvider, providerEnvironment } from "../providers/index.js";
+import { antigravity } from "../providers/antigravity.js";
+import { checkProvider, providerEnvironment, resolveExecutable } from "../providers/index.js";
+import { createHash } from "node:crypto";
 import type { ConnectorQuota, QuotaWindow } from "../shared/contracts.js";
 import { asRecord } from "../shared/records.js";
 import { quotaApplies } from "../shared/provider-usage.js";
 import { runJsonRpc } from "./json-rpc.js";
+import { runProcess } from "./process.js";
 
 const MAX_AGE = 5 * 60_000;
 
@@ -48,6 +51,63 @@ export function openCodeGoQuotaWindows(value: unknown): QuotaWindow[] {
       resetsAt: Number.isFinite(reset) ? reset : undefined,
     }];
   });
+}
+
+/** Account-reported model groups are displayed, but cannot safely be mapped to exact model IDs. */
+export function antigravityQuotaWindows(value: unknown): QuotaWindow[] {
+  const response = asRecord(value);
+  const command = asRecord(response?.command);
+  const data = asRecord(command?.data);
+  if (response?.status !== "SUCCESS" || command?.name !== "usage" || !Array.isArray(data?.groups)) {
+    throw new Error("Antigravity returned an unrecognized usage response.");
+  }
+  const seen = new Set<string>();
+  const windows = data.groups.slice(0, 100).flatMap((rawGroup): QuotaWindow[] => {
+    const group = asRecord(rawGroup);
+    const name = typeof group?.name === "string" ? group.name.replace(/[\u0000-\u001f\u007f]/g, " ").trim().slice(0, 120) : "";
+    if (!name || !Array.isArray(group?.buckets)) return [];
+    return group.buckets.slice(0, 100).flatMap((rawBucket): QuotaWindow[] => {
+      const bucket = asRecord(rawBucket);
+      const fraction = bucket?.remaining_fraction;
+      const key = typeof bucket?.id === "string" ? bucket.id.trim().slice(0, 120) : "";
+      if (!/^[a-z\d_.:-]{1,120}$/i.test(key) || typeof fraction !== "number" || !Number.isFinite(fraction) || fraction < 0 || fraction > 1) return [];
+      const id = `antigravity:${createHash("sha256").update(JSON.stringify([name, key])).digest("hex").slice(0, 24)}`;
+      if (seen.has(id)) return [];
+      seen.add(id);
+      const label = typeof bucket?.name === "string" ? bucket.name.replace(/[\u0000-\u001f\u007f]/g, " ").trim().slice(0, 120) : "";
+      const reset = typeof bucket?.reset_time === "string" && /(?:Z|[+-]\d\d:\d\d)$/i.test(bucket.reset_time)
+        ? Date.parse(bucket.reset_time) : NaN;
+      const description = typeof group?.description === "string" ? group.description.replace(/[\u0000-\u001f\u007f]/g, " ").trim().slice(0, 300) : "";
+      return [{ id, label: `${name} · ${label || key}`, remaining: fraction * 100, unit: "percent", source: "reported",
+        ...(Number.isFinite(reset) && reset > 0 ? { resetsAt: reset } : {}),
+        models: [], advisory: true, detail: [description, "Model-group mapping is not used for routing."].filter(Boolean).join(" ") }];
+    });
+  });
+  if (data.groups.length && !windows.length) throw new Error("Antigravity returned no usable usage readings.");
+  return windows;
+}
+
+export async function readAntigravity(signal: AbortSignal, dependencies?: {
+  resolve?: () => ReturnType<typeof resolveExecutable>;
+  run?: typeof runProcess;
+}): Promise<QuotaWindow[]> {
+  const executable = await (dependencies?.resolve ?? (() => resolveExecutable(antigravity)))();
+  if (!executable) return [];
+  const run = dependencies?.run ?? runProcess;
+  const env = { ...providerEnvironment(antigravity), ...antigravity.probeEnvironment };
+  // Avoid launching a background sign-in flow when there is no saved account.
+  const auth = await run({ file: executable.file, args: [...executable.args, "login", "--status"],
+    env, timeoutMs: 8_000, signal });
+  signal.throwIfAborted();
+  if (auth.stopped || auth.error) throw new Error("Antigravity sign-in status is unavailable.");
+  if (auth.code === 1) return [];
+  if (auth.code !== 0) throw new Error("Antigravity sign-in status is unavailable.");
+  const result = await run({ file: executable.file, args: [...executable.args, "usage", "--json"],
+    env, timeoutMs: 15_000,
+    outputLimit: 512_000, signal });
+  signal.throwIfAborted();
+  if (result.code !== 0 || result.error || result.stopped) throw new Error("Antigravity usage is unavailable.");
+  return antigravityQuotaWindows(JSON.parse(result.output));
 }
 
 async function readCodex(signal: AbortSignal) {
@@ -96,7 +156,7 @@ export function createConnectorQuotas(signal: AbortSignal) {
         !previous.windows.some((window) => window.resetsAt !== undefined && window.resetsAt <= now)) {
       return Promise.resolve(previous);
     }
-    const read = connector === "codex" ? readCodex : connector === "opencode" ? readOpenCodeGo : undefined;
+    const read = connector === "codex" ? readCodex : connector === "opencode" ? readOpenCodeGo : connector === "antigravity" ? readAntigravity : undefined;
     if (!read) return Promise.resolve({ connector, status: "unavailable", windows: [] });
     lastAttempt.set(connector, now);
     const job = read(signal).then((windows): ConnectorQuota => ({
