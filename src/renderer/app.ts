@@ -14,7 +14,7 @@ import type { McpSetupStatus } from "../shared/mcp-setup.js";
 import type { CommitSettings } from "../shared/commit-attribution.js";
 import { isCliProvider, supportsWorktreeEditing } from "../shared/editing.js";
 import { chatPresets, isChatPreset } from "../shared/chat-presets.js";
-import { freeAgentCatalog, freeAgentNames, isFreeAgentId } from "../shared/free-agents.js";
+import { freeAgentCatalog, freeAgentNames, isEditOnlyAgent, isFreeAgentId } from "../shared/free-agents.js";
 import { cleanJunieOutput } from "../shared/junie-output.js";
 import { copilotClipboardMarkdown, copilotCodeBlock } from "./copilot-clipboard.js";
 import { createConnectorSetupUi } from "./connector-setup.js";
@@ -956,6 +956,11 @@ applyClose.addEventListener("click", () => applyDialog.close());
 applyDialog.addEventListener("cancel", (event) => { if (applyClose.disabled) event.preventDefault(); });
 
 const continueDialog = get("continue-dialog", HTMLDialogElement);
+const continueTitle = get("continue-title");
+const continueFields = get("continue-fields");
+const continueBriefField = get("continue-brief-field");
+const continueContextField = get("continue-context");
+const continuePacketDetails = get("continue-packet-details", HTMLDetailsElement);
 const continueProvider = get("continue-provider", HTMLSelectElement);
 const continueModel = get("continue-model", HTMLInputElement);
 const continueEffort = get("continue-effort", HTMLInputElement);
@@ -1002,6 +1007,11 @@ function continueContext() {
   };
 }
 
+function pendingContinuousCheckpoint() {
+  if (!continueCheckpointId) return undefined;
+  return recoverableCheckpoints.find((entry) => entry.id === continueCheckpointId && entry.continuous);
+}
+
 function refreshContinuePreview() {
   const context = continueContext();
   if (!context) {
@@ -1009,12 +1019,15 @@ function refreshContinuePreview() {
     continueStart.disabled = true;
     return;
   }
+  const continuous = Boolean(pendingContinuousCheckpoint());
   const { source } = context;
   continuePacket.textContent = buildContinuationPacket(source, continueOptions());
   continueSourceLabel.textContent = context.label;
-  continueStatus.textContent = `The next connector runs in ${source.worktreePath || "this worktree"}. `
-    + "The previous writer must be finished, and the project access is edit in the shared worktree.";
-  continueStart.disabled = continueStarting || !continueProvider.value;
+  continueStatus.textContent = continuous
+    ? `The continuous job resumes in ${source.worktreePath || "its saved worktree"} with its saved route and settings. Completed milestones are kept and are not replayed; nothing starts until you confirm.`
+    : `The next connector runs in ${source.worktreePath || "this worktree"}. `
+      + "The previous writer must be finished, and the project access is edit in the shared worktree.";
+  continueStart.disabled = continueStarting || (!continuous && !continueProvider.value);
 }
 
 function showContinueDialog() {
@@ -1023,6 +1036,14 @@ function showContinueDialog() {
   continueEffort.value = "";
   continueBrief.value = "";
   for (const check of Object.values(continueChecks)) check.checked = true;
+  const continuous = Boolean(pendingContinuousCheckpoint());
+  continueTitle.textContent = continuous ? "Resume continuous job" : "Continue with another connector";
+  continueFields.hidden = continuous;
+  continueBriefField.hidden = continuous;
+  continueContextField.hidden = continuous;
+  continuePacketDetails.hidden = continuous;
+  continuePacketDetails.open = false;
+  continueStart.textContent = continuous ? "Resume continuous job" : "Start in this worktree";
   const choices = connectors.filter((entry) => isCliProvider(entry.id) && supportsWorktreeEditing(entry.id) && entry.status === "detected");
   continueProvider.replaceChildren(...(choices.length
     ? choices.map((entry) => {
@@ -1031,11 +1052,12 @@ function showContinueDialog() {
       return option;
     })
     : [element("option", "", "No editing connector is installed")]));
-  continueProvider.disabled = !choices.length;
+  continueProvider.disabled = continuous || !choices.length;
   continueClose.textContent = "Cancel";
   continueDialog.showModal();
   refreshContinuePreview();
-  continueBrief.focus();
+  if (continuous) continueStart.focus();
+  else continueBrief.focus();
 }
 
 function openContinueDialog(run: Run) {
@@ -1052,12 +1074,14 @@ function openResumeDialog(checkpoint: Checkpoint) {
 }
 
 async function startContinuation() {
-  if (!continueContext() || !continueProvider.value || continueStarting) return;
+  const continuous = Boolean(pendingContinuousCheckpoint());
+  if (!continueContext() || (!continuous && !continueProvider.value) || continueStarting) return;
   continueStarting = true;
   refreshContinuePreview();
-  continueStatus.textContent = `Starting ${providerNames[continueProvider.value as CliProviderId]} in the shared worktree…`;
-  const selection = {
-    providerId: continueProvider.value as CliProviderId,
+  continueStatus.textContent = continuous
+    ? "Restoring the continuous job from its checkpoint…"
+    : `Starting ${providerNames[continueProvider.value as CliProviderId]} in the shared worktree…`;
+  const options = {
     model: continueModel.value.trim(),
     effort: continueEffort.value.trim(),
     brief: continueBrief.value.trim(),
@@ -1067,12 +1091,22 @@ async function startContinuation() {
   };
   try {
     const id = continueCheckpointId
-      ? await api.resumeCheckpoint({ checkpointId: continueCheckpointId, ...selection })
-      : await api.continueRun({ sourceRunId: continueRunId, ...selection });
+      ? await api.resumeCheckpoint({
+        checkpointId: continueCheckpointId,
+        ...(continuous ? {} : { providerId: continueProvider.value as CliProviderId }),
+        ...options,
+      })
+      : await api.continueRun({ sourceRunId: continueRunId, providerId: continueProvider.value as CliProviderId, ...options });
     continueCheckpointId = undefined;
     continueDialog.close();
-    selectedChatId = id;
-    renderChats();
+    if (continuous) {
+      await loadWorkflowRuns();
+      workflowView = { kind: "run", runId: id };
+      showView("workflows");
+    } else {
+      selectedChatId = id;
+      renderChats();
+    }
   } catch (error) {
     continueStatus.textContent = actionMessage(error, "Could not continue the run.");
   } finally {
@@ -1150,7 +1184,9 @@ function renderCheckpointHistory() {
     const actions = element("div", "diff-actions");
     const resume = element("button", "button button-small", "Resume checkpoint");
     resume.type = "button";
-    resume.disabled = !local || checkpoint.worktree?.state === "applied" || checkpoint.worktree?.state === "discarded";
+    const unavailableWorktree = checkpoint.worktree?.state === "applied" || checkpoint.worktree?.state === "discarded";
+    const resumable = checkpoint.continuous ? !checkpoint.worktree || local : local;
+    resume.disabled = unavailableWorktree || !resumable;
     resume.addEventListener("click", () => openResumeDialog(checkpoint));
     const exportButton = element("button", "button button-small", "Export handoff (.md)");
     exportButton.type = "button";
@@ -2808,6 +2844,7 @@ function renderChatWorkflow() {
   }
   if (isWorkflowInProgress(record)) content.append(...workflowMessages());
   const current = record.definition.steps[record.currentIndex];
+  const parked = parkedStep(record);
   if (record.smart?.reply && record.status === "completed") {
     if (!replies.has(record.smart.reply.trim())) {
       content.append(agentReply(record.smart.replyFrom ? providerNames[record.smart.replyFrom] : "Smart", record.smart.reply));
@@ -2822,6 +2859,8 @@ function renderChatWorkflow() {
     content.append(gateControls(record, current));
   } else if (current && isWaitingForFreebuff(record)) {
     content.append(freebuffHandoffControls(record, current.id));
+  } else if (parked) {
+    content.append(parkedHandoffControls(record, parked));
   } else {
     const status = element("p", record.error ? "workflow-error" : "workflow-note",
       record.error ?? (record.smart && record.status === "running" && !current ? "Selecting the next step…" : workflowStatusLabels[record.status]));
@@ -3860,6 +3899,14 @@ async function onWorkflowClick(event: MouseEvent) {
     case "stop-workflow":
       void stopWorkflowRun(run);
       return;
+    case "continue-workflow": {
+      if (!run || run.smart || !stepId) return;
+      const section = button?.closest(".parked-continue");
+      const provider = section?.querySelector<HTMLSelectElement>("select[data-field='parked-provider']")?.value ?? "";
+      const model = section?.querySelector<HTMLInputElement>("input[data-field='parked-model']")?.value.trim() ?? "";
+      void continueParkedWorkflow(run, provider, model);
+      return;
+    }
     case "approve-gate":
     case "reject-gate":
       void decideGate(action === "approve-gate" ? "approved" : "rejected", run);
@@ -3949,6 +3996,26 @@ async function stopWorkflowRun(record: WorkflowRun | undefined) {
   renderWorkflowActions();
   try {
     await api.stopWorkflow(record.id);
+  } catch (error) {
+    workflowError = workflowErrorText(error);
+  } finally {
+    workflowBusy = false;
+    renderWorkflowActions();
+  }
+}
+
+async function continueParkedWorkflow(record: WorkflowRun, providerId: string, model: string) {
+  if (!record || workflowBusy) return;
+  if (!isCliProvider(providerId)) {
+    workflowError = "Choose an installed connector to continue this workflow.";
+    renderWorkflowActions();
+    return;
+  }
+  workflowBusy = true;
+  workflowError = "";
+  renderWorkflowActions();
+  try {
+    await api.continueWorkflow({ runId: record.id, providerId, model, effort: "" });
   } catch (error) {
     workflowError = workflowErrorText(error);
   } finally {
@@ -4124,6 +4191,67 @@ function freebuffHandoffControls(record: WorkflowRun, stepId: string) {
   return section;
 }
 
+type WorkflowHandoffView = { phase?: string; reason?: string };
+
+function workflowHandoff(record: WorkflowRun): WorkflowHandoffView | undefined {
+  const value = (record as WorkflowRun & { handoff?: unknown }).handoff;
+  if (!value || typeof value !== "object") return undefined;
+  const handoff = value as { phase?: unknown; reason?: unknown };
+  return {
+    phase: typeof handoff.phase === "string" ? handoff.phase : undefined,
+    reason: typeof handoff.reason === "string" ? handoff.reason : undefined,
+  };
+}
+
+/** A non-Smart workflow waiting at an agent step with a parked route handoff. */
+function parkedStep(record: WorkflowRun): WorkflowAgentStep | undefined {
+  if (record.smart || record.status !== "waiting" || isWaitingForFreebuff(record)) return undefined;
+  const step = record.definition.steps[record.currentIndex];
+  if (step?.kind !== "agent" || record.steps[record.currentIndex]?.status !== "waiting") return undefined;
+  return workflowHandoff(record)?.phase === "parked" ? step : undefined;
+}
+
+function parkedRouteChoices(step: WorkflowAgentStep) {
+  return connectors.filter((entry) => isCliProvider(entry.id) && entry.status === "detected" &&
+    entry.id !== "freecode" &&
+    (step.edit ? supportsWorktreeEditing(entry.id) : !isEditOnlyAgent(entry.id)));
+}
+
+function parkedHandoffControls(record: WorkflowRun, step: WorkflowAgentStep) {
+  const section = element("div", "gate-controls parked-continue");
+  section.append(element("h3", "", "Continue on another route"));
+  const reason = workflowHandoff(record)?.reason ?? record.steps[record.currentIndex]?.detail;
+  if (reason) section.append(element("p", "workflow-note", reason));
+  section.append(element("p", "workflow-field-hint", "The worktree is kept. Choose an available route to continue the remaining work; nothing restarts until you choose."));
+  const choices = parkedRouteChoices(step);
+  const provider = element("select", "workflow-input");
+  provider.dataset.field = "parked-provider";
+  provider.setAttribute("aria-label", "Continue connector");
+  provider.replaceChildren(...(choices.length
+    ? choices.map((entry) => {
+      const option = element("option", "", providerNames[entry.id as CliProviderId]);
+      option.value = entry.id;
+      return option;
+    })
+    : [element("option", "", "No suitable connector is installed")]));
+  provider.disabled = !choices.length || workflowBusy;
+  const model = element("input", "workflow-input");
+  model.type = "text";
+  model.dataset.field = "parked-model";
+  model.placeholder = "Model (optional)";
+  model.maxLength = 200;
+  model.disabled = !choices.length || workflowBusy;
+  const actions = element("div", "workflow-actions");
+  const submit = element("button", "button button-primary", "Continue on route");
+  submit.type = "button";
+  submit.dataset.action = "continue-workflow";
+  submit.dataset.step = step.id;
+  submit.disabled = workflowBusy || !choices.length;
+  actions.append(submit);
+  section.append(provider, model, actions);
+  return section;
+}
+
 function workflowRunView(record: WorkflowRun) {
   const header = element("div", "library-header");
   const title = element("h1", "", record.workflowName);
@@ -4159,6 +4287,7 @@ function workflowRunView(record: WorkflowRun) {
   }
 
   const timeline = element("ol", "workflow-timeline");
+  const parked = parkedStep(record);
   for (const stepRun of workflowAttempts(record)) {
     const index = record.definition.steps.findIndex((step) => step.id === stepRun.stepId);
     const step = record.definition.steps[index];
@@ -4199,6 +4328,9 @@ function workflowRunView(record: WorkflowRun) {
     }
     if (!record.smart && isWaitingForFreebuff(record) && stepRun?.status === "waiting") {
       item.append(freebuffHandoffControls(record, step.id));
+    }
+    if (parked && stepRun === record.steps[record.currentIndex]) {
+      item.append(parkedHandoffControls(record, parked));
     }
     timeline.append(item);
   }

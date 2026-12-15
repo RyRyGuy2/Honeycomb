@@ -621,18 +621,18 @@
           <input id="continue-effort" class="connector-input" maxlength="40" placeholder="Connector default">
         </label>
       </div>
-      <label class="model-field" for="continue-brief">Instructions for the next connector
+      <label id="continue-brief-field" class="model-field" for="continue-brief">Instructions for the next connector
         <textarea id="continue-brief" class="workflow-input" rows="3" maxlength="4000"
           placeholder="Continue the remaining work. Verify the current state before editing."></textarea>
       </label>
-      <fieldset class="continue-context">
+      <fieldset id="continue-context" class="continue-context">
         <legend>Context to send</legend>
         <label><input type="checkbox" id="continue-include-result" checked> Previous result</label>
         <label><input type="checkbox" id="continue-include-files" checked> Changed files</label>
         <label><input type="checkbox" id="continue-include-tests" checked> Recorded tests</label>
       </fieldset>
       <p id="continue-status" class="diff-note" role="status"></p>
-      <details class="tool-activity">
+      <details id="continue-packet-details" class="tool-activity">
         <summary>Preview task packet</summary>
         <pre id="continue-packet" class="diff-patch" tabindex="0" aria-label="Task packet preview"></pre>
       </details>

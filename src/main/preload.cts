@@ -102,6 +102,7 @@ const api: HoneycombApi = {
   startWorkflow: (id) => invoke("start-workflow", id),
   runWorkflowCommand: (request) => invoke("run-workflow-command", request),
   stopWorkflow: (runId) => invoke("stop-workflow", runId),
+  continueWorkflow: (request) => invoke("continue-workflow", request),
   decideWorkflow: (request) => invoke("workflow-decision", request),
   openWorkflowFreebuff: (request) => invoke("open-workflow-freebuff", request),
   copyWorkflowFreebuff: (request) => invoke("copy-workflow-freebuff", request),

@@ -411,6 +411,9 @@ const smartWorkflows = createSmartWorkflows({
     usageLedger.recordWorkflow(run);
     usageCollector.recordWorkflow({ ...run, steps: [...(run.previousAttempts ?? []), ...run.steps] });
     void usageLedger.save().catch(() => undefined);
+    if (run.smart?.continuous && run.status !== "running" && run.status !== "stopping") {
+      void checkpoints.saveContinuous(run).catch((error) => console.error("Could not save continuous checkpoint", error));
+    }
     if (run.smart?.pending?.kind !== "freebuff") {
       smartNotifications.get(run.id)?.close();
       smartNotifications.delete(run.id);
@@ -1437,6 +1440,32 @@ function registerHandlers() {
     const payload = asRecord(value) ?? {};
     const checkpoint = typeof payload.checkpointId === "string" ? await checkpoints.find(payload.checkpointId) : undefined;
     if (!checkpoint) throw new Error("This checkpoint is no longer available.");
+    if (checkpoint.continuous) {
+      const run = smartWorkflows.find(checkpoint.sourceRunId) ?? smartWorkflows.find(checkpoint.id);
+      if (!run?.smart) throw new Error("The Smart workflow for this continuous checkpoint is no longer recorded.");
+      if (checkpoint.project && !samePath(checkpoint.project.path, folder.path)) {
+        throw new Error("This continuous checkpoint belongs to a different project.");
+      }
+      const target = checkpoint.worktree;
+      let localWorktree: import("../shared/contracts.js").RunWorktree | undefined;
+      if (target) {
+        const record = worktrees.find(target.id);
+        if (!record || record.state === "discarded" || record.state === "applied") {
+          throw new Error("This checkpoint's worktree is no longer available. Export the handoff instead.");
+        }
+        if (!samePath(record.repository, folder.path)) throw new Error("This continuous checkpoint belongs to a different project.");
+        if (worktrees.isChanging(record.id)) throw new Error("Wait for the worktree action to finish.");
+        if (!await worktrees.exists(record)) throw new Error("The worktree for this checkpoint is no longer available.");
+        localWorktree = record;
+      }
+      const restored = await checkpoints.resumeContinuous(checkpoint.id, {
+        projectPath: folder.path,
+        ...(localWorktree ? { worktree: localWorktree, worktreeAvailable: true } : {}),
+      });
+      smartWorkflows.adoptContinuousJob(run.id, restored.job);
+      smartWorkflows.resume(run.id);
+      return run.id;
+    }
     const reference = checkpoint.worktree;
     if (!reference) throw new Error("This checkpoint has no worktree to resume.");
     const record = worktrees.find(reference.id);
@@ -1685,6 +1714,21 @@ function registerHandlers() {
     } else {
       await workflowRuns.stop(value);
     }
+  });
+  handle("continue-workflow", async (value) => {
+    const payload = asRecord(value) ?? {};
+    const { runId, providerId, model, effort } = payload;
+    if (typeof runId !== "string" || !runId) throw new Error("Invalid workflow run.");
+    if (typeof providerId !== "string" || !providerId) throw new Error("Choose a connector to continue this workflow.");
+    if (model !== undefined && typeof model !== "string") throw new Error("Invalid model.");
+    if (effort !== undefined && typeof effort !== "string") throw new Error("Invalid thinking level.");
+    const run = workflowRuns.find(runId);
+    if (!run) throw new Error("This workflow run is no longer recorded.");
+    if (run.folder && (mode !== "code" || !folder || !samePath(folder.path, run.folder.path))) {
+      throw new Error("Open this workflow’s project in Code to continue it.");
+    }
+    if (runs.hasActiveRun()) throw new Error("Wait for the previous writer to finish before continuing this workflow.");
+    await workflowRuns.continueWithRoute({ runId, providerId, ...(model !== undefined ? { model } : {}), ...(effort !== undefined ? { effort } : {}) });
   });
   handle("workflow-decision", (value) => workflowRuns.decide(value));
   handle("open-workflow-freebuff", async (value) => {
