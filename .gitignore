@@ -6,3 +6,6 @@ release/
 *.log
 .env
 .env.*
+# The Google client for sign-in is added by whoever builds the app.
+google-client.json
+client_secret*.json

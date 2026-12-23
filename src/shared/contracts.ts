@@ -1,3 +1,4 @@
+import type { AccountStatus, AppInfo, BackupStatus, LegalDocument, UpdateStatus } from "./app-info.js";
 import type { RoutingPolicy } from "./routing-policy.js";
 
 export const CLI_PROVIDER_IDS = ["codex", "opencode", "claude", "antigravity", "github-copilot", "freecode", "kilo", "kiro", "codebuddy", "junie", "cline", "darce", "cursor", "devin", "vibe", "omi", "alysis", "clixad", "hermes", "nous"] as const;
@@ -50,6 +51,8 @@ export interface Connector {
   chatOnly?: boolean;
   editOnly?: boolean;
   hidden?: boolean;
+  /** Set only when the CLI reports its sign-in. A missing value means unknown, not signed out. */
+  signedIn?: boolean;
 }
 
 export type ConnectorTestStatus = "passed" | "failed" | "skipped";
@@ -88,7 +91,9 @@ export interface SaveChatProfile {
 export interface ModelCatalog {
   freeOnly?: boolean;
   models: Array<{ id: string; name: string; available: boolean; online: boolean; efforts?: string[]; defaultEffort?: string;
-    price?: { input: number; output: number } }>;
+    price?: { input: number; output: number };
+    /** Automatic routing leaves this model alone unless the user names or picks it. */
+    manualOnly?: boolean }>;
   selected: string;
   defaultEfforts?: string[];
   localError?: string;
@@ -256,6 +261,8 @@ export type RunEvent = RunEventData & {
 export interface ConversationContextSummary {
   includedTurns: number;
   omittedTurns: number;
+  /** True when the CLI resumed its own saved session instead of receiving a transcript. */
+  resumed?: true;
   shortenedTurns: number;
 }
 
@@ -273,6 +280,8 @@ export interface Run {
   turnIndex?: number;
   context?: ConversationContextSummary;
   freebuffContext?: FreebuffContext;
+  /** The CLI session this turn used and the folder it is tied to, so the next turn can resume it. */
+  session?: { id: string; cwd: string };
   providerId: ProviderId;
   providerName: string;
   folder?: ProjectFolder;
@@ -749,6 +758,29 @@ export interface IpcCalls {
   state: () => AppState;
   "run-capacity": () => RunCapacity;
   "factory-reset": () => boolean;
+  "app-info": () => AppInfo;
+  "check-updates": (manual: boolean) => UpdateStatus;
+  "set-update-checks": (automatic: boolean) => UpdateStatus;
+  "open-release-page": () => void;
+  "dismiss-welcome": () => void;
+  "accept-terms": () => void;
+  "sign-in": () => AccountStatus;
+  "cancel-sign-in": () => void;
+  "skip-sign-in": () => AccountStatus;
+  "sign-out": () => AccountStatus;
+  "backup-status": () => BackupStatus;
+  /** Returns nothing when the folder dialog is cancelled. */
+  "enable-backups": (passphrase: string) => BackupStatus | undefined;
+  "back-up-now": () => BackupStatus;
+  "disable-backups": () => BackupStatus;
+  "restore-backup": (passphrase: string) => boolean;
+  "export-data": () => boolean;
+  "legal-document": (name: LegalDocument) => string;
+  "copy-diagnostics": () => void;
+  "open-data-folder": () => void;
+  "report-problem": () => void;
+  "report-error": (error: { message: string; stack?: string }) => void;
+  "reload-window": () => void;
   "inspect-providers": () => Connector[];
   "chat-profiles": () => ChatProfile[];
   "save-chat-profile": (profile: SaveChatProfile) => ChatProfile;
@@ -890,6 +922,28 @@ export interface HoneycombApi {
   getState: Invoke<"state">;
   runCapacity: Invoke<"run-capacity">;
   factoryReset: Invoke<"factory-reset">;
+  appInfo: Invoke<"app-info">;
+  checkUpdates: Invoke<"check-updates">;
+  setUpdateChecks: Invoke<"set-update-checks">;
+  openReleasePage: Invoke<"open-release-page">;
+  dismissWelcome: Invoke<"dismiss-welcome">;
+  acceptTerms: Invoke<"accept-terms">;
+  signIn: Invoke<"sign-in">;
+  cancelSignIn: Invoke<"cancel-sign-in">;
+  skipSignIn: Invoke<"skip-sign-in">;
+  signOut: Invoke<"sign-out">;
+  backupStatus: Invoke<"backup-status">;
+  enableBackups: Invoke<"enable-backups">;
+  backUpNow: Invoke<"back-up-now">;
+  disableBackups: Invoke<"disable-backups">;
+  restoreBackup: Invoke<"restore-backup">;
+  exportData: Invoke<"export-data">;
+  legalDocument: Invoke<"legal-document">;
+  copyDiagnostics: Invoke<"copy-diagnostics">;
+  openDataFolder: Invoke<"open-data-folder">;
+  reportProblem: Invoke<"report-problem">;
+  reportError: Invoke<"report-error">;
+  reloadWindow: Invoke<"reload-window">;
   inspectProviders: Invoke<"inspect-providers">;
   chatProfiles: Invoke<"chat-profiles">;
   saveChatProfile: Invoke<"save-chat-profile">;

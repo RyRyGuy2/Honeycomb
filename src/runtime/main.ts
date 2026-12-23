@@ -1,3 +1,4 @@
+import { cleanLogText } from "../service/app-log.js";
 import { appendFileSync, openSync, closeSync, writeSync } from "node:fs";
 import { mkdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -25,7 +26,7 @@ const OWNER_LOCK = "runtime.owner";
 let logFile: string | undefined;
 
 function log(message: string): void {
-  const line = `[${new Date().toISOString()}] ${message}\n`;
+  const line = `[${new Date().toISOString()}] ${cleanLogText(message)}\n`;
   try {
     if (logFile) appendFileSync(logFile, line);
     else process.stderr.write(line);

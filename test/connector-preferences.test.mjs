@@ -53,8 +53,8 @@ test("connector preferences reject non-CLI ids and unreadable files", async (t) 
 
 test("the connector detail view and catalog wire remove and restore actions", async () => {
   const [page, app, preload, contracts] = await Promise.all([
-    readFile(new URL("../src/renderer/index.html", import.meta.url), "utf8"),
-    readFile(new URL("../src/renderer/app.ts", import.meta.url), "utf8"),
+    readFile(new URL("../src/renderer/components/ConnectorsView.tsx", import.meta.url), "utf8"),
+    readFile(new URL("../src/renderer/connectors.ts", import.meta.url), "utf8"),
     readFile(new URL("../src/main/preload.cts", import.meta.url), "utf8"),
     readFile(new URL("../src/shared/contracts.ts", import.meta.url), "utf8"),
   ]);

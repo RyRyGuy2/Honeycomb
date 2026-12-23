@@ -7,7 +7,7 @@
 
 ## 1. Summary
 
-Honeycomb is a local workspace. It has no Honeycomb account, no analytics, no crash reporting and no server of its own. Prompts, replies, project files and diffs are not sent anywhere by Honeycomb except to the connector, chat connection or local service that the owner chooses for that run.
+Honeycomb is a local workspace. Google sign-in is optional and only chooses which local data folder opens. It has no analytics, no crash reporting and no server of its own. Prompts, replies, project files and diffs are not sent anywhere by Honeycomb except to the connector, chat connection or local service that the owner chooses for that run.
 
 Data can leave the machine in these ways:
 
@@ -63,6 +63,7 @@ Default app-data folder on Windows: `%APPDATA%\Honeycomb` (`app.getPath("userDat
 - The chosen project folder is read by runs and by the Git worktree manager. Creating and applying an edit creates a `honeycomb/edit-<id>` branch and `.git/worktrees` metadata in the project's Git directory. Apply adds one local commit to the checked-out project branch only after approval; Honeycomb never merges, pushes or applies edits by itself.
 - Legacy project workflows under `<project>/.honeycomb/workflows` are read and imported into app data; the source files are not deleted.
 - Freebuff exports `freebuff-result*.md` in its worktree. Honeycomb reads it and Freebuff's own local chat history at `%USERPROFILE%\.config\manicode\projects\<worktree-folder>\chats\<timestamp>\chat-messages.json` (or `FREEBUFF_CONFIG_DIR`) to match a reply. That history belongs to Freebuff and is not copied into Honeycomb app data.
+- Ordinary Claude Code chats let the CLI save its session under `~/.claude/projects` (or `CLAUDE_CONFIG_DIR`) so a follow-up can resume it. Deleting a chat offers to delete that chat’s session files too, and leaves every other Claude session alone. Factory reset offers the same for every Honeycomb chat. Removing a project does not remove them. Workflow, graph, planner, runtime and connector-test runs save no Claude session.
 - Connector sign-ins and credentials (Codex/Claude/OpenCode/Kilo/Kiro/etc.) live in each CLI's own storage (`CODEX_HOME`, `GROK_HOME`, `~/.local/share/junie`, and similar). Honeycomb does not copy those credentials. Honeycomb passes a narrow allowlist of environment variables plus that connector's documented auth variable names (for example `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `GH_TOKEN`) to its child CLI.
 - The chat API key is never returned to the renderer. The renderer sees `hasApiKey` and the profile fields only.
 
@@ -118,13 +119,20 @@ The chosen connector CLI and its tools may read, modify or transmit project file
 
 In-app actions inspected:
 
-- Delete a chat in the sidebar (removes it from `workspace.json`).
+- Delete a chat in the sidebar (removes it from `workspace.json` and, unless unchecked, removes Claude Code’s saved session for it).
 - Delete a saved workflow, agent graph or graph execution.
 - Discard a worktree with confirmation; replace or remove a chat connection in Connectors (removing the connection removes its stored encrypted key); remove a CLI connector in Connectors (hides it in Honeycomb, stops new runs and routing for it, and keeps the CLI, its sign-in and its saved model).
 - Usage export/import and manual readings. No "delete all usage history" button was found.
+- Export my data (Settings) writes everything the desktop saved to one JSON file, without API keys, including recognizable ones pasted into a chat. Background run history from `runtime.db` is included, except its credentials table.
+- Daily backup (Settings) is off until the owner picks a folder and a passphrase. Files are encrypted with AES-256-GCM under a scrypt key; the key is kept with `safeStorage` and the passphrase is never saved. `runtime.db` is included as an SQLite snapshot without credentials; runs that were active are saved as interrupted, so a restore never restarts them. A restore stops the runtime first.
+- The first start asks the user to confirm they are 13 or older and accept the terms. Only the accepted version is stored, in `app-settings.json`. Work sent straight to the runtime through MCP is not gated.
+- The update check asks the GitHub releases API for the latest version at most once a day. It is on in installed copies, off in development builds, and can be turned off in Settings.
+- Google sign-in (optional, off until a Google client file is added) uses the system browser, a one-time `127.0.0.1` listener, PKCE, `state` and `nonce`, and checks the ID token’s signature. Tokens are dropped after the name, email and account ID are read. `accounts.json` in the main data folder keeps the name, email, a SHA-256 prefix of the account ID and each account’s folder.
+- Each account’s data is in its own folder: `accounts/<id>`, or the main folder for the account that took over the data already there. The folders are separate, not encrypted from one another. Signing out stops that account’s background runtime. An MCP client that was set up while the account was signed in still starts that account’s runtime until MCP setup is run again.
+- `honeycomb.log` records app errors locally, with known credential formats and the home folder removed. It holds about 2 MB at most and is never sent.
 - Factory reset (Settings) clears listed files and folders: `workspace.json`, `workflow-runs.json`, `smart-runs.json`, `smart-settings.json`, `commit-settings.json`, `agent-runs.json`, `usage-ledger.json`, `usage-journal.jsonl`, `chat-connections.json`, `connector-preferences.json`, per-connector model files, `agent-graphs/`, `connectors/`, `workflows/`, `usage-backups/`, default Electron browser data, and the legacy Copilot Web partition. It keeps project files and Git worktrees by design.
 
-Factory reset gaps (`src/service/factory-reset.ts`): it does not remove `runtime/` (runtime history, owner token, config, logs, runtime worktrees), `checkpoints.json`, `worktrees/` or `kilo-free-only.json`. The confirmation dialog does not list these. Planned fix in `docs/finish-plan.md` PERS items; until then, use the manual steps below.
+Factory reset also removes `checkpoints.json`, `kilo-free-only.json`, `app-settings.json`, `backup-settings.json`, the error log, `before-restore/` and everything in `runtime/` except its worktrees. It stops the runtime first, and refuses while a background run is active. It offers to delete Claude Code’s saved sessions for Honeycomb chats. `worktrees/` and `runtime/worktrees/` stay because they can hold edits that exist nowhere else; the confirmation says so. Backups and exports the owner saved elsewhere also stay.
 
 Manual steps for a fuller erasure:
 
@@ -143,8 +151,9 @@ Backups: treat `%APPDATA%\Honeycomb` as sensitive. Stop the runtime before copyi
 | --- | --- | --- |
 | Chat/Code/Workflow/Graph/MCP run | The chosen CLI's provider | Prompt/context as described in section 3, and whatever the CLI's tools read. |
 | HTTP chat profile, model discovery, test prompt | Configured base URL only (redirects refused) | Messages, model ID, API key header. |
+| Google sign-in, when the user starts it | `accounts.google.com` in the system browser; `oauth2.googleapis.com` and `www.googleapis.com` from the app | OAuth client ID, one-time code and PKCE verifier. No chats, projects or settings. |
 | Freebuff / Freecode handoffs | Local terminal; the provider handled by Freebuff or Freecode | Prompt via clipboard or terminal. |
 | Connector refresh, model or usage reader | The installed CLI (which may call its provider) | Version/help/model/usage queries. Managed installs fetch npm/uv packages or the pinned OpenCode GitHub release (SHA-256 verified). |
 | MCP client and desktop | Local named pipe / Unix socket | Runtime requests and responses; no remote endpoint. |
 
-Honeycomb does not contact a Honeycomb-operated service, does not check for updates, and does not send crash reports.
+Honeycomb does not contact a Honeycomb-operated service, checks GitHub for updates as described in section 7, and does not send crash reports.

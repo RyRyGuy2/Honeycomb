@@ -3,7 +3,9 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { claude, claudeArgs, claudeModelCatalog, parseClaudeModel, streamClaude } from "../dist/providers/claude.js";
+import {
+  claude, claudeArgs, claudeModelCatalog, isMissingClaudeSession, parseClaudeAuthStatus, parseClaudeModel, parseClaudeSessionId, streamClaude,
+} from "../dist/providers/claude.js";
 import { parseEffort } from "../dist/providers/stream.js";
 
 const valueOf = (args, flag) => args[args.indexOf(flag) + 1];
@@ -53,7 +55,8 @@ test("Chat runs turn every tool off and pass the model and thinking level", () =
 
 test("models, versions and model IDs are recognized", () => {
   const catalog = claudeModelCatalog("opus");
-  assert.deepEqual(catalog.models.map(({ id }) => id), ["sonnet", "opus", "haiku"]);
+  assert.deepEqual(catalog.models.map(({ id }) => id), ["sonnet", "opus", "haiku", "fable"]);
+  assert.deepEqual(catalog.models.filter((model) => model.manualOnly).map(({ id }) => id), ["fable"]);
   assert.equal(catalog.selected, "opus");
   assert.deepEqual(catalog.defaultEfforts, ["low", "medium", "high", "xhigh", "max"]);
   assert.equal(parseClaudeModel("claude-sonnet-4-5[1m]"), "claude-sonnet-4-5[1m]");
@@ -82,6 +85,35 @@ test("result lines report usage, and error results fail with actionable messages
   assert.match(claude.decode({ type: "result", subtype: "error_max_turns", is_error: true }).failed, /turn limit/);
   assert.match(claude.decode({ type: "result", subtype: "success", is_error: true, result: "API Error: 529 overloaded_error" }).failed, /rate limited or overloaded/);
   assert.match(claude.diagnoseStderr("Invalid API key · Please run /login"), /signed in/);
+});
+
+const SESSION = "3f1b2c4d-5e6f-4a7b-8c9d-0e1f2a3b4c5d";
+
+test("only kept chats save a session, and only a valid session ID can be resumed", () => {
+  const kept = claudeArgs({ chat: true, keepSession: true });
+  assert.ok(!kept.includes("--no-session-persistence") && !kept.includes("--resume"));
+  const resumed = claudeArgs({ keepSession: true, resume: SESSION });
+  assert.equal(valueOf(resumed, "--resume"), SESSION);
+  assert.ok(!resumed.includes("--no-session-persistence"));
+  // Resuming never widens what a review may do.
+  assert.equal(valueOf(resumed, "--tools"), "Read,Grep,Glob");
+  assert.equal(parseClaudeSessionId(SESSION), SESSION);
+  for (const value of ["--model", "../../etc", "", undefined, SESSION + " --model"]) assert.equal(parseClaudeSessionId(value), undefined);
+});
+
+test("a missing session is recognized from the CLI's error list", () => {
+  // Captured from Claude Code 2.1.332.
+  const update = claude.decode({ type: "result", subtype: "error_during_execution", is_error: true,
+    errors: ["No conversation found with session ID: " + SESSION] });
+  assert.ok(isMissingClaudeSession(new Error(update.failed)));
+  assert.ok(!isMissingClaudeSession(new Error("Claude Code reported a failed run.")));
+});
+
+test("sign-in status is read from claude auth status and stays unknown when unreadable", () => {
+  assert.equal(parseClaudeAuthStatus('{ "loggedIn": false, "authMethod": "none" }'), false);
+  assert.equal(parseClaudeAuthStatus('{"loggedIn": true, "authMethod": "claude.ai"}'), true);
+  assert.equal(parseClaudeAuthStatus("not json"), undefined);
+  assert.equal(parseClaudeAuthStatus("{}"), undefined);
 });
 
 // A stand-in for the CLI: it checks its flags and prompt, then replays a stream-json transcript.

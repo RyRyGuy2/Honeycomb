@@ -2,14 +2,22 @@ import { randomUUID } from "node:crypto";
 import type { ModelCatalog, Run, WorkflowDefinition, WorkflowPlanReply, WorkflowProviderId } from "../shared/contracts.js";
 import { asRecord } from "../shared/records.js";
 import { isEditOnlyAgent } from "../shared/free-agents.js";
+import { namesModel } from "./smart-routing.js";
 import { MAX_GATE_REVISIONS, boundedText, runSummary, validateWorkflow } from "../shared/workflows.js";
 
 export const MAX_PLAN_GOAL = 2_000;
 export const MAX_PLAN_PROMPT = 512_000;
 export type PlannerCatalog = ReadonlyMap<WorkflowProviderId, {
-  models: readonly Pick<ModelCatalog["models"][number], "id" | "efforts">[];
+  models: readonly Pick<ModelCatalog["models"][number], "id" | "efforts" | "manualOnly">[];
   defaultEfforts?: readonly string[];
 }>;
+
+/** Leaves manual-only models out of a plan unless the user names them or the draft already uses them. */
+export function plannerModels(models: PlannerCatalog, goal: string, previous?: WorkflowDefinition): PlannerCatalog {
+  return new Map([...models].map(([provider, catalog]) => [provider, { ...catalog, models: catalog.models.filter((model) =>
+    !model.manualOnly || namesModel(goal, model.id) ||
+    previous?.steps.some((step) => step.kind === "agent" && step.providerId === provider && step.model === model.id)) }]));
+}
 
 export function workflowPlanPrompt(goal: string, models: PlannerCatalog, previous?: WorkflowDefinition, history = "") {
   const available = Object.fromEntries([...models].map(([provider, catalog]) => [provider, {

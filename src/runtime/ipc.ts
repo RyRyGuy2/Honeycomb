@@ -14,9 +14,12 @@ import type { RunAccess, RuntimeService } from "./service.js";
  */
 
 const MAX_LINE = 2 * 1024 * 1024;
+/** Wrong credentials allowed per minute before each further refusal is delayed. A valid credential never waits. */
+const MAX_REFUSALS = 10;
+const REFUSAL_DELAY_MS = 1_000;
 const OWNER_ONLY = new Set([
   "routes", "select_route", "scope_project", "start_run", "cancel_run", "register_worker", "worktree_diff",
-  "list_runs", "runtime_status", "shutdown_runtime", "report_failure",
+  "list_runs", "runtime_status", "shutdown_runtime", "report_failure", "reload_config",
 ]);
 
 export interface RuntimeEndpoint {
@@ -66,6 +69,7 @@ export function createRuntimeIpc(options: {
   close: () => Promise<void>;
 } {
   const log = options.log ?? ((message: string) => console.error(message));
+  let refusals: number[] = [];
   const server = createServer((socket: Socket) => {
     let buffer = "";
     let answered = false;
@@ -93,13 +97,15 @@ export function createRuntimeIpc(options: {
 
     async function handle(request: Request): Promise<unknown> {
       const method = typeof request.method === "string" ? request.method : "";
-      if (method === "ping") return { ok: true, pid: process.pid };
+      if (method === "ping") return { ok: true };
       if (!method) throw new Error("The method is missing.");
       const token = typeof request.token === "string" ? request.token : "";
       const credential = token.length >= 32 ? options.store.credential(tokenHash(token)) : undefined;
       if (!credential) {
         log(`Rejected an unknown credential for ${method} at ${options.endpoint.path} ` +
           `(data folder ${options.endpoint.dataDir}; presented ${tokenHash(token).slice(0, 12)}).`);
+        refusals = [...refusals.filter((at) => Date.now() - at < 60_000), Date.now()].slice(-MAX_REFUSALS - 1);
+        if (refusals.length > MAX_REFUSALS) await new Promise((resume) => setTimeout(resume, REFUSAL_DELAY_MS));
         throw Object.assign(new Error("The Honeycomb credential is not valid."), { code: "unauthorized" });
       }
       const params = record(request.params);

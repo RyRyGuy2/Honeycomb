@@ -1,6 +1,7 @@
 import type { ContinuousJob, Run, RunContinuation, RunWorktree, WorkflowRun } from "./contracts.js";
 import type { ContinuationSource } from "./continuation.js";
 import { normalizeContinuousJob } from "./continuous.js";
+import { redactSecrets } from "./secrets.js";
 
 export const CHECKPOINT_VERSION = 1 as const;
 export const CHECKPOINT_KIND = "honeycomb-checkpoint" as const;
@@ -73,22 +74,6 @@ function bounded(value: string, limit: number) {
 
 function list(values: readonly string[], limit = MAX_LIST) {
   return values.map((value) => bounded(value, MAX_ITEM)).filter(Boolean).slice(0, limit);
-}
-
-const SECRET_PATTERNS: ReadonlyArray<readonly [RegExp, string]> = [
-  [/\bsk-[A-Za-z0-9_-]{16,}\b/g, "[redacted]"],
-  [/\b(?:ghp|gho|ghs|ghu|github_pat)_[A-Za-z0-9_]{16,}\b/g, "[redacted]"],
-  [/\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b/g, "[redacted]"],
-  [/(\b[A-Za-z0-9_]*(?:API[_-]?KEY|ACCESS[_-]?TOKEN|SECRET|PASSWORD|CLIENT[_-]?SECRET)\b\s*[=:]\s*)(["']?)[^\s"',]{4,}\2/gi,
-    "$1$2[redacted]$2"],
-  [/(Bearer\s+)[A-Za-z0-9._~+/-]{16,}=*/gi, "$1[redacted]"],
-];
-
-/** Removes common credential shapes from text that leaves Honeycomb as an export. */
-export function redactSecrets(text: string) {
-  let value = text;
-  for (const [pattern, replacement] of SECRET_PATTERNS) value = value.replace(pattern, replacement);
-  return value;
 }
 
 function statusFor(run: Run): CheckpointStatus {

@@ -1,8 +1,8 @@
 import { randomUUID } from "node:crypto";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { streamClaude } from "../providers/claude.js";
+import { isMissingClaudeSession, parseClaudeSessionId, streamClaude } from "../providers/claude.js";
 import { parseCodexModel } from "../providers/codex.js";
 import type { ChatMessage } from "../providers/http-chat.js";
 import { checkProvider, providerEnvironment, providers } from "../providers/index.js";
@@ -16,6 +16,7 @@ import type {
 import { compareTurns, conversationContext, conversationId, followUpPrompt, runMode } from "../shared/conversations.js";
 import { isCliProvider, supportsWorktreeEditing } from "../shared/editing.js";
 import { asRecord } from "../shared/records.js";
+import { redactSecrets } from "../shared/secrets.js";
 import { MAX_PLAN_PROMPT } from "./workflow-planner.js";
 import { samePath } from "./worktree.js";
 import type { WorktreeManager } from "./worktree.js";
@@ -74,7 +75,7 @@ function failureText(value: unknown, env: NodeJS.ProcessEnv, secrets: readonly s
     const secret = env[key];
     if (secret) text = text.replaceAll(secret, "[redacted]");
   }
-  return displayText(text, 1_000);
+  return displayText(redactSecrets(text), 1_000);
 }
 
 export function createRunService(
@@ -199,6 +200,7 @@ export function createRunService(
   }
 
   async function execute(run: Run, provider: ProviderAdapter | undefined, prompt: string, signal: AbortSignal, effort?: string, chatModel?: string,
+    saved?: { keep: boolean; previous?: Run["session"]; prompt: string },
     direct?: (receive: (event: StreamEvent) => void, update: () => void) => Promise<void>) {
     const env = providerEnvironment(provider);
     let worktreePath: string | undefined;
@@ -315,7 +317,16 @@ export function createRunService(
       }
       if (!executable) throw new Error(connector.detail ?? provider.name + " was not found on PATH.");
       await prepareWorktree();
-      if (run.mode === "chat") isolatedDirectory = await mkdtemp(join(tmpdir(), "honeycomb-chat-"));
+      if (run.mode === "chat") {
+        // Claude ties a session to its folder, so a resumable chat gets the same empty folder each turn.
+        const stable = saved?.keep ? parseClaudeSessionId(conversationId(run)) : undefined;
+        if (stable) {
+          isolatedDirectory = join(tmpdir(), `honeycomb-chat-${stable}`);
+          await mkdir(isolatedDirectory, { recursive: true, mode: 0o700 });
+        } else {
+          isolatedDirectory = await mkdtemp(join(tmpdir(), "honeycomb-chat-"));
+        }
+      }
       const transport = {
         ...executable, cwd: worktreePath ?? run.folder?.path ?? isolatedDirectory, env, timeoutMs: run.timeoutMs ?? TIMEOUT_MS, signal,
         onStderr(tail: string) {
@@ -333,9 +344,30 @@ export function createRunService(
         if (!worktreePath) throw new Error("OpenCode editing requires a Git worktree.");
         await streamOpenCodeEdit({ ...transport, cwd: worktreePath }, prompt, model, connector.version, receive, effort);
       } else if (provider.id === "claude") {
-        await streamClaude(transport, prompt, {
-          model, effort, chat: run.mode === "chat", edit: run.edit === true,
-        }, receive);
+        const cwd = transport.cwd;
+        const claudeOptions = {
+          model, effort, chat: run.mode === "chat", edit: run.edit === true, keepSession: saved?.keep === true,
+          onSession(id: string) {
+            if (saved?.keep && cwd) run.session = { id, cwd };
+          },
+        };
+        const previous = saved?.keep && saved.previous && cwd && samePath(saved.previous.cwd, cwd) ? saved.previous : undefined;
+        const resume = parseClaudeSessionId(previous?.id);
+        if (saved && resume) {
+          const transcript = run.context;
+          run.context = { includedTurns: run.turnIndex ?? 0, omittedTurns: 0, shortenedTurns: 0, resumed: true };
+          try {
+            await streamClaude(transport, saved.prompt, { ...claudeOptions, resume }, receive);
+          } catch (error) {
+            if (signal.aborted || !isMissingClaudeSession(error)) throw error;
+            run.context = transcript;
+            run.session = undefined;
+            append(run, { type: "notice", text: "Claude Code no longer has this chat's session. Continuing from Honeycomb's saved history." });
+            await streamClaude(transport, prompt, claudeOptions, receive);
+          }
+        } else {
+          await streamClaude(transport, prompt, claudeOptions, receive);
+        }
       } else if (run.connectorTest && provider.editOnly) {
         await streamHeadlessCli(provider, transport, prompt, model, "edit", receive, effort);
       } else if (provider.headless) {
@@ -581,8 +613,12 @@ export function createRunService(
         }
         messages.push({ role: "user", content: prompt });
       }
+      // Only the latest turn's session holds the whole chat; an earlier one would miss what came after it.
+      const saved = provider?.id === "claude" && payload?.keepSession === true ? {
+        keep: true, previous: turns.at(-1)?.session, prompt: followUpPrompt(prompt, undefined, attachedFreebuff),
+      } : undefined;
       activity.done = execute(run, provider, followUpPrompt(prompt, previousTurns, freebuffContext),
-        controller.signal, effort, chatModel,
+        controller.signal, effort, chatModel, saved,
         direct && ((receive, update) => direct.stream(run, messages, controller.signal, receive, update)))
         .then(({ status, text }) => {
           if (controller.signal.aborted && status === "completed") return finish(run, "cancelled", "Run stopped.");

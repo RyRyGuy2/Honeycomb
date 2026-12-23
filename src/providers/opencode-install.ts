@@ -1,13 +1,15 @@
 import { createHash } from "node:crypto";
 import { createWriteStream } from "node:fs";
-import { chmod, mkdir, mkdtemp, rename, rm, stat } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, rename, rm } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { pipeline } from "node:stream/promises";
-import extract from "extract-zip";
+import { open } from "yauzl";
+import type { Entry } from "yauzl";
 
 const VERSION = "1.19.6";
 const RELEASE_URL = `https://github.com/anomalyco/opencode/releases/download/v${VERSION}/`;
 const MAX_DOWNLOAD = 128 * 1024 * 1024;
+const MAX_EXECUTABLE = 512 * 1024 * 1024;
 
 interface OpenCodeRelease {
   version: string;
@@ -32,6 +34,33 @@ export function openCodeRelease(platform = process.platform, arch = process.arch
 
 export function managedOpenCodePath(root: string, release = openCodeRelease()): string | undefined {
   return release && join(root, "connectors", "opencode", release.version, release.executable);
+}
+
+/** Reads one named file from the archive. Nothing else in it is written, so no entry can choose where it lands. */
+function extractFile(archive: string, name: string, target: string) {
+  return new Promise<void>((done, fail) => {
+    open(archive, { lazyEntries: true, autoClose: false }, (error, zip) => {
+      if (error) return fail(error);
+      const finish = (problem?: unknown) => {
+        zip.close();
+        if (problem) fail(problem);
+        else done();
+      };
+      zip.on("error", finish);
+      zip.on("end", () => finish(new Error("The OpenCode executable was missing from the download.")));
+      zip.on("entry", (entry: Entry) => {
+        if (entry.fileName !== name) return zip.readEntry();
+        const type = (entry.externalFileAttributes >>> 16) & 0o170000;
+        if (type && type !== 0o100000) return finish(new Error("The OpenCode download contains an unexpected link."));
+        if (entry.uncompressedSize > MAX_EXECUTABLE) return finish(new Error("The OpenCode executable is larger than expected."));
+        zip.openReadStream(entry, (problem, stream) => {
+          if (problem) return finish(problem);
+          pipeline(stream, createWriteStream(target, { flags: "wx" })).then(() => finish(), finish);
+        });
+      });
+      zip.readEntry();
+    });
+  });
 }
 
 export async function installOpenCodeRelease(
@@ -68,11 +97,9 @@ export async function installOpenCodeRelease(
     }, createWriteStream(archive, { flags: "wx" }));
 
     if (digest.digest("hex") !== release.sha256) throw new Error("The OpenCode download failed its checksum check.");
-    const extracted = join(staging, "extracted");
-    await extract(archive, { dir: extracted });
+    const file = join(staging, release.executable);
+    await extractFile(archive, release.executable, file);
     signal?.throwIfAborted();
-    const file = join(extracted, release.executable);
-    if (!(await stat(file)).isFile()) throw new Error("The OpenCode executable was missing from the download.");
     if (process.platform !== "win32") await chmod(file, 0o755);
     await verifyExecutable(file, release.version);
     await rename(file, join(directory, release.executable));

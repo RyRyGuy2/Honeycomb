@@ -1,9 +1,10 @@
 import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, nativeTheme, Notification, protocol, safeStorage, session, shell } from "electron";
+import { mkdirSync } from "node:fs";
 import { mkdir, mkdtemp, readFile, rename, rmdir, writeFile } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { claude, claudeModelCatalog, parseClaudeModel } from "../providers/claude.js";
+import { claude, CLAUDE_SIGNED_OUT, claudeModelCatalog, claudeSignedIn, parseClaudeModel } from "../providers/claude.js";
 import { listCodexModels } from "../providers/codex-models.js";
 import { parseCodexModel } from "../providers/codex.js";
 import { listHttpChatModels, streamHttpChat, type ChatMessage } from "../providers/http-chat.js";
@@ -25,6 +26,15 @@ import { createCheckpointStore } from "../service/checkpoints.js";
 import { createDocumentStore } from "../service/document-store.js";
 import { createDocumentChat } from "../service/document-chat.js";
 import { applyFactoryReset, requestFactoryReset } from "../service/factory-reset.js";
+import { applyPendingRestore, createBackups } from "../service/backups.js";
+import { requireReasonableRequest } from "../service/request-size.js";
+import { createRunNotices } from "../service/run-notices.js";
+import { createAppLog } from "../service/app-log.js";
+import { openAccounts } from "../service/accounts.js";
+import { createAppSettings } from "../service/updates.js";
+import { parseProfile } from "../shared/app-info.js";
+import { accountStatus, loadGoogleSignIn, registerAccountHandlers } from "./account-handlers.js";
+import { registerAppHandlers, watchForCrashes, watchWindow } from "./app-handlers.js";
 import { runProcess } from "../service/process.js";
 import { FREEBUFF_EXPORT_PATTERN, configureManagedFreebuff, findFreebuffCommand, findFreebuffTerminal, findFreebuffTranscript, openFreebuffTerminal, readFreebuffTranscript, readSavedFreebuffExchange, readSavedFreebuffExchanges } from "../service/freebuff.js";
 import { createFreebuffSessions } from "../service/freebuff-session.js";
@@ -39,18 +49,19 @@ import { createUsageCollector } from "../service/usage-collector.js";
 import { dailyModels, decorateQuota } from "../service/usage-insights.js";
 import { rollupCsv } from "../shared/usage-journal.js";
 import type { HistoryQuery } from "../shared/usage-journal.js";
+import { allClaudeSessionIds, claudeSessionIds, deleteClaudeSessions, findClaudeSessions } from "../service/claude-sessions.js";
 import { createRunService } from "../service/runs.js";
 import { createSmartWorkflows } from "../service/smart-workflow.js";
 import { parseSmartSettings } from "../service/smart-routing.js";
-import { ensureRuntime, type RuntimeHandle } from "../runtime/launcher.js";
-import { callRuntime } from "../runtime/ipc.js";
+import { ensureRuntime, readOwnerToken, stopRuntime, type RuntimeHandle } from "../runtime/launcher.js";
+import { callRuntime, runtimeEndpointPath } from "../runtime/ipc.js";
 import { CONNECTOR_DEFAULT_MODEL, type RuntimeRunView } from "../shared/runtime.js";
 import { codexMcpAddArgs, codexMcpGetArgs, codexMcpRemoveArgs, formatArgv, type McpLaunchSpec, type McpSetupStatus } from "../shared/mcp-setup.js";
 import { guardPolicyWrite } from "../service/routing-policy-store.js";
 import { parseContinuousRequest } from "../shared/continuous.js";
 import type { SmartCatalogEntry } from "../service/smart-routing.js";
 import { createWorkflowRunner } from "../service/workflow-runner.js";
-import { MAX_PLAN_GOAL, workflowPlanPrompt, workflowPlanReply } from "../service/workflow-planner.js";
+import { MAX_PLAN_GOAL, plannerModels, workflowPlanPrompt, workflowPlanReply } from "../service/workflow-planner.js";
 import type { PlannerCatalog } from "../service/workflow-planner.js";
 import { createWorkflowRunStore } from "../service/workflow-runs.js";
 import { createWorkflowStore } from "../service/workflows.js";
@@ -73,40 +84,36 @@ import { boundedText, builtinWorkflows, isWorkflowId, MAX_FREEBUFF_REPLY, runSum
 import { workflowGraph } from "../shared/workflow-graph.js";
 import type { WorkflowGraphScope } from "../shared/workflow-graph.js";
 
+/** `--profile=dev` runs a separate copy with its own data, so testing never touches real chats. */
+const profile = parseProfile(app.commandLine.getSwitchValue("profile"));
+if (profile) app.setPath("userData", join(app.getPath("appData"), `Honeycomb-${profile}`));
+/** Each account's data has its own folder. It is chosen here, before anything opens a file in it. */
+const accounts = (() => {
+  try {
+    return openAccounts(app.getPath("userData"));
+  } catch (error) {
+    dialog.showErrorBox("Honeycomb could not read its list of accounts",
+      `${error instanceof Error ? error.message : String(error)}\n\nYour chats have not been changed. The list is accounts.json in:\n${app.getPath("userData")}`);
+    process.exit(1);
+  }
+})();
+mkdirSync(accounts.folder(), { recursive: true });
+app.setPath("userData", accounts.folder());
+const google = loadGoogleSignIn();
+const appLog = createAppLog(() => join(app.getPath("userData"), "honeycomb.log"));
+watchForCrashes(appLog);
+/** Two copies with the same data would overwrite each other's chats. The first one comes forward instead. */
+const isOnlyCopy = app.requestSingleInstanceLock();
+if (!isOnlyCopy) app.exit(0);
+
 const APP_URL = "honeycomb://app/";
 const APP_ICON = fileURLToPath(new URL("./honeycomb-icon.png", import.meta.url));
 const RENDERER_ASSETS = new Map<string, readonly [filename: string, contentType: string]>([
   ["/", ["index.html", "text/html"]],
   ["/styles.css", ["styles.css", "text/css"]],
   ["/app.js", ["app.js", "text/javascript"]],
-  ["/connector-setup.js", ["connector-setup.js", "text/javascript"]],
-  ["/smart.js", ["smart.js", "text/javascript"]],
-  ["/workflow-graph.js", ["workflow-graph.js", "text/javascript"]],
-  ["/graph-layout-persistence.js", ["graph-layout-persistence.js", "text/javascript"]],
-  ["/agent-graph-view.js", ["agent-graph-view.js", "text/javascript"]],
-  ["/runtime-view.js", ["runtime-view.js", "text/javascript"]],
-  ["/documents-view.js", ["documents-view.js", "text/javascript"]],
   ["/xterm.js", ["xterm.js", "text/javascript"]],
   ["/xterm.css", ["xterm.css", "text/css"]],
-  ["/shared/connectors.js", ["../shared/connectors.js", "text/javascript"]],
-  ["/shared/connector-roles.js", ["../shared/connector-roles.js", "text/javascript"]],
-  ["/shared/conversations.js", ["../shared/conversations.js", "text/javascript"]],
-  ["/shared/chat-presets.js", ["../shared/chat-presets.js", "text/javascript"]],
-  ["/shared/editing.js", ["../shared/editing.js", "text/javascript"]],
-  ["/shared/contracts.js", ["../shared/contracts.js", "text/javascript"]],
-  ["/shared/continuation.js", ["../shared/continuation.js", "text/javascript"]],
-  ["/shared/continuous.js", ["../shared/continuous.js", "text/javascript"]],
-  ["/shared/checkpoints.js", ["../shared/checkpoints.js", "text/javascript"]],
-  ["/shared/workflows.js", ["../shared/workflows.js", "text/javascript"]],
-  ["/shared/workflow-graph.js", ["../shared/workflow-graph.js", "text/javascript"]],
-  ["/shared/agent-graph.js", ["../shared/agent-graph.js", "text/javascript"]],
-  ["/shared/graph-capabilities.js", ["../shared/graph-capabilities.js", "text/javascript"]],
-  ["/shared/graph-replay.js", ["../shared/graph-replay.js", "text/javascript"]],
-  ["/shared/agent-runs.js", ["../shared/agent-runs.js", "text/javascript"]],
-  ["/shared/documents.js", ["../shared/documents.js", "text/javascript"]],
-  ["/shared/provider-usage.js", ["../shared/provider-usage.js", "text/javascript"]],
-  ["/shared/free-agents.js", ["../shared/free-agents.js", "text/javascript"]],
-  ["/shared/junie-output.js", ["../shared/junie-output.js", "text/javascript"]],
   ["/markdown-it.js", ["markdown-it.js", "text/javascript"]],
   ["/honeycomb-logo.svg", ["honeycomb-logo.svg", "image/svg+xml"]],
 ]);
@@ -135,6 +142,7 @@ const readOnlyCalls = new Set<keyof IpcCalls>([
   "read-workflow-graph-layout", "list-graph-executions", "read-graph-execution",
   "smart-settings", "commit-settings", "agent-run-settings", "connector-quotas", "connector-setup-info", "usage-history",
   "runtime-run", "runtime-list", "mcp-setup-status", "usage-plan",
+  "app-info", "sign-in", "cancel-sign-in", "check-updates", "backup-status", "legal-document", "report-error",
   "documents-list-tree", "documents-read-overview", "documents-read", "documents-search",
   "document-chat-history", "document-chat-pending",
 ]);
@@ -187,20 +195,33 @@ function scheduleCheckpoint(run: Run) {
   if (existing) clearTimeout(existing);
   checkpointTimers.set(run.id, setTimeout(() => saveCheckpoint(run), 4_000));
 }
-const chatProfiles = createChatProfileStore(() => join(app.getPath("userData"), "chat-connections.json"), {
-  encrypt(key) {
-    if (!safeStorage.isEncryptionAvailable() || (process.platform === "linux" && safeStorage.getSelectedStorageBackend() === "basic_text")) {
-      throw new Error("Enable your system credential store before saving an API key.");
-    }
-    return safeStorage.encryptString(key).toString("base64");
+function credentialStore(unreadable: string) {
+  return {
+    encrypt(key: string) {
+      if (!safeStorage.isEncryptionAvailable() || (process.platform === "linux" && safeStorage.getSelectedStorageBackend() === "basic_text")) {
+        throw new Error("Enable your system credential store before saving an API key or turning on backups.");
+      }
+      return safeStorage.encryptString(key).toString("base64");
+    },
+    decrypt(key: string) {
+      try {
+        return safeStorage.decryptString(Buffer.from(key, "base64"));
+      } catch {
+        throw new Error(unreadable);
+      }
   },
-  decrypt(key) {
-    try {
-      return safeStorage.decryptString(Buffer.from(key, "base64"));
-    } catch {
-      throw new Error("Could not unlock the saved API key. Enter it again in Connectors.");
-    }
-  },
+  };
+}
+const chatProfiles = createChatProfileStore(() => join(app.getPath("userData"), "chat-connections.json"),
+  credentialStore("Could not unlock the saved API key. Enter it again in Connectors."));
+const backups = createBackups({
+  root: () => app.getPath("userData"),
+  protect: credentialStore("Could not unlock the backup key. Turn on backups again with a passphrase."),
+});
+const appSettings = createAppSettings({
+  filename: () => join(app.getPath("userData"), "app-settings.json"), version: app.getVersion(),
+  // A development build is updated with Git.
+  automatic: app.isPackaged,
 });
 const connectorPreferences = createConnectorPreferences(() => join(app.getPath("userData"), "connector-preferences.json"));
 const commitSettingsPath = () => join(app.getPath("userData"), "commit-settings.json");
@@ -469,7 +490,8 @@ const runtimeDataDir = () => join(app.getPath("userData"), "runtime");
 let runtimeHandle: RuntimeHandle | undefined;
 let runtimeConfigRevision = 0;
 const runtimeNotifications = new Set<Notification>();
-const runtimeNotified = new Map<string, string>();
+const runNotices = createRunNotices();
+let pollingRuntime = false;
 
 async function runtimeHandleReady(): Promise<RuntimeHandle> {
   runtimeHandle ??= await ensureRuntime({ dataDir: runtimeDataDir() });
@@ -664,16 +686,14 @@ function notifyRuntimeRun(run: RuntimeRunView): void {
 }
 
 async function pollRuntimeRuns(): Promise<void> {
+  // Polling must not start a runtime that is still starting, or one that a reset just stopped.
+  if (!runtimeHandle || pollingRuntime || resetting || quitting) return;
+  pollingRuntime = true;
   try {
-    const runs = await runtimeCall("runtime-list") as RuntimeRunView[];
-    for (const run of runs.slice(0, 20)) {
-      const previous = runtimeNotified.get(run.runId);
-      if (previous && previous !== run.status && ["waiting", "completed", "failed", "interrupted"].includes(run.status)) {
-        notifyRuntimeRun(run);
-      }
-      runtimeNotified.set(run.runId, run.status);
-    }
-  } catch { /* The runtime may not be starting or may be updating. */ }
+    for (const run of runNotices(await runtimeCall("list_runs", { limit: 20 }) as RuntimeRunView[])) notifyRuntimeRun(run);
+  } catch { /* The runtime may be updating. */ } finally {
+    pollingRuntime = false;
+  }
 }
 
 function openRuntimeRun(runId?: string): void {
@@ -889,6 +909,15 @@ function requireProviderId(value: unknown): CliProviderId {
   return value;
 }
 
+async function readClaudeSignIn() {
+  try {
+    const executable = await resolveExecutable(claude);
+    return executable ? await claudeSignedIn(executable, providerEnvironment(claude)) : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 async function listClaudeModels(signal: AbortSignal) {
   const { connector, executable } = await checkProvider(claude, signal);
   const catalog = claudeModelCatalog(selectedModels.claude);
@@ -970,6 +999,7 @@ function handle<Channel extends keyof IpcCalls>(
       throw new Error("This action is available in the Honeycomb window.");
     }
     if (resetting || quitting) throw new Error("Honeycomb is closing.");
+    requireReasonableRequest(request);
     const mutates = !readOnlyCalls.has(channel);
     if (mutates) pendingMutations++;
     try {
@@ -1054,37 +1084,62 @@ function registerHandlers() {
   // Saved workspace state stays free of live scheduler readings, which only the window needs.
   handle("state", () => ({ ...workspaceState(), capacity: runs.capacity() }));
   handle("run-capacity", () => runs.capacity());
-  handle("factory-reset", async (_request, window) => {
-    function ensureIdle() {
-      if (runs.hasActiveRun() || workflowIsBusy() || connectorSetup.snapshots().some((session) => session.state === "running")) {
-        throw new Error("Finish or stop the current chat, workflow, or connector setup before resetting.");
-      }
-      if (pendingMutations > 1) {
-        throw new Error("Finish the current action, then try resetting again.");
-      }
+  function ensureIdle(action: string) {
+    if (runs.hasActiveRun() || workflowIsBusy() || connectorSetup.snapshots().some((session) => session.state === "running")) {
+      throw new Error(`Finish or stop the current chat, workflow, or connector setup before ${action}.`);
     }
-    ensureIdle();
-    const { response } = await dialog.showMessageBox(window, {
+    if (pendingMutations > 1) throw new Error("Finish the current action, then try again.");
+  }
+  async function ensureNothingRuns(action: string) {
+    ensureIdle(action);
+    if (!runtimeHandle) return;
+    const active = (await runtimeCall("list_runs", { limit: 100 }) as RuntimeRunView[])
+      .some((run) => !["completed", "failed", "cancelled", "interrupted"].includes(run.status));
+    if (active) throw new Error(`A background run is still active. Stop it before ${action}.`);
+  }
+  function restart() {
+    resetting = true;
+    freebuffHelper.close();
+    app.relaunch();
+    setImmediate(() => app.quit());
+  }
+  registerAccountHandlers({
+    handle, accounts, google, ensureIdle: ensureNothingRuns,
+    hasData: () => [projects, runs.history(), workflowRuns.history(), smartWorkflows.history(), chatProfiles.list()].some((list) => list.length > 0),
+    reopen: async () => {
+      resetting = true;
+      // This account's background work stops with it.
+      if (runtimeHandle) await stopRuntime(runtimeHandle).catch((error) => console.error("Could not stop the background runtime", error));
+      restart();
+    },
+  });
+  registerAppHandlers({ handle, account: () => accountStatus(accounts, google), backups, settings: appSettings, log: appLog, profile, ensureIdle: ensureNothingRuns, restart, flush: flushSavedState });
+  handle("factory-reset", async (_request, window) => {
+    await ensureNothingRuns("resetting");
+    const sessions = await findClaudeSessions(allClaudeSessionIds(runs.history()));
+    const { response, checkboxChecked } = await dialog.showMessageBox(window, {
       type: "warning",
       title: "Factory reset Honeycomb",
       message: "Erase Honeycomb’s local data and restart?",
-      detail: "This permanently clears chat and workflow history, Honeycomb’s saved workflows, saved projects, connector settings and API keys, and app-managed downloads. Project files and Git worktrees stay on disk.",
+      detail: `This permanently clears chat and workflow history, Honeycomb’s saved workflows, saved projects, connector settings and API keys, and app-managed downloads. It also clears background run history, checkpoints, logs and the data kept from a restore.\n\nProject files, Git worktrees with your edits, exported files and backups stay on disk. Each connector keeps its own sign-in.${accounts.current() ? " You are signed out, and your name and email are removed from this computer." : ""}`,
+      ...(sessions.length && { checkboxLabel: "Also delete Claude Code's saved copies of these chats", checkboxChecked: true }),
       buttons: ["Cancel", "Reset and restart"],
       defaultId: 0,
       cancelId: 0,
     });
     if (response !== 1 || window.isDestroyed() || quitting) return false;
-    ensureIdle();
+    await ensureNothingRuns("resetting");
     resetting = true;
-    freebuffHelper.close();
     try {
       await requestFactoryReset(app.getPath("userData"));
     } catch (error) {
       resetting = false;
       throw new Error("Could not schedule the factory reset. Your local data is still available.", { cause: error });
     }
-    app.relaunch();
-    setImmediate(() => app.quit());
+    if (checkboxChecked) await deleteClaudeSessions(sessions).catch((error) => console.error("Could not delete Claude Code's saved sessions.", error));
+    // The runtime holds its database open, so it stops before the next start erases it.
+    if (runtimeHandle) await stopRuntime(runtimeHandle).catch((error) => console.error("Could not stop the background runtime", error));
+    restart();
     return true;
   });
   handle("copy-install-command", (command) => {
@@ -1178,8 +1233,10 @@ function registerHandlers() {
     catalogCache = undefined;
     smartEffortCache.clear();
     const connectors = await inspectProviders(getOpenCodePath());
+    const signedIn = connectors.some(({ id, status }) => id === "claude" && status === "detected") ? await readClaudeSignIn() : undefined;
     return [...connectors.map((connector) => ({
       ...connector,
+      ...(connector.id === "claude" && signedIn !== undefined ? { signedIn, ...(signedIn ? {} : { detail: CLAUDE_SIGNED_OUT }) } : {}),
       ...(connector.id === "opencode" ? { downloadAvailable: Boolean(openCodeRelease()) } : {}),
       ...(isCliProvider(connector.id) && connectorPreferences.isHidden(connector.id) ? { hidden: true } : {}),
     })),
@@ -1453,7 +1510,7 @@ function registerHandlers() {
     if (isCliProvider(providerId) && connectorPreferences.isHidden(providerId)) {
       throw new Error("This connector is removed from Honeycomb. Add it again in Connectors.");
     }
-    return runs.start(project, { providerId, prompt, conversationId, effort, model, edit, mode: workspaceMode, timeoutMs: payload.timeoutMs }, freebuffContext);
+    return runs.start(project, { providerId, prompt, conversationId, effort, model, edit, mode: workspaceMode, timeoutMs: payload.timeoutMs, keepSession: true }, freebuffContext);
   });
   handle("continue-run", async (value) => {
     if (mode !== "code" || !folder) throw new Error("Choose a project in Code to continue a run.");
@@ -1779,13 +1836,14 @@ function registerHandlers() {
     if (model && !selectable?.some((entry) => entry.id === model)) throw new Error("Choose a model listed for the planner connector.");
     if (profile) model ||= profileModels?.selected ?? "";
     if (workflowIsBusy()) throw new Error("Finish or stop the workflow before planning.");
+    const offered = plannerModels(models, goal, previous);
     const id = runs.start(undefined, {
       providerId, model, modelOverride: model, mode: "chat", workflowPlanner: true,
-      prompt: workflowPlanPrompt(goal, models, previous, history),
+      prompt: workflowPlanPrompt(goal, offered, previous, history),
     });
     const run = await runs.waitForRun(id);
     try {
-      return workflowPlanReply(run, models, previous);
+      return workflowPlanReply(run, offered, previous);
     } catch (error) {
       return { reply: error instanceof Error ? error.message : "Could not generate a workflow.", usage: run.usage, failed: true };
     }
@@ -2156,11 +2214,13 @@ function registerHandlers() {
     });
     if (!chosen || window.isDestroyed()) return false;
 
-    const { response } = await dialog.showMessageBox(window, {
+    const sessions = run ? await findClaudeSessions(claudeSessionIds(id, runs.history())) : [];
+    const { response, checkboxChecked } = await dialog.showMessageBox(window, {
       type: "warning",
       title: label,
       message: project ? `Remove ${project.name} from Honeycomb?` : "Delete this chat?",
       detail: project ? "The folder, files, and chat history will be kept." : "All messages in this conversation will be deleted.",
+      ...(sessions.length && { checkboxLabel: "Also delete Claude Code's saved copy of this chat", checkboxChecked: true }),
       buttons: ["Cancel", project ? "Remove" : "Delete"],
       defaultId: 0,
       cancelId: 0,
@@ -2168,19 +2228,27 @@ function registerHandlers() {
     if (response !== 1) return false;
     if (project) return removeProject(id);
     if (workflow) return workflowRuns.find(id) ? workflowRuns.deleteRun(id) : smartWorkflows.deleteRun(id);
-    return runs.deleteChat(id, () => workspace.save(workspaceState()));
+    const deleted = await runs.deleteChat(id, () => workspace.save(workspaceState()));
+    if (deleted && checkboxChecked) {
+      await deleteClaudeSessions(sessions).catch((error: unknown) => {
+        console.error("Could not delete Claude Code's saved session.", error);
+        dialog.showErrorBox("Claude Code's copy was not deleted",
+          `The chat was deleted from Honeycomb. Claude Code's copy is still in:\n${sessions.map(({ folder }) => folder).join("\n")}`);
+      });
+    }
+    return deleted;
   });
 }
 
 function createWindow() {
   const window = new BrowserWindow({
-    title: "Honeycomb",
+    title: profile ? `Honeycomb (${profile})` : "Honeycomb",
     icon: APP_ICON,
     width: 1240,
     height: 820,
     minWidth: 770,
     minHeight: 600,
-    backgroundColor: "#1e1e1e",
+    backgroundColor: "#0b0e14",
     autoHideMenuBar: true,
     show: false,
     webPreferences: {
@@ -2188,9 +2256,12 @@ function createWindow() {
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: true,
+      devTools: !app.isPackaged,
     },
   });
   mainWindow = window;
+  watchWindow(window);
+  if (profile) window.on("page-title-updated", (event) => event.preventDefault());
   window.webContents.on("before-input-event", (event, input) => {
     const action = zoomShortcut(input, process.platform);
     if (!action) return;
@@ -2211,9 +2282,10 @@ function createWindow() {
   void window.loadURL(APP_URL);
 }
 
-app.whenReady().then(async () => {
+if (isOnlyCopy) void app.whenReady().then(async () => {
+  let erased = false;
   try {
-    await applyFactoryReset(app.getPath("userData"), async () => {
+    erased = await applyFactoryReset(app.getPath("userData"), async () => {
       // Also clear the browser partition left by the removed Copilot Web connector.
       for (const browser of [session.defaultSession, session.fromPartition("persist:honeycomb-copilot-web")]) {
         await browser.clearData();
@@ -2226,6 +2298,28 @@ app.whenReady().then(async () => {
     app.exit(1);
     return;
   }
+  if (erased && accounts.current()) {
+    accounts.forget();
+    app.relaunch();
+    app.exit(0);
+    return;
+  }
+  let restored = false;
+  try {
+    restored = await applyPendingRestore(app.getPath("userData"), async () => {
+      // The runtime outlives the window and keeps its database open.
+      const dataDir = runtimeDataDir();
+      const token = await readOwnerToken(dataDir);
+      if (token) await stopRuntime({ dataDir, endpoint: runtimeEndpointPath(dataDir), token });
+    });
+  } catch (error) {
+    console.error("Could not finish restoring the backup", error);
+    dialog.showErrorBox("The backup could not be restored", "Close any programs using Honeycomb’s data and reopen Honeycomb to retry. Your earlier data is kept.");
+    app.exit(1);
+    return;
+  }
+  await appSettings.load().catch((error) => console.error("Could not read app settings", error));
+  await backups.load().catch((error) => console.error("Could not read backup settings", error));
   configureManagedConnectorPaths(app.getPath("userData"));
   configureManagedFreebuff(app.getPath("userData"));
   nativeTheme.themeSource = "dark";
@@ -2304,7 +2398,7 @@ app.whenReady().then(async () => {
   session.defaultSession.setPermissionCheckHandler(() => false);
   serveRenderer();
   registerHandlers();
-  app.setAsDefaultProtocolClient("honeycomb");
+  if (!profile) app.setAsDefaultProtocolClient("honeycomb");
   // The runtime starts without a window and keeps accepted jobs after the window closes.
   void runtimeHandleReady().then(() => syncRuntimeConfig()).catch((error) => {
     console.error("Could not start the Honeycomb background runtime", error);
@@ -2313,10 +2407,28 @@ app.whenReady().then(async () => {
   const initialLink = process.argv.find((value) => value.startsWith("honeycomb://"));
   if (initialLink) setTimeout(() => handleRuntimeLink(initialLink), 500);
   createWindow();
+  const backUp = () => void flushSavedState().then(() => backups.runIfDue()).catch((error) => console.error("Could not back up", error));
+  backUp();
+  setInterval(backUp, 60 * 60 * 1000);
+  if (restored && mainWindow) void dialog.showMessageBox(mainWindow, { type: "info", title: "Honeycomb", message: "Your backup has been restored." });
+  const damaged = workspace.damaged();
+  if (damaged) dialog.showErrorBox("Chat history could not be read",
+    `Honeycomb started with an empty history. The damaged file was kept:\n${damaged}\n\nIf you use backups, restore one under Settings → Your data.`);
   app.on("activate", () => {
     if (!mainWindow && !resetting && !quitting) createWindow();
   });
+}).catch((error: unknown) => {
+  console.error("Honeycomb could not start", error);
+  dialog.showErrorBox("Honeycomb could not start", `${error instanceof Error ? error.message : String(error)}\n\nYour data has not been changed. Details are in honeycomb.log in Honeycomb's data folder.`);
+  app.exit(1);
 });
+
+/** Writes everything still waiting to be saved. */
+function flushSavedState() {
+  return Promise.allSettled([
+    workspace.flush(), workflowRunStore.flush(), smartRunStore.flush(), usageLedger.flush(), usageStore.flush(), settingsWrites,
+  ]);
+}
 
 app.on("window-all-closed", () => {
   // The background runtime is a separate process, so window closure never cancels accepted jobs.
@@ -2349,7 +2461,7 @@ app.on("before-quit", (event) => {
     freebuffHelper.close();
     await Promise.allSettled([workflowRuns.shutdown(), smartWorkflows.shutdown(), graphExecutions.shutdown()]);
     await Promise.allSettled([runs.shutdown(), ...connectorJobs, ...graphJobs]);
-    await Promise.allSettled([workspace.flush(), workflowRunStore.flush(), smartRunStore.flush(), usageLedger.flush(), usageStore.flush(), settingsWrites]);
+    await flushSavedState();
     app.quit();
   })();
 });

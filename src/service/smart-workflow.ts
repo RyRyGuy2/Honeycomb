@@ -10,7 +10,7 @@ import { addRunUsage, boundedText, MAX_FREEBUFF_REPLY, MAX_STEP_PROMPT, runSumma
 import { asRecord } from "../shared/records.js";
 import type { WorkflowStepResult } from "../shared/workflows.js";
 import {
-  freebuffDirective, isAutomaticSmartConnector, MAX_SMART_ATTEMPTS, modelStrengths, parseSmartAction, smartCandidates, smartCoordinatorPrompt, smartEffort,
+  freebuffDirective, isAutomaticSmartConnector, MAX_SMART_ATTEMPTS, modelStrengths, namesModel, parseSmartAction, smartCandidates, smartCoordinatorPrompt, smartEffort, userText, withoutUnaskedModel,
 } from "./smart-routing.js";
 import type { SmartCatalogEntry, SmartDelegation } from "./smart-routing.js";
 import { selectRouteForSmart } from "./smart-route-bridge.js";
@@ -253,7 +253,7 @@ export function createSmartWorkflows(options: {
 
   function requestedWorker(run: WorkflowRun, task: SmartDelegation, catalog: readonly SmartCatalogEntry[]) {
     // Only the user's current instruction supplies this constraint, never worker output.
-    const text = [run.goal, ...(run.smart?.messages ?? []).map((message) => message.text)].join("\n");
+    const text = userText(run);
     const aliases = [
       ["github-copilot", "(?:github\\s+)?copilot"], ["opencode", "open\\s?code"],
       ["codex", "codex"], ["antigravity", "antigravity"], ["claude", "claude(?:\\s+code)?"], ["freebuff", "freebuff"],
@@ -269,11 +269,11 @@ export function createSmartWorkflows(options: {
       for (const match of text.matchAll(expression)) if (match.index! > latest) {
         latest = match.index!;
         const model = catalog.find((entry) => entry.connector === connector)?.catalog.models
-          .filter((entry) => text.slice(match.index).includes(entry.id)).sort((a, b) => b.id.length - a.id.length)[0]?.id;
+          .filter((entry) => entry.manualOnly ? namesModel(text.slice(match.index), entry.id) : text.slice(match.index).includes(entry.id)).sort((a, b) => b.id.length - a.id.length)[0]?.id;
         requested = { ...task, connector, model: model ?? (task.connector === connector ? task.model : "") };
       }
     }
-    return requested;
+    return withoutUnaskedModel(requested, catalog, text);
   }
 
   async function invoke(activity: Activity, project: ProjectFolder | undefined, request: unknown) {
@@ -819,7 +819,8 @@ export function createSmartWorkflows(options: {
         const action = await next(activity, catalog);
         const orchestrator = activity.run.smart?.orchestrator;
         if (action.action !== "delegate") return { reply: action.reply, orchestrator };
-        const choice = smartCandidates(activity.run.smart!, catalog, action, { quotaLimited: activity.limited })[0];
+        const task = withoutUnaskedModel(action, catalog, userText(activity.run));
+        const choice = smartCandidates(activity.run.smart!, catalog, task, { quotaLimited: activity.limited })[0];
         return choice ? { choice: await withEffort(choice, action), orchestrator }
           : { reply: "No available model matches the step with the approved access and quota.", orchestrator };
       } finally {
