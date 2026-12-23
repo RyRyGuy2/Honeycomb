@@ -4,7 +4,7 @@ import { createRunService } from "../dist/service/runs.js";
 
 function controlledService(maxActiveRuns, maxRunsPerProvider, parallelRuns) {
   const pending = new Map();
-  const service = createRunService(() => {}, undefined, undefined, (id) => ["copilot-web", "windows-copilot"].includes(id) ? {
+  const service = createRunService(() => {}, undefined, undefined, (id) => typeof id === "string" && id.startsWith("chat:") ? {
     id, name: "Test chat",
     stream(run, _messages, signal) {
       return new Promise((resolve) => {
@@ -20,7 +20,7 @@ function controlledService(maxActiveRuns, maxRunsPerProvider, parallelRuns) {
   return { service, pending };
 }
 
-const request = { providerId: "copilot-web", mode: "chat", prompt: "Hello" };
+const request = { providerId: "chat:test", mode: "chat", prompt: "Hello" };
 
 test("the default admission limit preserves one active turn", async () => {
   const { service } = controlledService();
@@ -84,7 +84,7 @@ test("Code runs remain exclusive even when the internal limit is raised", async 
 
 test("restored unfinished runs are interrupted and never become active", () => {
   const { service } = controlledService();
-  service.restore([{ id: "previous", providerId: "copilot-web", providerName: "Test chat", prompt: "Earlier",
+  service.restore([{ id: "previous", providerId: "chat:test", providerName: "Test chat", prompt: "Earlier",
     mode: "chat", startedAt: "2026-01-01T00:00:00.000Z", status: "running", events: [], usage: {}, revision: 1 }]);
   const run = service.runById("previous");
   assert.equal(run.status, "failed");
@@ -96,7 +96,7 @@ test("queued runs observe provider limits and FIFO admission", async () => {
   const { service } = controlledService(2, 1);
   const first = service.start(undefined, request);
   const sameProvider = service.schedule(undefined, { ...request, prompt: "Second" });
-  const otherProvider = service.schedule(undefined, { ...request, providerId: "windows-copilot", prompt: "Third" });
+  const otherProvider = service.schedule(undefined, { ...request, providerId: "chat:other", prompt: "Third" });
   assert.equal(service.history().length, 1, "a later request cannot bypass the first queued request");
   assert.throws(() => service.start(undefined, request), /queued runs/);
   service.stop(first);
@@ -129,7 +129,7 @@ test("cancelling a blocked queue head admits the next eligible provider", async 
   const controller = new AbortController();
   const blocked = service.schedule(undefined, request, controller.signal);
   const blockedCheck = assert.rejects(blocked, /cancelled/);
-  const eligible = service.schedule(undefined, { ...request, providerId: "windows-copilot" });
+  const eligible = service.schedule(undefined, { ...request, providerId: "chat:other" });
   assert.equal(service.history().length, 1);
   controller.abort();
   await blockedCheck;
@@ -288,5 +288,65 @@ test("a queued graph agent starts in order once a slot frees up", async () => {
   const thirdId = await third;
   assert.equal(service.runById(thirdId).status, "running");
   assert.equal(service.runById(second).status, "running");
+  await service.shutdown();
+});
+
+test("ordinary chats share the owner's limit and report capacity", async () => {
+  const { service, pending } = controlledService(undefined, undefined, () => 2);
+  const first = service.start(undefined, { ...request, prompt: "First chat" });
+  assert.deepEqual(service.capacity(), { active: 1, limit: 2 });
+  const second = service.start(undefined, { ...request, prompt: "Second chat" });
+  assert.equal(service.runById(second).status, "running");
+  assert.throws(() => service.start(undefined, { ...request, prompt: "Third chat" }), /active run/);
+  service.stop(first);
+  assert.equal((await service.waitForRun(first)).status, "cancelled");
+  assert.deepEqual(service.capacity(), { active: 1, limit: 2 });
+  pending.get(second)();
+  assert.equal((await service.waitForRun(second)).status, "completed");
+  assert.deepEqual(service.capacity(), { active: 0, limit: 2 });
+  await service.shutdown();
+});
+
+test("a blocked launch leaves the scheduler's capacity untouched", async () => {
+  const { service } = controlledService(2);
+  assert.throws(() => service.start(undefined, { ...request, mode: "code" }), /project folder/);
+  assert.deepEqual(service.capacity(), { active: 0, limit: 2 });
+  await service.shutdown();
+});
+
+test("a caller that schedules read-only Code work may overlap its runs", async () => {
+  const project = { name: "Example", path: process.cwd() };
+  const code = { providerId: "codex", mode: "code", prompt: "Inspect the project" };
+  const service = createRunService(() => {}, () => ({ executable: "/nonexistent/honeycomb-test-codex" }), undefined, undefined, {
+    maxActiveRuns: 2, parallelCode: true, parallelReads: true,
+  });
+  const first = service.start(project, code);
+  const second = service.start(project, { ...code, prompt: "Also inspect the project" });
+  assert.notEqual(first, second);
+  assert.equal(service.runById(first).status, "running");
+  assert.equal(service.runById(second).status, "running");
+  await service.shutdown();
+});
+
+test("a Code run without a leased worktree stays exclusive", async () => {
+  const project = { name: "Example", path: process.cwd() };
+  const code = { providerId: "codex", mode: "code", prompt: "Inspect the project" };
+  // A missing executable keeps the review from starting a real connector in this checkout.
+  const service = createRunService(() => {}, () => ({ executable: "/nonexistent/honeycomb-test-codex" }), undefined, undefined, {
+    maxActiveRuns: 2, parallelCode: true,
+  });
+  const first = service.start(project, code);
+  assert.equal(service.runById(first).status, "running");
+  assert.throws(() => service.start(project, { ...code, prompt: "Also inspect the project" }), /active run/);
+  await service.shutdown();
+});
+
+test("a removed CLI connector cannot start runs", async () => {
+  const service = createRunService(() => {}, undefined, undefined, undefined, {
+    isProviderAvailable: (id) => id !== "codex",
+  });
+  const project = { name: "Example", path: process.cwd() };
+  assert.throws(() => service.start(project, { providerId: "codex", mode: "code", prompt: "Inspect" }), /removed from Honeycomb/);
+  assert.throws(() => service.start(undefined, { providerId: "codex", mode: "chat", prompt: "Hello" }), /removed from Honeycomb/);
   await service.shutdown();
 });

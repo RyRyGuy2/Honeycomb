@@ -1,7 +1,7 @@
 import { constants } from "node:fs";
 import { access, readFile, stat } from "node:fs/promises";
 import { homedir } from "node:os";
-import { delimiter, isAbsolute, join } from "node:path";
+import { basename, delimiter, dirname, isAbsolute, join } from "node:path";
 import { runProcess } from "../service/process.js";
 import { managedConnectorDirectories, resolveManagedConnectorExecutable } from "../service/connector-setup.js";
 import type { Connector } from "../shared/contracts.js";
@@ -37,12 +37,22 @@ interface ProviderCheck {
 }
 
 const WINDOWS = process.platform === "win32";
-let managedConnectorRoot: string | undefined;
+
+/**
+ * The managed installs live beside the default `runtime` data folder. A config value wins; an
+ * MCP-only data folder finds the same connectors as the desktop when it uses that layout.
+ */
+export function managedConnectorRoot(configured: string | undefined, dataDir: string): string | undefined {
+  if (configured) return configured;
+  return basename(dataDir).toLowerCase() === "runtime" ? dirname(dataDir) : undefined;
+}
+
+let managedConnectorRootPath: string | undefined;
 
 /** Point discovery at Honeycomb-owned installs without changing the process-wide PATH. */
 export function configureManagedConnectorPaths(root: string) {
   if (!isAbsolute(root)) throw new Error("The managed connector root must be an absolute path.");
-  managedConnectorRoot = root;
+  managedConnectorRootPath = root;
 }
 
 const COMMON_ENVIRONMENT = [
@@ -61,7 +71,7 @@ export function providerEnvironment(provider?: ProviderAdapter): NodeJS.ProcessE
     const value = process.env[key];
     if (value !== undefined) env[key] = value;
   }
-  if (managedConnectorRoot) env.PATH = [...managedConnectorDirectories(managedConnectorRoot), env.PATH ?? ""].join(delimiter);
+  if (managedConnectorRootPath) env.PATH = [...managedConnectorDirectories(managedConnectorRootPath), env.PATH ?? ""].join(delimiter);
   return env;
 }
 
@@ -93,21 +103,42 @@ export async function resolveJunieWindowsBuild(directory: string): Promise<Execu
   return null;
 }
 
+async function resolveNpmLauncher(provider: ProviderAdapter, directory: string): Promise<Executable | null> {
+  // Use the npm package's entry point without interpreting the command shim. Packages ship either
+  // a native executable or a JS launcher that needs node.
+  for (const parts of provider.npmLaunchers) {
+    const launcher = join(directory, "node_modules", ...parts);
+    if (!(await isFile(launcher))) continue;
+    if (/\.exe$/i.test(launcher)) return { file: launcher, args: [] };
+    for (const nodeDirectory of [directory, ...pathDirectories(), ...(provider.installDirectories ?? []).filter(isAbsolute)]) {
+      const node = join(nodeDirectory, "node.exe");
+      if (await isFile(node)) return { file: node, args: [launcher] };
+    }
+  }
+  return null;
+}
+
 export async function resolveExecutable(provider: ProviderAdapter, managedOpenCode?: string): Promise<Executable | null> {
   const override = process.env[provider.override];
   if (override) {
-    const native = !WINDOWS || /\.exe$/i.test(override);
-    if (native && isAbsolute(override) && await isFile(override, true)) {
-      return { file: override, args: [] };
+    if (!isAbsolute(override) || !(await isFile(override, true))) {
+      throw new Error(`${provider.override} must point to an absolute executable path.`);
     }
-    throw new Error(`${provider.override} must point to an absolute executable path.`);
+    if (!WINDOWS || /\.exe$/i.test(override)) return { file: override, args: [] };
+    // A Windows npm shim is a .cmd or .bat file. Run its package entry through node instead.
+    if (/\.(cmd|bat)$/i.test(override)) {
+      const launcher = await resolveNpmLauncher(provider, dirname(override));
+      if (launcher) return launcher;
+      throw new Error(`${provider.override} points to a command shim. Set it to the native .exe, or install the package so its Node entry can be found.`);
+    }
+    throw new Error(`${provider.override} must point to an absolute executable path (.exe on Windows).`);
   }
 
   if (provider.id === "opencode" && managedOpenCode && await isFile(managedOpenCode, true)) {
     return { file: managedOpenCode, args: [] };
   }
-  if (managedConnectorRoot) {
-    const managed = await resolveManagedConnectorExecutable(managedConnectorRoot, provider);
+  if (managedConnectorRootPath) {
+    const managed = await resolveManagedConnectorExecutable(managedConnectorRootPath, provider);
     if (managed) return { file: managed.file, args: [...managed.args] };
   }
   if (WINDOWS && provider.id === "junie") {
@@ -121,18 +152,9 @@ export async function resolveExecutable(provider: ProviderAdapter, managedOpenCo
     const file = join(directory, WINDOWS ? `${name}.exe` : name);
     if (await isFile(file, true)) return { file, args: [] };
 
-    if (WINDOWS && await isFile(join(directory, `${name}.cmd`))) {
-      // Use the npm package's entry point without interpreting the command shim.
-      // Packages ship either a native executable or a JS launcher that needs node.
-      for (const parts of provider.npmLaunchers) {
-        const launcher = join(directory, "node_modules", ...parts);
-        if (!(await isFile(launcher))) continue;
-        if (/\.exe$/i.test(launcher)) return { file: launcher, args: [] };
-        for (const nodeDirectory of [directory, ...directories]) {
-          const node = join(nodeDirectory, "node.exe");
-          if (await isFile(node)) return { file: node, args: [launcher] };
-        }
-      }
+    if (WINDOWS && (await isFile(join(directory, `${name}.cmd`)) || await isFile(join(directory, `${name}.bat`)))) {
+      const launcher = await resolveNpmLauncher(provider, directory);
+      if (launcher) return launcher;
     }
   }
   return null;

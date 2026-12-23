@@ -4,15 +4,30 @@ const { readFile, mkdtemp, writeFile } = require("node:fs/promises");
 const { join, resolve } = require("node:path");
 const { tmpdir } = require("node:os");
 const assert = require("node:assert/strict");
+const { build } = require("esbuild");
+
+// The app is one bundle, so this check bundles the real controls with an entry of its own.
+const entry = `
+  import { flushSync } from "react-dom";
+  import { createRoot } from "react-dom/client";
+  import { SmartControls } from "./smart/SmartControls.js";
+  window.showControls = (run) => flushSync(() => createRoot(document.getElementById("root")).render(<SmartControls run={run} busy={false} />));
+`;
 
 protocol.registerSchemesAsPrivileged([{ scheme: "honeycomb", privileges: { standard: true, secure: true, supportFetchAPI: true } }]);
 const root = resolve(__dirname, "../dist");
 const errors = [];
 app.whenReady().then(async () => {
+  const bundle = await build({
+    stdin: { contents: entry, loader: "tsx", resolveDir: resolve(__dirname, "../src/renderer") },
+    bundle: true, write: false, format: "esm", target: "chrome140", jsx: "automatic",
+    define: { "process.env.NODE_ENV": JSON.stringify("production") },
+  });
   app.setPath("userData", await mkdtemp(join(tmpdir(), "honeycomb-picker-smoke-")));
   protocol.handle("honeycomb", async (request) => {
     const path = new URL(request.url).pathname;
     if (path === "/app.js") return new Response("", { headers: { "Content-Type": "text/javascript" } });
+    if (path === "/picker.js") return new Response(bundle.outputFiles[0].contents, { headers: { "Content-Type": "text/javascript" } });
     const relative = path === "/" ? "renderer/index.html" : path.startsWith("/shared/") ? path.slice(1) : `renderer${path}`;
     const file = resolve(root, relative);
     if (!file.startsWith(root + require("node:path").sep)) return new Response("", { status: 403 });
@@ -27,10 +42,9 @@ app.whenReady().then(async () => {
   window.webContents.on("console-message", (event) => { if (event.level === "error") errors.push(event.message); });
   await window.loadURL("honeycomb://app/");
   const result = await window.webContents.executeJavaScript(`(async () => {
-    const { createSmartUi } = await import("honeycomb://app/smart.js");
     const calls = [];
-    const api = { onFreebuffTerminal() {}, async selectSmartWorker(value) { calls.push(value); } };
-    const ui = createSmartUi(api, { connectors: () => [], runs: () => [], workflows: () => [] });
+    window.honeycomb = { onFreebuffTerminal() {}, async selectSmartWorker(value) { calls.push(value); } };
+    await import("honeycomb://app/picker.js");
     const quota = { connector: "codex", status: "available", windows: [{ id: "codex:primary", label: "Shared account quota", remaining: 76, unit: "percent" }] };
     const choice = (connector, model, self = false) => ({ connector, model, self, effort: "", reason: "Test", available: true, quota: connector === "codex" ? quota : undefined });
     const run = { id: "smoke", revision: 7, status: "waiting", smart: {
@@ -39,13 +53,14 @@ app.whenReady().then(async () => {
       workerOptions: [choice("codex", "model-a", true), choice("codex", "model-b"), choice("codex", "model-c"),
         choice("opencode", "opencode/a"), choice("opencode", "opencode/b"), choice("opencode", "ollama/local")]
     }};
-    const controls = ui.controls(run, () => {}, false);
-    document.querySelector(".chat-pane").replaceChildren(controls);
+    window.showControls(run);
+    const controls = document.querySelector(".gate-controls");
     const cards = [...controls.querySelectorAll(".smart-provider-choice")];
     const codex = cards[0];
     const models = codex.querySelector("select");
     models.value = "model-b";
-    models.dispatchEvent(new Event("change"));
+    models.dispatchEvent(new Event("change", { bubbles: true }));
+    await new Promise((done) => setTimeout(done, 50));
     codex.querySelector("button").click();
     await Promise.resolve();
     return { cards: cards.length, codexModels: models.options.length, quotaCopies: (controls.textContent.match(/76%/g) || []).length,

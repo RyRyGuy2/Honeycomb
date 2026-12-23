@@ -1,7 +1,10 @@
+import type { AccountStatus, AppInfo, BackupStatus, LegalDocument, UpdateStatus } from "./app-info.js";
+import type { RoutingPolicy } from "./routing-policy.js";
+
 export const CLI_PROVIDER_IDS = ["codex", "opencode", "claude", "antigravity", "github-copilot", "freecode", "kilo", "kiro", "codebuddy", "junie", "cline", "darce", "cursor", "devin", "vibe", "omi", "alysis", "clixad", "hermes", "nous"] as const;
 export type CliProviderId = typeof CLI_PROVIDER_IDS[number];
 export type ChatProfileId = `chat:${string}`;
-export type ProviderId = CliProviderId | ChatProfileId | "windows-copilot" | "copilot-web";
+export type ProviderId = CliProviderId | ChatProfileId;
 export type WorkspaceMode = "code" | "chat";
 export type ConnectorStatus = "checking" | "detected" | "missing" | "unavailable";
 
@@ -47,6 +50,21 @@ export interface Connector {
   downloadAvailable?: boolean;
   chatOnly?: boolean;
   editOnly?: boolean;
+  hidden?: boolean;
+  /** Set only when the CLI reports its sign-in. A missing value means unknown, not signed out. */
+  signedIn?: boolean;
+}
+
+export type ConnectorTestStatus = "passed" | "failed" | "skipped";
+
+export interface ConnectorTestResult {
+  id: ProviderId;
+  name: string;
+  status: ConnectorTestStatus;
+  mode?: "chat" | "review" | "edit";
+  durationMs?: number;
+  message?: string;
+  reply?: string;
 }
 
 export type ChatPresetId = "ollama" | "freellmapi" | "lm-studio" | "openrouter" | "gemini" | "llama-cpp" | "vllm" | "custom";
@@ -73,7 +91,9 @@ export interface SaveChatProfile {
 export interface ModelCatalog {
   freeOnly?: boolean;
   models: Array<{ id: string; name: string; available: boolean; online: boolean; efforts?: string[]; defaultEffort?: string;
-    price?: { input: number; output: number } }>;
+    price?: { input: number; output: number };
+    /** Automatic routing leaves this model alone unless the user names or picks it. */
+    manualOnly?: boolean }>;
   selected: string;
   defaultEfforts?: string[];
   localError?: string;
@@ -88,6 +108,67 @@ export interface ModelSelection {
 export interface ProjectFolder {
   name: string;
   path: string;
+}
+
+export type DocumentNodeType = "folder" | "document";
+
+export interface DocumentFolder {
+  type: "folder";
+  name: string;
+  /** Absolute path under the project's Documents folder. */
+  path: string;
+  children: DocumentNode[];
+  overviewMissing?: boolean;
+  overviewStale?: boolean;
+}
+
+export interface DocumentFile {
+  type: "document";
+  name: string;
+  path: string;
+  size: number;
+  mtimeMs: number;
+}
+
+export type DocumentNode = DocumentFolder | DocumentFile;
+
+export interface DocumentContent {
+  path: string;
+  value: string;
+  mtimeMs: number;
+  dirty: boolean;
+}
+
+export interface ProposedDocumentChange {
+  changeId: string;
+  documentPath: string;
+  baseValue: string;
+  proposedValue: string;
+  diff?: string;
+  at: string;
+}
+
+export interface SearchResult {
+  path: string;
+  name: string;
+  snippet: string;
+}
+
+export interface DocumentChatTurn {
+  role: "user" | "provider";
+  text: string;
+  at: string;
+}
+
+export interface DocumentChatReply {
+  text: string;
+  proposedChange?: ProposedDocumentChange;
+}
+
+export interface DocumentChangeEvent {
+  projectPath: string;
+  path: string;
+  reason: "saved" | "applied" | "undo";
 }
 
 export interface RunUsage {
@@ -180,6 +261,8 @@ export type RunEvent = RunEventData & {
 export interface ConversationContextSummary {
   includedTurns: number;
   omittedTurns: number;
+  /** True when the CLI resumed its own saved session instead of receiving a transcript. */
+  resumed?: true;
   shortenedTurns: number;
 }
 
@@ -197,15 +280,16 @@ export interface Run {
   turnIndex?: number;
   context?: ConversationContextSummary;
   freebuffContext?: FreebuffContext;
+  /** The CLI session this turn used and the folder it is tied to, so the next turn can resume it. */
+  session?: { id: string; cwd: string };
   providerId: ProviderId;
   providerName: string;
-  copilotThread?: string;
-  copilotWebThread?: string;
-  copilotHandoff?: "prompt" | "reply";
   folder?: ProjectFolder;
   mode?: WorkspaceMode;
   /** True when this turn was asked to edit inside an isolated Git worktree. */
   edit?: boolean;
+  /** True for a connector smoke test shown as a chat and kept out of saved history. */
+  connectorTest?: true;
   worktree?: RunWorktree;
   diff?: RunDiff;
   /** The workflow run that started this turn, when it came from a workflow step. */
@@ -242,6 +326,8 @@ export interface StartRunRequest {
   model?: string;
   /** Request an edit in a dedicated Git worktree instead of a read-only review. */
   edit?: boolean;
+  /** Start a visible connector smoke test. It uses a short prompt and no worktree. */
+  connectorTest?: true;
   /** Workflow steps run in an existing worktree instead of creating one. */
   worktreeId?: string;
   /** Set for turns started by a workflow step. */
@@ -258,7 +344,8 @@ export interface StartRunRequest {
 
 export interface ResumeCheckpointRequest {
   checkpointId: string;
-  providerId: CliProviderId;
+  /** Required for a standalone checkpoint; ignored for a continuous job checkpoint. */
+  providerId?: CliProviderId;
   model: string;
   effort: string;
   brief: string;
@@ -390,10 +477,71 @@ export interface SmartDelegation {
   connector?: SmartConnector;
   effort: string;
   reason: string;
-  inputs: string[];
+    inputs: string[];
   finishWithReply?: boolean;
+  /** Milestone this task serves in a continuous job. */
+  milestone?: string;
 }
 
+export type ContinuousJobStatus = "active" | "paused" | "interrupted" | "completed" | "blocked" | "budget-exhausted";
+export type ContinuousMilestoneState = "pending" | "active" | "implemented" | "completed" | "blocked";
+
+export interface ContinuousMilestone {
+  id: string;
+  title: string;
+  acceptance: string;
+  state: ContinuousMilestoneState;
+  /** Worker attempts spent on this milestone. */
+  attempts: number;
+  /** Bounded summaries from dispatched workers, including review evidence. */
+  evidence: string;
+  /** Step ids dispatched for this milestone. */
+  tasks: string[];
+  completedAt?: string;
+}
+
+export interface ContinuousBudget {
+  maxWorkerAttempts?: number;
+  maxElapsedMs?: number;
+  maxUsd?: number;
+  maxTokens?: number;
+  maxConsecutiveFailures?: number;
+}
+
+/** The owner's explicit opt-in to continuous operation for one Smart job. */
+export interface ContinuousRunRequest {
+  acceptance: string;
+  milestones?: Array<{ title: string; acceptance?: string }>;
+  budget?: ContinuousBudget;
+}
+
+export interface ContinuousJob {
+  version: 1;
+  status: ContinuousJobStatus;
+  goal: string;
+  acceptance: string;
+  milestones: ContinuousMilestone[];
+  budget: ContinuousBudget;
+  attempts: number;
+  consecutiveFailures: number;
+  /** Times the coordinator tried to finish while milestones were still open. */
+  prematureFinishes: number;
+  /** Times the same task was dispatched without a milestone transition. */
+  repeatedTasks: number;
+  lastTaskSignature?: string;
+  /** Active work time, excluding owner waits, so a restart does not consume the budget. */
+  elapsedMs: number;
+  clockStartedAt?: string;
+  usage?: RunUsage;
+  unknownCost: boolean;
+  unknownTokens: boolean;
+  waitingReason?: string;
+  stopReason?: string;
+  blockers: Array<{ at: string; reason: string }>;
+  startedAt: string;
+  updatedAt: string;
+  handoff?: { revision: number; baseCommit?: string; files: string[]; testEvidence: string; remaining: string[]; decisions: string[] };
+}
 
 export interface SmartSettings {
   agentControl: 0 | 1 | 2;
@@ -404,6 +552,8 @@ export interface SmartSettings {
   allowOverage: boolean;
   usageBudgets?: UsageBudget[];
   workerTimeoutMs?: number;
+  /** The owner's saved route order. Absent until a policy is saved, so Smart keeps its legacy ranking. */
+  routingPolicy?: RoutingPolicy;
 }
 
 export interface UsageBudget {
@@ -433,6 +583,8 @@ export interface SmartRunRequest {
   sourceWorkflowId?: string;
   access: "chat" | "review" | "edit";
   orchestrator: SmartOrchestrator;
+  /** Present only when the owner explicitly starts a continuous job. */
+  continuous?: ContinuousRunRequest;
 }
 
 export interface SmartOrchestrator {
@@ -465,6 +617,7 @@ export interface SmartRunState {
   blockedRoutes?: string[];
   answer?: string;
   messages?: Array<{ text: string; sentAt: string }>;
+  continuous?: ContinuousJob;
   pending?: { kind: "question"; question: string } | { kind: "freebuff"; stepId: string; prompt: string; finishWithReply?: boolean };
 }
 
@@ -566,12 +719,21 @@ export type GraphChange =
   | { type: "execution"; execution: import("./agent-graph.js").GraphExecution }
   | { type: "definitions" };
 
+/** The run scheduler's admission state, so a composer can explain why sending waits. */
+export interface RunCapacity {
+  /** Turns that are running or stopping. */
+  active: number;
+  /** Turns the owner's limit admits at once across chats, graph agents and workflows. */
+  limit: number;
+}
+
 export interface AppState {
   folder: ProjectFolder | undefined;
   projects: ProjectFolder[];
   runs: Run[];
   mode?: WorkspaceMode;
   worktrees?: WorktreeRecord[];
+  capacity?: RunCapacity;
 }
 
 export interface SidebarMenuRequest {
@@ -594,15 +756,39 @@ export interface IpcCalls {
   "copy-freebuff-model": () => void;
   "copy-freebuff-export": () => void;
   state: () => AppState;
+  "run-capacity": () => RunCapacity;
   "factory-reset": () => boolean;
+  "app-info": () => AppInfo;
+  "check-updates": (manual: boolean) => UpdateStatus;
+  "set-update-checks": (automatic: boolean) => UpdateStatus;
+  "open-release-page": () => void;
+  "dismiss-welcome": () => void;
+  "accept-terms": () => void;
+  "sign-in": () => AccountStatus;
+  "cancel-sign-in": () => void;
+  "skip-sign-in": () => AccountStatus;
+  "sign-out": () => AccountStatus;
+  "backup-status": () => BackupStatus;
+  /** Returns nothing when the folder dialog is cancelled. */
+  "enable-backups": (passphrase: string) => BackupStatus | undefined;
+  "back-up-now": () => BackupStatus;
+  "disable-backups": () => BackupStatus;
+  "restore-backup": (passphrase: string) => boolean;
+  "export-data": () => boolean;
+  "legal-document": (name: LegalDocument) => string;
+  "copy-diagnostics": () => void;
+  "open-data-folder": () => void;
+  "report-problem": () => void;
+  "report-error": (error: { message: string; stack?: string }) => void;
+  "reload-window": () => void;
   "inspect-providers": () => Connector[];
   "chat-profiles": () => ChatProfile[];
   "save-chat-profile": (profile: SaveChatProfile) => ChatProfile;
   "remove-chat-profile": (id: ChatProfileId) => void;
+  "remove-connector": (id: CliProviderId) => void;
+  "restore-connector": (id: CliProviderId) => void;
   "test-chat-profile": (selection: { id: ChatProfileId; model: string }) => void;
-  "copilot-handoff": (runId: string) => void;
-  "copilot-reply": (request: { runId: string; text: string }) => void;
-  "sign-in-copilot-web": () => void;
+  "test-connectors": () => ConnectorTestResult[];
   "install-opencode": () => void;
   "list-models": (providerId: ProviderId) => ModelCatalog;
   "list-opencode-efforts": (model: string) => string[];
@@ -633,10 +819,12 @@ export interface IpcCalls {
   "save-agent-graph-layout": (request: { layout: import("./agent-graph.js").GraphLayout; expectedRevision: number }) => import("./agent-graph.js").StoredGraph<import("./agent-graph.js").GraphLayout>;
   "delete-agent-graph": (request: { id: string; expectedRevision: number }) => boolean;
   "migrate-agent-graphs": () => import("./agent-graph.js").GraphMigrationReport;
+  "graph-templates": () => import("./agent-graph.js").GraphDefinition[];
   "read-workflow-graph-layout": (scope: import("./workflow-graph.js").WorkflowGraphScope) => import("./agent-graph.js").StoredGraph<import("./agent-graph.js").GraphLayout> | undefined;
   "save-workflow-graph-layout": (request: { scope: import("./workflow-graph.js").WorkflowGraphScope; layout: import("./workflow-graph.js").WorkflowGraphLayout; expectedRevision: number }) => import("./agent-graph.js").StoredGraph<import("./agent-graph.js").GraphLayout>;
   "list-graph-executions": () => { executions: import("./agent-graph.js").StoredGraph<import("./agent-graph.js").GraphExecution>[]; issues: Array<{ file: string; error: string }> };
   "read-graph-execution": (id: string) => import("./agent-graph.js").StoredGraph<import("./agent-graph.js").GraphExecution> | undefined;
+  "delete-graph-execution": (request: { executionId: string }) => boolean;
   "start-graph-execution": (request: import("./agent-graph.js").StartGraphExecutionRequest) => import("./agent-graph.js").GraphExecution;
   "stop-graph-execution": (request: { executionId: string }) => void;
   "retry-graph-agent": (request: { executionId: string; agentId: string }) => import("./agent-graph.js").GraphExecution;
@@ -656,6 +844,7 @@ export interface IpcCalls {
   "start-workflow": (id: string) => string;
   "run-workflow-command": (request: { argument: string; projectPath?: string }) => string;
   "stop-workflow": (runId: string) => void;
+  "continue-workflow": (request: { runId: string; providerId: WorkflowProviderId; model?: string; effort?: string }) => void;
   "workflow-decision": (request: WorkflowDecisionRequest) => void;
   "open-workflow-freebuff": (request: { runId: string; stepId: string }) => string;
   "copy-workflow-freebuff": (request: { runId: string; stepId: string }) => void;
@@ -669,6 +858,7 @@ export interface IpcCalls {
   "connector-quotas": (refresh: boolean) => ConnectorQuota[];
   "freebuff-usage-timer": (request: { runId: string; stepId?: string; active: boolean }) => void;
   "usage-history": (query: import("./usage-journal.js").HistoryQuery) => import("./usage-journal.js").DailyRollup[];
+  "usage-plan": () => string;
   "usage-export": (format: "json" | "csv") => boolean;
   "usage-import": () => { added: number; rejected: number } | undefined;
   "usage-record-manual": (request: ManualUsageObservation) => void;
@@ -685,6 +875,32 @@ export interface IpcCalls {
   "freebuff-terminal-input": (request: { id: string; data: string; enter: boolean }) => void;
   "resize-freebuff-terminal": (request: { id: string; cols: number; rows: number }) => void;
   "close-freebuff-terminal": (id: string) => void;
+  /** Canonical MCP/runtime state, read from the background runtime. */
+  "runtime-run": (runId?: string) => import("./runtime.js").RuntimeRunView | undefined;
+  "runtime-list": () => import("./runtime.js").RuntimeRunView[];
+  "runtime-cancel": (runId: string) => import("./runtime.js").RuntimeRunView | undefined;
+  "mcp-setup-status": () => import("./mcp-setup.js").McpSetupStatus;
+  "mcp-setup-codex": () => import("./mcp-setup.js").McpSetupStatus;
+  "copy-mcp-setup-command": () => void;
+  "mcp-setup-freebuff": () => import("./mcp-setup.js").McpSetupStatus;
+  "copy-mcp-freebuff-config": () => void;
+  "documents-list-tree": (projectPath: string) => DocumentNode[];
+  "documents-read-overview": (request: { projectPath: string; folderPath: string }) => DocumentContent;
+  "documents-read": (request: { projectPath: string; path: string }) => DocumentContent;
+  "documents-write": (request: { projectPath: string; path: string; value: string; expectMtimeMs?: number }) => DocumentContent;
+  "documents-create-folder": (request: { projectPath: string; parentPath: string; name: string }) => DocumentFolder;
+  "documents-create-document": (request: { projectPath: string; parentPath: string; name: string }) => DocumentFile;
+  "documents-rename": (request: { projectPath: string; path: string; newName: string }) => DocumentNode;
+  "documents-move": (request: { projectPath: string; path: string; targetParentPath: string }) => DocumentNode;
+  "documents-delete": (request: { projectPath: string; path: string }) => void;
+  "documents-refresh-overview": (request: { projectPath: string; folderPath: string }) => DocumentContent;
+  "documents-search": (request: { projectPath: string; query: string }) => SearchResult[];
+  "document-chat-send": (request: { projectPath: string; documentPath: string; providerId: string; message: string }) => DocumentChatReply;
+  "document-chat-apply": (request: { projectPath: string; documentPath: string; changeId: string }) => DocumentContent;
+  "document-chat-discard": (request: { projectPath: string; documentPath: string; changeId: string }) => void;
+  "document-chat-undo": (request: { projectPath: string; documentPath: string }) => DocumentContent;
+  "document-chat-history": (request: { projectPath: string; documentPath: string }) => DocumentChatTurn[];
+  "document-chat-pending": (request: { projectPath: string; documentPath: string }) => ProposedDocumentChange[];
 }
 
 type Invoke<Channel extends keyof IpcCalls> =
@@ -704,15 +920,38 @@ export interface HoneycombApi {
   copyFreebuffModel: Invoke<"copy-freebuff-model">;
   copyFreebuffExport: Invoke<"copy-freebuff-export">;
   getState: Invoke<"state">;
+  runCapacity: Invoke<"run-capacity">;
   factoryReset: Invoke<"factory-reset">;
+  appInfo: Invoke<"app-info">;
+  checkUpdates: Invoke<"check-updates">;
+  setUpdateChecks: Invoke<"set-update-checks">;
+  openReleasePage: Invoke<"open-release-page">;
+  dismissWelcome: Invoke<"dismiss-welcome">;
+  acceptTerms: Invoke<"accept-terms">;
+  signIn: Invoke<"sign-in">;
+  cancelSignIn: Invoke<"cancel-sign-in">;
+  skipSignIn: Invoke<"skip-sign-in">;
+  signOut: Invoke<"sign-out">;
+  backupStatus: Invoke<"backup-status">;
+  enableBackups: Invoke<"enable-backups">;
+  backUpNow: Invoke<"back-up-now">;
+  disableBackups: Invoke<"disable-backups">;
+  restoreBackup: Invoke<"restore-backup">;
+  exportData: Invoke<"export-data">;
+  legalDocument: Invoke<"legal-document">;
+  copyDiagnostics: Invoke<"copy-diagnostics">;
+  openDataFolder: Invoke<"open-data-folder">;
+  reportProblem: Invoke<"report-problem">;
+  reportError: Invoke<"report-error">;
+  reloadWindow: Invoke<"reload-window">;
   inspectProviders: Invoke<"inspect-providers">;
   chatProfiles: Invoke<"chat-profiles">;
   saveChatProfile: Invoke<"save-chat-profile">;
   removeChatProfile: Invoke<"remove-chat-profile">;
+  removeConnector: Invoke<"remove-connector">;
+  restoreConnector: Invoke<"restore-connector">;
   testChatProfile: Invoke<"test-chat-profile">;
-  copilotHandoff: Invoke<"copilot-handoff">;
-  copilotReply: Invoke<"copilot-reply">;
-  signInCopilotWeb: Invoke<"sign-in-copilot-web">;
+  testConnectors: Invoke<"test-connectors">;
   installOpenCode: Invoke<"install-opencode">;
   listModels: Invoke<"list-models">;
   listOpenCodeEfforts: Invoke<"list-opencode-efforts">;
@@ -745,10 +984,12 @@ export interface HoneycombApi {
   saveAgentGraphLayout: Invoke<"save-agent-graph-layout">;
   deleteAgentGraph: Invoke<"delete-agent-graph">;
   migrateAgentGraphs: Invoke<"migrate-agent-graphs">;
+  graphTemplates: Invoke<"graph-templates">;
   readWorkflowGraphLayout: Invoke<"read-workflow-graph-layout">;
   saveWorkflowGraphLayout: Invoke<"save-workflow-graph-layout">;
   listGraphExecutions: Invoke<"list-graph-executions">;
   readGraphExecution: Invoke<"read-graph-execution">;
+  deleteGraphExecution: Invoke<"delete-graph-execution">;
   startGraphExecution: Invoke<"start-graph-execution">;
   stopGraphExecution: Invoke<"stop-graph-execution">;
   retryGraphAgent: Invoke<"retry-graph-agent">;
@@ -768,6 +1009,7 @@ export interface HoneycombApi {
   startWorkflow: Invoke<"start-workflow">;
   runWorkflowCommand: Invoke<"run-workflow-command">;
   stopWorkflow: Invoke<"stop-workflow">;
+  continueWorkflow: Invoke<"continue-workflow">;
   decideWorkflow: Invoke<"workflow-decision">;
   openWorkflowFreebuff: Invoke<"open-workflow-freebuff">;
   copyWorkflowFreebuff: Invoke<"copy-workflow-freebuff">;
@@ -781,6 +1023,7 @@ export interface HoneycombApi {
   connectorQuotas: Invoke<"connector-quotas">;
   freebuffUsageTimer: Invoke<"freebuff-usage-timer">;
   usageHistory: Invoke<"usage-history">;
+  usagePlan: Invoke<"usage-plan">;
   exportUsage: Invoke<"usage-export">;
   importUsage: Invoke<"usage-import">;
   recordManualUsage: Invoke<"usage-record-manual">;
@@ -797,6 +1040,33 @@ export interface HoneycombApi {
   freebuffTerminalInput: Invoke<"freebuff-terminal-input">;
   resizeFreebuffTerminal: Invoke<"resize-freebuff-terminal">;
   closeFreebuffTerminal: Invoke<"close-freebuff-terminal">;
+  runtimeRun: Invoke<"runtime-run">;
+  runtimeList: Invoke<"runtime-list">;
+  runtimeCancel: Invoke<"runtime-cancel">;
+  mcpSetupStatus: Invoke<"mcp-setup-status">;
+  setupCodexMcp: Invoke<"mcp-setup-codex">;
+  copyMcpSetupCommand: Invoke<"copy-mcp-setup-command">;
+  setupFreebuffMcp: Invoke<"mcp-setup-freebuff">;
+  copyFreebuffMcpConfig: Invoke<"copy-mcp-freebuff-config">;
+  listDocumentTree: Invoke<"documents-list-tree">;
+  readDocumentOverview: Invoke<"documents-read-overview">;
+  readDocument: Invoke<"documents-read">;
+  writeDocument: Invoke<"documents-write">;
+  createDocumentFolder: Invoke<"documents-create-folder">;
+  createDocumentFile: Invoke<"documents-create-document">;
+  renameDocument: Invoke<"documents-rename">;
+  moveDocument: Invoke<"documents-move">;
+  deleteDocument: Invoke<"documents-delete">;
+  refreshDocumentOverview: Invoke<"documents-refresh-overview">;
+  searchDocuments: Invoke<"documents-search">;
+  sendDocumentChat: Invoke<"document-chat-send">;
+  applyDocumentChat: Invoke<"document-chat-apply">;
+  discardDocumentChat: Invoke<"document-chat-discard">;
+  undoDocumentChat: Invoke<"document-chat-undo">;
+  documentChatHistory: Invoke<"document-chat-history">;
+  documentChatPending: Invoke<"document-chat-pending">;
+  onDocumentChanged(callback: (event: DocumentChangeEvent) => void): () => void;
+  onRuntimeRun(callback: (event: { runId: string }) => void): () => void;
   onFreebuffTerminal(callback: (event: FreebuffTerminalEvent) => void): () => void;
   onRunChanged(callback: (run: Run) => void): () => void;
   onWorkflowChanged(callback: (change: WorkflowChange) => void): () => void;

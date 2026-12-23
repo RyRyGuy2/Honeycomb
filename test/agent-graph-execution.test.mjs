@@ -20,13 +20,18 @@ function definition(overrides = {}) {
 
 function graphStore(value) {
   const saves = [];
+  const removed = [];
   return {
-    saves,
+    saves, removed,
     async readGraph() { return { version: 1, revision: 3, data: value }; },
     async saveExecution(execution) {
       const parsed = validateGraphExecution(execution);
       saves.push(parsed);
       return { version: 1, revision: parsed.revision, data: parsed };
+    },
+    async removeExecution(id) {
+      removed.push(id);
+      return true;
     },
   };
 }
@@ -221,4 +226,76 @@ test("restored running graphs are interrupted and never started again", async ()
   assert.equal(record.status, "interrupted");
   assert.equal(record.agents[0].status, "cancelled");
   assert.equal(runs.starts.length, 1);
+});
+
+
+test("a graph's Code agents share one worktree so one review applies their changes", async () => {
+  const value = definition({
+    agents: [
+      agent("a", { providerId: "opencode", mode: "code", edit: true }),
+      agent("b", { providerId: "opencode", mode: "code", edit: true }),
+    ],
+    policies: { maxConcurrentAgents: 2, maxTasks: 100, maxMessages: 100, approveDelegations: false },
+  });
+  const worktree = { id: "worktree-shared", branch: "honeycomb/edit-shared", path: "/tmp/honeycomb-shared",
+    baseCommit: "0123456789abcdef0123", state: "active" };
+  const created = [];
+  const worktrees = {
+    async create(repository) {
+      created.push(repository);
+      return worktree;
+    },
+  };
+  const { graph, runs } = setup(value, { worktrees });
+  const execution = await graph.start({ graphId: "example", definitionRevision: 3, tasks: { a: "one", b: "two" },
+    folder: { name: "Example", path: "/tmp/example" } });
+  assert.deepEqual(created, ["/tmp/example"], "one worktree is created for the execution");
+  assert.equal(execution.worktree.id, "worktree-shared");
+  assert.ok(execution.events.some((event) => event.text.includes("share")), "the shared worktree is recorded");
+  await waitFor(() => runs.starts.length === 2, "both editing agents");
+  assert.equal(runs.starts[0].request.worktreeId, "worktree-shared");
+  assert.equal(runs.starts[0].request.edit, true);
+  assert.equal(runs.starts[1].request.worktreeId, "worktree-shared");
+  runs.finish(runs.starts[0].id, "completed", "first edit");
+  runs.finish(runs.starts[1].id, "completed", "second edit");
+  await waitFor(() => execution.status === "completed", "completion");
+});
+
+test("a chat-only graph creates no worktree", async () => {
+  const value = definition({ agents: [agent("a"), agent("b")] });
+  const created = [];
+  const { graph } = setup(value, { worktrees: { async create(repository) { created.push(repository); return undefined; } } });
+  const execution = await graph.start({ graphId: "example", definitionRevision: 3, tasks: { a: "one" },
+    folder: { name: "Example", path: "/tmp/example" } });
+  assert.deepEqual(created, []);
+  assert.equal(execution.worktree, undefined);
+  graph.stop({ executionId: execution.id });
+});
+
+test("a saved execution keeps a complete worktree and rejects a malformed one", () => {
+  const base = {
+    version: 1, id: "execution-1", graphId: "example", definition: definition(), definitionRevision: 3,
+    status: "running", startedAt: new Date().toISOString(), revision: 1,
+    agents: [], messages: [], approvals: [], events: [], usage: {},
+  };
+  assert.equal(validateGraphExecution(base).worktree, undefined);
+  const worktree = { id: "worktree-1", branch: "honeycomb/edit-1", path: "/tmp/edit-1", baseCommit: "abc1234", state: "active" };
+  assert.deepEqual(validateGraphExecution({ ...base, worktree }), { ...base, worktree });
+  assert.throws(() => validateGraphExecution({ ...base, worktree: { ...worktree, state: "gone" } }), /worktree state/);
+  assert.throws(() => validateGraphExecution({ ...base, worktree: { ...worktree, branch: "" } }), /Worktree branch/);
+});
+
+test("only a finished graph run can be deleted, and its record leaves the history", async () => {
+  const value = definition({ agents: [agent("a")] });
+  const { graph, store, runs } = setup(value);
+  const execution = await graph.start({ graphId: "example", definitionRevision: 3, tasks: { a: "one" } });
+  await waitFor(() => runs.starts.length === 1, "first agent");
+  await assert.rejects(graph.removeExecution({ executionId: execution.id }), /Stop this graph/);
+  assert.equal(graph.find(execution.id), execution, "a running execution is kept");
+  runs.finish(runs.starts[0].id, "completed", "done");
+  await waitFor(() => execution.status === "completed", "completion");
+  assert.equal(await graph.removeExecution({ executionId: execution.id }), true);
+  assert.equal(graph.find(execution.id), undefined);
+  assert.deepEqual(store.removed, [execution.id]);
+  await assert.rejects(graph.removeExecution({ executionId: "graph-run-missing" }), /no longer recorded/);
 });

@@ -14,8 +14,10 @@
   "main": "dist/main/index.js",
   "scripts": {
     "start": "npm run build && electron .",
-    "build": "tsc && node dist/build/copy-renderer-assets.js",
-    "typecheck": "tsc --noEmit",
+    "start:dev": "npm run build && electron . --profile=dev",
+    "start:staging": "npm run build && electron . --profile=staging",
+    "build": "tsc && tsc -p tsconfig.renderer.json && node dist/build/copy-renderer-assets.js",
+    "typecheck": "tsc --noEmit && tsc -p tsconfig.renderer.json",
     "test": "npm run build && node --test",
     "pack:win": "npm run build && electron-builder --win --x64 --dir --publish never",
     "dist:win": "npm run build && electron-builder --win --x64 --publish never"
@@ -25,14 +27,21 @@
   },
   "devDependencies": {
     "@types/node": "24.19.2",
+    "@types/react": "19.3.1",
+    "@types/react-dom": "19.3.0",
     "electron": "45.5.0",
     "electron-builder": "26.18.1",
+    "esbuild": "0.28.2",
     "typescript": "6.0.3"
   },
   "dependencies": {
+    "@modelcontextprotocol/sdk": "1.32.2",
     "@xterm/xterm": "5.5.0",
-    "extract-zip": "2.0.1",
     "markdown-it": "14.3.3",
-    "node-pty": "1.1.0"
+    "node-pty": "1.1.0",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
+    "yauzl": "3.4.0",
+    "zod": "4.6.7"
   }
 }

@@ -171,16 +171,53 @@ been inspected.
   worktree is not on this machine can be listed and exported, not resumed.
 - Parallel agent runs were verified with fake connectors only. No graph execution with
   two real agents was run, and the new Settings section was not inspected.
-- Graph Code agents still run one at a time: they have no shared worktree, so the run
-  service keeps them exclusive even when the limit is raised.
+- Graph Code agents now share one worktree per execution, verified with fake
+  connectors only. No live graph run with two real agents was made, at least one
+  connector's shared worktree was not exercised, and the new template, capability,
+  replay, outline and delete controls were not inspected in a running window.
+- Graph-native gates, bounded revisions and the cutover from the workflow editor are
+  not implemented, and historical workflow run records are not migrated.
 - Smart and workflow runs, and every plain chat or code run, keep the one-run default.
+
+## 6. Graph capability reporting, templates, one shared worktree and replay
+
+- `src/shared/graph-capabilities.ts` reports what each connector can do in
+  Honeycomb from the existing adapters, with a reason for every control the app
+  cannot offer. The agent inspector lists the limitations for the chosen connector
+  and a collapsible table of what it can and cannot do.
+- `builtinGraphs()` adds two schema-valid templates: a parallel review pair and a
+  serial plan/build/review loop. They are offered through the read-only
+  `graph-templates` channel and copied with a fresh id only when the owner adds
+  one, so a second add never overwrites a saved graph.
+- A graph execution creates one Honeycomb worktree for its Code agents and passes
+  its id in every Code agent's request, so one review applies every change.
+  Writers stay serialized by the existing worktree leases. Without a worktree
+  service the first editing run's worktree is adopted, and a chat-only graph
+  creates none.
+- A finished execution can be deleted from the inspector. Deleting a record never
+  stops work and never removes the worktree it used.
+- `src/shared/graph-replay.ts` reconstructs the events, messages, approvals and
+  attempts recorded up to a revision, and names the facts the history never stored
+  per revision. The inspector exposes it as a slider that never starts or re-sends
+  anything.
+- Graph agent turns no longer appear as chats, count as background work, or leave an
+  unread mark; the inspector's **Open Honeycomb conversation** action reaches them.
+- The inspector can duplicate an agent in a draft and lists every agent and
+  relationship in an outline for keyboard-only use, and a saved graph can be
+  deleted behind a confirmation.
+
+Verification: typecheck and tests were not run in the session that wrote this,
+because it had no shell. CI runs both on every push to `dev`. New tests:
+`test/graph-capabilities.test.mjs`, `test/graph-templates.test.mjs`,
+`test/graph-replay.test.mjs`, and additions to
+`test/agent-graph-execution.test.mjs` for the shared worktree, the chat-only
+graph and deleting only finished runs.
 
 ## Next slice
 
-Parallel Code agents in one graph: a graph Code agent has no leased worktree, so it
-waits for the running turns to finish. Give a graph execution one worktree, chosen
-explicitly, that its Code agents share through `worktreeId` in their requests; keep the
-existing write lease, review and apply flow, and verify it with the fake-provider
-harnesses before exposing it in the UI. Then run `npm run typecheck` and `npm test` for
-this slice and inspect the Settings section in a running window. Keep each milestone
-reviewed and merged separately.
+Graph-native gates: give an execution one explicit review decision that pauses
+the run before a dependent task starts, with a bounded revision count, so a graph
+can express the workflow's human gate without the legacy runner. Keep the existing
+delegation approval path intact, verify it with the fake-provider harnesses, and
+run `npm run typecheck` and `npm test` for this slice before exposing it in the UI.
+Keep each milestone reviewed and merged separately.

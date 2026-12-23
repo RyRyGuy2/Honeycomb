@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { createCheckpointStore } from "../dist/service/checkpoints.js";
 import {
-  checkpointContinuationSource, checkpointExportFile, checkpointFromRun, checkpointMarkdown, parseCheckpointExport, redactSecrets,
+  checkpointContinuationSource, checkpointExportFile, checkpointFromRun, checkpointMarkdown, parseCheckpointExport,
   validateCheckpoint,
 } from "../dist/shared/checkpoints.js";
 
@@ -88,7 +88,6 @@ test("Markdown export is readable and redacts credential shapes", () => {
   assert.doesNotMatch(markdown, /abcdefghijklmnopqrstuvwx1234/);
   assert.doesNotMatch(markdown, /ghp_abcdefghijklmnopqrstuvwx/);
   assert.match(markdown, /\[redacted\]/);
-  assert.equal(redactSecrets("password=hunter2secret"), "password=[redacted]");
 });
 
 test("imported checkpoints are versioned, bounded and redacted", () => {

@@ -10,13 +10,12 @@ test("the connector sidebar only includes connected and configured connectors", 
     { id: "codex", name: "Codex", status: "detected" },
     { id: "opencode", name: "OpenCode", status: "missing" },
     { id: "claude", name: "Claude Code", status: "checking" },
+    { id: "kilo", name: "Kilo Code", status: "detected", hidden: true },
     { id: "chat:local", name: "Local", status: "detected", chatOnly: true },
-    { id: "windows-copilot", name: "Microsoft Copilot for Windows", status: "missing", chatOnly: true },
-    { id: "copilot-web", name: "Copilot Web", status: "detected", chatOnly: true },
   ];
 
   assert.deepEqual(configuredConnectors(connectors).map((connector) => connector.id), [
-    "codex", "chat:local", "copilot-web",
+    "codex", "chat:local",
   ]);
 });
 
@@ -25,15 +24,14 @@ test("the Chats connector dropdown only includes connected connectors for the cu
     { id: "codex", name: "Codex", status: "detected" },
     { id: "opencode", name: "OpenCode", status: "missing" },
     { id: "claude", name: "Claude Code", status: "checking" },
+    { id: "kilo", name: "Kilo Code", status: "detected", hidden: true },
     { id: "chat:local", name: "Local", status: "detected", chatOnly: true },
-    { id: "windows-copilot", name: "Microsoft Copilot for Windows", status: "missing", chatOnly: true },
-    { id: "copilot-web", name: "Copilot Web", status: "detected", chatOnly: true },
   ];
 
   assert.deepEqual(composerConnectors(connectors, { mode: "code", smart: false }).map(({ id }) => id), ["codex"]);
   assert.deepEqual(composerConnectors(connectors, { mode: "code", smart: true }).map(({ id }) => id), ["codex"]);
   assert.deepEqual(composerConnectors(connectors, { mode: "chat", smart: false }).map(({ id }) => id), [
-    "codex", "chat:local", "copilot-web",
+    "codex", "chat:local",
   ]);
   assert.deepEqual(composerConnectors(connectors, { mode: "chat", smart: true }).map(({ id }) => id), ["codex"]);
 });
@@ -58,6 +56,40 @@ test("Antigravity passes prompts through JSON stdin and reports its result and u
     { type: "usage", inputTokens: 10, outputTokens: 2, cachedTokens: 4 },
     { type: "message", id: "antigravity", text: "Antigravity reply" },
   ]);
+});
+
+test("Antigravity streams answer fragments and uses the final response as authoritative", async () => {
+  const provider = providers.get("antigravity");
+  const events = [];
+  const script = `
+    process.stdin.resume();
+    process.stdin.on("end", () => {
+      for (const text_delta of ["Hello", " ", "world\\n"]) {
+        console.log(JSON.stringify({ event: "step_update", step_update: { step_type: "agent_response", text_delta } }));
+      }
+      console.log(JSON.stringify({ event: "result", result: { status: "SUCCESS", response: "Hello world\\n" } }));
+    });
+  `;
+  await streamHeadlessCli(provider, { file: process.execPath, args: ["-e", script, "--"], env: process.env, timeoutMs: 5000 },
+    "Hello", undefined, "chat", (event) => events.push(event));
+  assert.deepEqual(events.filter((event) => event.type === "delta").map((event) => event.text), ["Hello", " ", "world\n"]);
+  assert.equal(events.at(-1).text, "Hello world\n");
+});
+
+test("Antigravity keeps a partial response visible and fails if the final response is empty", async () => {
+  const provider = providers.get("antigravity");
+  const events = [];
+  const script = `
+    process.stdin.resume();
+    process.stdin.on("end", () => {
+      console.log(JSON.stringify({ event: "step_update", step_update: { step_type: "agent_response", text_delta: "Checking..." } }));
+      console.log(JSON.stringify({ event: "result", result: { status: "SUCCESS", response: "" } }));
+    });
+  `;
+  await assert.rejects(streamHeadlessCli(provider, { file: process.execPath, args: ["-e", script, "--"], env: process.env, timeoutMs: 5000 },
+    "Hello", undefined, "review", (event) => events.push(event)), /no final reply.*may be incomplete/);
+  assert.equal(events[0].text, "Checking...");
+  assert.equal(events.some((event) => event.type === "message"), false);
 });
 
 test("GitHub Copilot sends a review prompt over stdin with read tools and reports authentication failures", async () => {

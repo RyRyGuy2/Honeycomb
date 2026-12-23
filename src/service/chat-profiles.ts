@@ -27,6 +27,14 @@ export function parseChatBaseUrl(value: unknown) {
   return url.href.replace(/\/+$/, "");
 }
 
+/** True for this computer and for addresses that only exist on a private network. */
+function isPrivateHost(hostname: string) {
+  const host = hostname.replace(/^\[|\]$/g, "").toLowerCase();
+  return host === "localhost" || /\.(?:localhost|local|lan|internal)$/.test(host) || /^[^.:]+$/.test(host) ||
+    /^(?:127|10)\.\d+\.\d+\.\d+$/.test(host) || /^192\.168\.\d+\.\d+$/.test(host) || /^172\.(?:1[6-9]|2\d|3[01])\.\d+\.\d+$/.test(host) ||
+    host === "::1" || /^f[cd][0-9a-f]{2}:/.test(host);
+}
+
 function publicProfile({ encryptedKey, ...profile }: StoredProfile): ChatProfile {
   return { ...profile, hasApiKey: Boolean(encryptedKey) };
 }
@@ -101,6 +109,10 @@ export function createChatProfileStore(filename: () => string, secrets: { encryp
           throw new Error("Enter a connection name of up to 100 characters.");
         }
         const baseUrl = parseChatBaseUrl(rawUrl);
+        // Connections saved before this rule still load, so an old one keeps working until it is edited.
+        if (baseUrl.startsWith("http:") && !isPrivateHost(new URL(baseUrl).hostname)) {
+          throw new Error("Use an HTTPS address. Plain HTTP would send your messages and API key unencrypted over the internet.");
+        }
         const manualModel = parseChatModel(rawModel ?? "");
         if (apiKey !== undefined && (typeof apiKey !== "string" || apiKey.length > 8192 || /[^\x21-\x7e]/.test(apiKey))) {
           throw new Error("Enter a valid API key.");

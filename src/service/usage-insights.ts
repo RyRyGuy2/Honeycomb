@@ -1,7 +1,7 @@
 import type { ConnectorQuota, LearningCard, QuotaWindow } from "../shared/contracts.js";
 import { estimateCapacity, learnedRemaining } from "../shared/capacity-learning.js";
 import { scheduleFor, trainingWindow } from "../shared/quota-registry.js";
-import { periodContaining } from "../shared/reset-rules.js";
+import { computeReset, periodContaining } from "../shared/reset-rules.js";
 import {
   currentGeneration, learningSamples, periodUsage, selectionId,
 } from "../shared/usage-journal.js";
@@ -38,6 +38,8 @@ function learningCards(index: JournalIndex, connector: string, now: number): Lea
     const samples = learningSamples(index, { poolId, rule: window.rule, windowId: window.id, now });
     const selection = index.selections.get(selectionId(poolId, period.id));
     const today = index.usage.filter((event) => event.poolId === poolId && event.at >= period.start && event.at < period.end);
+    const poolRuns = [...index.runs.values()].filter((run) => run.poolId === poolId && run.at >= period.start && run.at < period.end);
+    const mixedModels = selection?.mixed === true || new Set([...today.map((event) => event.model), ...poolRuns.map((run) => run.model)]).size > 1;
     const models = new Set<string>([...samples.map((sample) => sample.model), ...today.map((event) => event.model), ...knownModels(poolId)]);
     for (const model of models) {
       if (!model) continue;
@@ -53,10 +55,10 @@ function learningCards(index: JournalIndex, connector: string, now: number): Lea
       }
       cards.push({
         poolId, model, state: estimate.state, samples: estimate.count, meanTokens: estimate.mean, minTokens: estimate.min, maxTokens: estimate.max,
-        consumedTokens: usage.tokens, percentRemaining: remaining.percent, conservativePercent: remaining.conservativePercent,
+        consumedTokens: usage.tokens, percentRemaining: mixedModels ? null : remaining.percent, conservativePercent: mixedModels ? null : remaining.conservativePercent,
         exceeded: remaining.exceeded, incompleteUsage, lowerBounds: estimate.lowerBoundCount,
         exclusions: [...reasons].map(([reason, count]) => ({ reason, count })),
-        selectedModel: selection?.model, mixedModels: selection?.mixed === true || new Set(usage.models).size > 1,
+        selectedModel: selection?.model, mixedModels,
         periodEndsAt: period.end, sampleIds: estimate.sampleIds,
       });
     }
@@ -79,15 +81,20 @@ function compact(value: number) {
   return value >= 1_000_000 ? `${(value / 1_000_000).toFixed(2).replace(/\.?0+$/, "")}M` : value >= 1_000 ? `${Math.round(value / 1_000)}K` : String(Math.round(value));
 }
 
-function manualWindows(index: JournalIndex, connector: string, now: number): QuotaWindow[] {
+function manualReadings(index: JournalIndex, connector: string, now: number): ObservationRecord[] {
   const latest = new Map<string, ObservationRecord>();
   for (const record of index.observations) {
-    if (record.source === "manual" && record.connector === connector) latest.set(record.windowId, record);
+    if (record.source === "manual" && record.connector === connector) latest.set(`${record.poolId}:${record.model ?? ""}:${record.windowId}`, record);
   }
-  return [...latest.values()].flatMap((record): QuotaWindow[] => {
-    if (record.remainingPercent === undefined || now - record.at > MANUAL_MAX_AGE_MS || (record.resetAt !== undefined && record.resetAt <= now)) return [];
+  return [...latest.values()].filter((record) => now - record.at <= MANUAL_MAX_AGE_MS);
+}
+
+function manualWindows(index: JournalIndex, connector: string, now: number): QuotaWindow[] {
+  return manualReadings(index, connector, now).flatMap((record): QuotaWindow[] => {
+    if (record.remainingPercent === undefined || (record.resetAt !== undefined && record.resetAt <= now)) return [];
     return [{
-      id: `manual:${record.windowId}`, label: record.label, remaining: record.remainingPercent, unit: "percent", resetsAt: record.resetAt,
+      id: `manual:${record.poolId}:${record.model ?? ""}:${record.windowId}`, label: record.label, remaining: record.remainingPercent, unit: "percent", resetsAt: record.resetAt,
+      provider: connector === "opencode" ? record.accountId.slice("opencode:".length) : undefined,
       models: record.model ? [record.model] : undefined, source: "manual", advisory: true,
       detail: `Entered ${new Date(record.at).toISOString()}${record.note ? `: ${record.note}` : ""}`,
     }];
@@ -104,8 +111,13 @@ export function decorateQuota(quota: ConnectorQuota, index: JournalIndex, now: n
     if (window.source === "estimated" && !window.id.startsWith("observed:")) window.advisory = true;
   }
   const windows = [...quota.windows, ...added];
+  const manualSchedule = manualReadings(index, quota.connector, now).flatMap((record) => record.resetAt === undefined ? [] : [{
+    id: `manual-reset:${record.id}`, pool: record.poolId, label: `${record.label} (manual)`, confidence: "account-specific" as const,
+    ...computeReset({ kind: "provider", resetAt: record.resetAt, observedAt: record.at }, { now }), evidence: [],
+    note: `Reset entered ${new Date(record.at).toISOString()}; not provider-confirmed.`,
+  }]);
   return {
-    ...quota, windows, learning, schedule: scheduleFor(quota.connector, now, { reportedWindowIds: reported }),
+    ...quota, windows, learning, schedule: [...scheduleFor(quota.connector, now, { reportedWindowIds: reported }), ...manualSchedule],
     status: quota.status === "unavailable" && added.length ? "available" : quota.status,
     checkedAt: quota.checkedAt ?? (added.length ? now : undefined),
   };

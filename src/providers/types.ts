@@ -12,7 +12,7 @@ interface ProviderCommand {
 
 export type ProviderUsageEvent = { type: "usage" } & Partial<Record<keyof RunUsage, unknown>>;
 
-export type ProviderEvent = ProviderUsageEvent | { type: "message" | "tool_call" | "tool_result"; text: unknown };
+export type ProviderEvent = ProviderUsageEvent | { type: "delta" | "message" | "tool_call" | "tool_result"; text: unknown };
 
 interface ProviderUpdate {
   completed?: boolean;
@@ -49,4 +49,6 @@ export interface ProviderAdapter {
   decode(event: Record<string, unknown>): ProviderUpdate | undefined;
   diagnoseStderr?(stderr: string): string | undefined;
   diagnoseOutput?(stdout: string): string | undefined;
+  /** Removes terminal chrome from a plain-text reply before Honeycomb shows it. */
+  cleanOutput?(stdout: string): string;
 }

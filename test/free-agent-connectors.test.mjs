@@ -115,10 +115,13 @@ test("Cline refuses read-only runs and surfaces its final result and errors", as
   assert.throws(() => validateWorkflow({ id: "test", name: "Review", steps: [
     { id: "review", kind: "agent", title: "Review", providerId: "cline", mode: "code", edit: false, prompt: "Review" },
   ] }), /editing-only connector/);
+  const command = cline.command("Task", undefined, undefined, "edit");
+  assert.ok(command.args.at(-1).includes("Task"));
+  assert.equal(command.input, "");
   const events = [];
-  await streamHeadlessCli(cline, transport(`require('node:fs').readFileSync(0);console.log(JSON.stringify({type:'run_result',text:'Done'}));`), "Task", undefined, "edit", (event) => events.push(event));
+  await streamHeadlessCli(cline, transport(`const argv=process.argv.slice(1);if(!argv.at(-1).includes('Task'))process.exit(2);console.log(JSON.stringify({type:'run_result',text:'Done'}));`), "Task", undefined, "edit", (event) => events.push(event));
   assert.equal(events.at(-1).text, "Done");
-  await assert.rejects(streamHeadlessCli(cline, transport(`require('node:fs').readFileSync(0);console.log(JSON.stringify({type:'run_result',success:false,error:'Limit reached'}));`), "Task", undefined, "edit", () => {}), /Limit reached/);
+  await assert.rejects(streamHeadlessCli(cline, transport(`console.log(JSON.stringify({type:'run_result',success:false,error:'Limit reached'}));`), "Task", undefined, "edit", () => {}), /Limit reached/);
 });
 
 test("each new agent has a runnable adapter, install guidance, Smart routing and shared budgets", () => {
@@ -178,6 +181,8 @@ test("CodeBuddy disables MCP, denies writes during review, and handles structure
   await streamHeadlessCli(codebuddy, transport(`require('node:fs').readFileSync(0);console.log(JSON.stringify({type:'result',subtype:'success',result:'Verified',usage:{input_tokens:4,output_tokens:2}}));`), "Review", undefined, "review", (event) => events.push(event));
   assert.equal(events.at(-1).text, "Verified");
   await assert.rejects(streamHeadlessCli(codebuddy, transport(`require('node:fs').readFileSync(0);console.log(JSON.stringify({type:'result',is_error:true,result:'Usage limit reached'}));`), "Task", undefined, "edit", () => {}), /Usage limit reached/);
+  await assert.rejects(streamHeadlessCli(codebuddy, transport(`require('node:fs').readFileSync(0);console.log(JSON.stringify({type:'result',is_error:true,subtype:'error_during_execution',errors_info:[{category:'quota',details:'raw quota'}],errors:['ignored']}));`), "Task", undefined, "edit", () => {}), /rate limited or out of credits/);
+  await assert.rejects(streamHeadlessCli(codebuddy, transport(`require('node:fs').readFileSync(0);console.log(JSON.stringify({type:'result',is_error:true,errors_info:[{details:'Model not available'}],errors:['secondary']}));`), "Task", undefined, "edit", () => {}), /secondary/);
 });
 
 test("Kiro uses V3 and narrowly trusted tools rather than trusting everything", () => {

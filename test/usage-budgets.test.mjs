@@ -8,6 +8,7 @@ import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { groupWorkerOptions, quotaApplies } from "../dist/shared/provider-usage.js";
+import { blockedRoutesForCatalog } from "../dist/service/smart-route-bridge.js";
 
 const now = Date.parse("2030-01-02T12:00:00Z");
 const quota = (connector) => ({ connector, status: "unavailable", windows: [] });
@@ -32,13 +33,18 @@ test("Copilot daily pacing is soft, rolls over at configured midnight, and count
   assert.equal(result.windows[0].resetsAt, Date.parse("2030-01-03T00:00:00Z"));
 });
 
-test("OpenCode observed exhaustion stays at zero until an acknowledged reset or successful run", () => {
-  const failure = run({ status: "failed", events: [{ type: "error", text: "Free usage limit reached" }] });
+test("an old OpenCode limit remains in history without blocking a retry", () => {
+  const model = "opencode/free-model";
+  const failure = run({ model, status: "failed", events: [{ type: "error", text: "Free usage limit reached" }] });
   const result = estimatedQuota("opencode", quota("opencode"), [], [failure], [], now);
-  assert.equal(remainingPercent(result, "free-model", now), 0);
-  assert.equal(result.windows[0].resetsAt, undefined);
-  const reset = budget({ since: now - 100, resetsAt: now + 86400000 });
-  assert.equal(remainingPercent(estimatedQuota("opencode", quota("opencode"), [reset], [failure], [], now), "free-model", now), 100);
+  assert.equal(remainingPercent(result, model, now), undefined);
+  assert.equal(result.observations.length, 1);
+  assert.deepEqual(blockedRoutesForCatalog([{ connector: "opencode", quota: result,
+    catalog: { selected: model, models: [{ id: model, available: true }] } }]), []);
+  const success = run({ model, startedAt: new Date(now - 100).toISOString() });
+  assert.equal(estimatedQuota("opencode", quota("opencode"), [], [failure, success], [], now).observations[0].resetObservedAt, now - 100);
+  const spent = budget({ model, unit: "requests", limit: 1, used: 1 });
+  assert.equal(remainingPercent(estimatedQuota("opencode", quota("opencode"), [spent], [failure], [], now), model, now), 0);
 });
 
 test("Freebuff hours count active intervals and exclude waiting, pauses and app downtime", () => {

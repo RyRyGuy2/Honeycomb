@@ -3,7 +3,7 @@ import { isCliProvider } from "./editing.js";
 
 /** Connectors ready to use in the sidebar. Others are available through Add connector. */
 export function configuredConnectors(connectors: readonly Connector[]): Connector[] {
-  return connectors.filter((connector) => connector.status === "detected");
+  return connectors.filter((connector) => connector.status === "detected" && !connector.hidden);
 }
 
 /** Connectors offered by the Chats composer: only connected connectors that work in this mode. */

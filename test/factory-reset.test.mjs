@@ -20,8 +20,16 @@ test("factory reset clears app state on startup and preserves project and worktr
   await writeFile(join(workflows, "saved-workflow.json"), "workflow");
   await mkdir(join(userData, "agent-graphs", "definitions"), { recursive: true });
   await writeFile(join(userData, "agent-graphs", "definitions", "example.json"), "graph");
-  const files = ["workspace.json", "workflow-runs.json", "chat-connections.json", "chat-connections.json.tmp", "codex-model", "usage-journal.jsonl"];
+  const files = ["workspace.json", "workflow-runs.json", "chat-connections.json", "chat-connections.json.tmp",
+    "connector-preferences.json", "connector-preferences.json.tmp", "codex-model", "usage-journal.jsonl", "checkpoints.json", "kilo-free-only.json",
+    "app-settings.json", "backup-settings.json", "honeycomb.log", "honeycomb.log.1", "workspace.damaged-2026-01-01T000000.json"];
   for (const name of files) await writeFile(join(userData, name), "saved");
+  const runtimeWorktree = join(userData, "runtime", "worktrees", "edit");
+  await mkdir(runtimeWorktree, { recursive: true });
+  await mkdir(join(userData, "before-restore"));
+  await writeFile(join(userData, "before-restore", "workspace.json"), "old chats");
+  await writeFile(join(runtimeWorktree, "edit.txt"), "edit");
+  for (const name of ["runtime.db", "owner-token", "runtime.log"]) await writeFile(join(userData, "runtime", name), "saved");
   let clears = 0;
   const clearBrowserData = async () => { clears++; };
 
@@ -31,9 +39,10 @@ test("factory reset clears app state on startup and preserves project and worktr
   assert.equal(await readFile(join(userData, "workspace.json"), "utf8"), "saved");
   await applyFactoryReset(userData, clearBrowserData);
   assert.equal(clears, 1);
-  for (const name of [...files, "agent-graphs", "connectors", "workflows", "usage-backups"]) await assert.rejects(access(join(userData, name)), { code: "ENOENT" });
+  for (const name of [...files, "agent-graphs", "connectors", "workflows", "usage-backups", "before-restore", "runtime/runtime.db", "runtime/owner-token", "runtime/runtime.log"]) await assert.rejects(access(join(userData, name)), { code: "ENOENT" });
   assert.equal(await readFile(join(project, "project-file"), "utf8"), "project");
   assert.equal(await readFile(join(worktree, "worktree-file"), "utf8"), "worktree");
+  assert.equal(await readFile(join(runtimeWorktree, "edit.txt"), "utf8"), "edit");
   await applyFactoryReset(userData, clearBrowserData);
   assert.equal(clears, 1);
 });

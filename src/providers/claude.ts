@@ -4,7 +4,8 @@ import { readJsonLines, runProcess } from "../service/process.js";
 import type { StreamEvent } from "./stream.js";
 import type { ProviderAdapter } from "./types.js";
 
-const SIGN_IN = "Claude Code isn't signed in. Run `claude` in a terminal and use /login, or set ANTHROPIC_API_KEY, then retry.";
+const SIGN_IN = "Claude Code isn't signed in. Choose Sign in under Connectors → Claude Code or type /login in a Claude chat, then retry.";
+export const CLAUDE_SIGNED_OUT = "Claude Code isn't signed in. Choose Sign in below, or type /login in a Claude chat.";
 const RATE_LIMIT = "Claude's model is rate limited or overloaded. Wait and retry, or select another model in Connectors.";
 const REVIEW_PROMPT = "You are running a read-only review inside Honeycomb. Read and search the project, then answer in text. Leave the workspace unchanged.";
 const CHAT_PROMPT = "You are answering a question inside Honeycomb's Chat mode. No tools are available. Answer the user's question directly in text.";
@@ -33,6 +34,7 @@ const MODELS: ModelCatalog["models"] = [
   { id: "sonnet", name: "Sonnet (latest)", available: true, online: false, efforts: CLAUDE_EFFORTS },
   { id: "opus", name: "Opus (latest)", available: true, online: false, efforts: CLAUDE_EFFORTS },
   { id: "haiku", name: "Haiku (latest)", available: true, online: false, efforts: [] },
+  { id: "fable", name: "Fable (latest)", available: true, online: false, efforts: CLAUDE_EFFORTS, manualOnly: true },
 ];
 
 export interface ClaudeRunOptions {
@@ -41,6 +43,11 @@ export interface ClaudeRunOptions {
   chat?: boolean;
   /** Allow edits and commands in the worktree Honeycomb prepared. */
   edit?: boolean;
+  /** Let the CLI save this session, so a later turn in the same chat can resume it. */
+  keepSession?: boolean;
+  /** A session saved by an earlier turn in the same working directory. */
+  resume?: string;
+  onSession?: (id: string) => void;
 }
 
 interface ClaudeTransport {
@@ -62,6 +69,33 @@ export function parseClaudeModel(value: unknown): string {
   return model;
 }
 
+/** Session IDs become a command argument, so only the CLI's UUID form is accepted. */
+export function parseClaudeSessionId(value: unknown): string | undefined {
+  return typeof value === "string" && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(value) ? value : undefined;
+}
+
+/** True when a resumed session was deleted or expired, which the CLI reports before contacting the model. */
+export function isMissingClaudeSession(error: unknown) {
+  return error instanceof Error && /no conversation found/i.test(error.message);
+}
+
+export function parseClaudeAuthStatus(output: string): boolean | undefined {
+  try {
+    const signedIn = asRecord(JSON.parse(output))?.loggedIn;
+    return typeof signedIn === "boolean" ? signedIn : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** Reads the CLI's saved sign-in. An unreadable answer stays unknown rather than signed out. */
+export async function claudeSignedIn(executable: Pick<ClaudeTransport, "file" | "args">, env: NodeJS.ProcessEnv) {
+  const result = await runProcess({
+    file: executable.file, args: [...executable.args, "auth", "status"], env: { ...env, ...CLAUDE_ENV }, timeoutMs: 8_000,
+  });
+  return parseClaudeAuthStatus(result.output);
+}
+
 export function claudeModelCatalog(selected: string): ModelCatalog {
   return { models: MODELS, selected, defaultEfforts: CLAUDE_EFFORTS };
 }
@@ -72,14 +106,15 @@ function failureMessage(text: string) {
   return text;
 }
 
-export function claudeArgs({ model, effort, chat = false, edit = false }: ClaudeRunOptions = {}): string[] {
+export function claudeArgs({ model, effort, chat = false, edit = false, keepSession = false, resume }: ClaudeRunOptions = {}): string[] {
   return [
     "-p", "--output-format", "stream-json", "--verbose", "--include-partial-messages",
-    // Keep the folder's .claude settings and hooks, MCP servers, slash commands and saved sessions out of the run.
+    // Keep the folder's .claude settings and hooks, MCP servers and slash commands out of the run.
     "--setting-sources", "user",
     "--strict-mcp-config",
     "--disable-slash-commands",
-    "--no-session-persistence",
+    // Only ordinary chats are resumed. Every other run leaves nothing in the CLI's session list.
+    ...(resume ? ["--resume", resume] : keepSession ? [] : ["--no-session-persistence"]),
     ...(edit
       ? ["--permission-mode", "acceptEdits", "--tools", EDIT_TOOLS.join(","),
         "--allowedTools", ...EDIT_TOOLS, "--disallowedTools", ...EDIT_DENIED_TOOLS,
@@ -112,7 +147,7 @@ export const claude: ProviderAdapter = {
   probeEnvironment: { DISABLE_AUTOUPDATER: "1" },
   requiredHelpFlags: [
     "--setting-sources", "--strict-mcp-config", "--tools", "--include-partial-messages",
-    "--disable-slash-commands", "--no-session-persistence", "--effort",
+    "--disable-slash-commands", "--no-session-persistence", "--resume", "--effort",
   ],
   helpIssue: "This Claude Code CLI is too old for safe review runs. Run `claude update`, then refresh.",
   parseVersion(output) {
@@ -140,8 +175,10 @@ export const claude: ProviderAdapter = {
     };
     // A revoked sign-in arrives as subtype "success" with is_error set.
     if (event.is_error === true || event.subtype !== "success") {
+      const errors = Array.isArray(event.errors) ? event.errors.filter((item) => typeof item === "string").join("\n").trim() : "";
       const detail = typeof event.result === "string" && event.result.trim()
         ? event.result
+        : errors ? errors
         : event.subtype === "error_max_turns" ? "Claude Code reached its turn limit." : "Claude Code reported a failed run.";
       return { failed: failureMessage(detail), event: usageEvent };
     }
@@ -175,6 +212,11 @@ export async function streamClaude(
   let completed = false;
 
   const stdout = readJsonLines((line) => {
+    if (line.type === "system" && line.subtype === "init") {
+      const session = parseClaudeSessionId(line.session_id);
+      if (session) options.onSession?.(session);
+      return;
+    }
     if (line.type === "stream_event") {
       const event = asRecord(line.event);
       if (event?.type === "message_start") {

@@ -1,8 +1,8 @@
 import { randomUUID } from "node:crypto";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { streamClaude } from "../providers/claude.js";
+import { isMissingClaudeSession, parseClaudeSessionId, streamClaude } from "../providers/claude.js";
 import { parseCodexModel } from "../providers/codex.js";
 import type { ChatMessage } from "../providers/http-chat.js";
 import { checkProvider, providerEnvironment, providers } from "../providers/index.js";
@@ -11,11 +11,12 @@ import type { StreamEvent } from "../providers/stream.js";
 import type { ProviderAdapter, ProviderUsageEvent } from "../providers/types.js";
 import { isConcurrencyLimit } from "../shared/agent-runs.js";
 import type {
-  CliProviderId, FinishedRunStatus, FreebuffContext, ProjectFolder, Run, RunEventData, RunUsage, WorktreeState,
+  CliProviderId, FinishedRunStatus, FreebuffContext, ProjectFolder, Run, RunCapacity, RunEventData, RunUsage, WorktreeState,
 } from "../shared/contracts.js";
 import { compareTurns, conversationContext, conversationId, followUpPrompt, runMode } from "../shared/conversations.js";
-import { supportsWorktreeEditing } from "../shared/editing.js";
+import { isCliProvider, supportsWorktreeEditing } from "../shared/editing.js";
 import { asRecord } from "../shared/records.js";
+import { redactSecrets } from "../shared/secrets.js";
 import { MAX_PLAN_PROMPT } from "./workflow-planner.js";
 import { samePath } from "./worktree.js";
 import type { WorktreeManager } from "./worktree.js";
@@ -74,7 +75,7 @@ function failureText(value: unknown, env: NodeJS.ProcessEnv, secrets: readonly s
     const secret = env[key];
     if (secret) text = text.replaceAll(secret, "[redacted]");
   }
-  return displayText(text, 1_000);
+  return displayText(redactSecrets(text), 1_000);
 }
 
 export function createRunService(
@@ -86,10 +87,16 @@ export function createRunService(
     stream(run: Run, messages: ChatMessage[], signal: AbortSignal, receive: (event: StreamEvent) => void, update: () => void): Promise<void>;
   } | undefined,
   /**
-   * Internal test and future scheduler limit. The app keeps its existing single-run
-   * default; `parallelRuns` reads the owner's agent run limit from Settings.
+   * Internal test and scheduler limit. The app keeps its single-run default; `parallelRuns`
+   * reads the owner's run limit from Settings and is shared by every caller.
    */
-  options: { maxActiveRuns?: number; maxRunsPerProvider?: number; parallelCode?: boolean; parallelRuns?: () => number } = {},
+  options: {
+    maxActiveRuns?: number; maxRunsPerProvider?: number; parallelCode?: boolean; parallelRuns?: () => number;
+    /** Read-only Code runs may overlap. Only a caller that schedules them itself, such as the runtime, sets this. */
+    parallelReads?: boolean;
+    /** A connector removed from Honeycomb cannot start new runs, including saved workflow and graph steps. */
+    isProviderAvailable?: (id: CliProviderId) => boolean;
+  } = {},
 ) {
   const history: Run[] = [];
   const waiters = new Map<string, Array<(run: Run) => void>>();
@@ -108,31 +115,35 @@ export function createRunService(
     return isConcurrencyLimit(configured) ? configured : 1;
   }
 
-  /** Only graph agents may use the owner's limit; every other caller keeps the existing one. */
-  function limitFor(payload: Record<string, unknown> | undefined) {
-    return typeof payload?.graphExecutionId === "string" ? Math.max(maxActiveRuns, parallelLimit()) : maxActiveRuns;
+  /** Every caller shares the owner's limit: ordinary chats, graph agents and workflow steps alike. */
+  function limitFor() {
+    return Math.max(maxActiveRuns, parallelLimit());
+  }
+
+  /** An explicit per-connector limit is a provider restriction, so the owner's limit never raises it. */
+  function providerLimitFor() {
+    return options.maxRunsPerProvider !== undefined ? maxRunsPerProvider : limitFor();
   }
 
   /**
-   * An explicit per-connector limit is a provider restriction, so the owner's limit never raises it.
-   * Graph agents without one share the owner's limit.
+   * Code runs share the scheduler only when the app allows parallel Code, and only when each
+   * one writes in its own worktree: an editing run creates one, and a workflow step brings a lease.
+   * A plain read of the project checkout stays exclusive unless the caller schedules read-only
+   * work itself, as the background runtime does.
    */
-  function providerLimitFor(payload: Record<string, unknown> | undefined) {
-    if (typeof payload?.graphExecutionId === "string" && options.maxRunsPerProvider === undefined) return limitFor(payload);
-    return maxRunsPerProvider;
-  }
-
   function canShareActiveRuns(payload: Record<string, unknown> | undefined) {
     if (!active.size) return true;
-    const code = (payload?.mode ?? "code") === "code";
-    if (code && (!options.parallelCode || typeof payload?.worktreeId !== "string")) return false;
+    if ((payload?.mode ?? "code") === "code") {
+      if (options.parallelCode !== true) return false;
+      if (payload?.edit !== true && typeof payload?.worktreeId !== "string" && options.parallelReads !== true) return false;
+    }
     return ![...active.values()].some((activity) => !activity.parallelCodeSafe);
   }
 
   function available(request: unknown) {
     const payload = asRecord(request);
-    if (active.size >= limitFor(payload)) return false;
-    if ([...active.values()].filter(({ run }) => run.providerId === payload?.providerId).length >= providerLimitFor(payload)) return false;
+    if (active.size >= limitFor()) return false;
+    if ([...active.values()].filter(({ run }) => run.providerId === payload?.providerId).length >= providerLimitFor()) return false;
     if (typeof payload?.conversationId === "string" && [...active.values()].some(({ run }) => conversationId(run) === payload.conversationId)) return false;
     if (!canShareActiveRuns(payload)) return false;
     if (typeof payload?.worktreeId === "string" && [...active.values()].some(({ run }) =>
@@ -189,6 +200,7 @@ export function createRunService(
   }
 
   async function execute(run: Run, provider: ProviderAdapter | undefined, prompt: string, signal: AbortSignal, effort?: string, chatModel?: string,
+    saved?: { keep: boolean; previous?: Run["session"]; prompt: string },
     direct?: (receive: (event: StreamEvent) => void, update: () => void) => Promise<void>) {
     const env = providerEnvironment(provider);
     let worktreePath: string | undefined;
@@ -305,7 +317,16 @@ export function createRunService(
       }
       if (!executable) throw new Error(connector.detail ?? provider.name + " was not found on PATH.");
       await prepareWorktree();
-      if (run.mode === "chat") isolatedDirectory = await mkdtemp(join(tmpdir(), "honeycomb-chat-"));
+      if (run.mode === "chat") {
+        // Claude ties a session to its folder, so a resumable chat gets the same empty folder each turn.
+        const stable = saved?.keep ? parseClaudeSessionId(conversationId(run)) : undefined;
+        if (stable) {
+          isolatedDirectory = join(tmpdir(), `honeycomb-chat-${stable}`);
+          await mkdir(isolatedDirectory, { recursive: true, mode: 0o700 });
+        } else {
+          isolatedDirectory = await mkdtemp(join(tmpdir(), "honeycomb-chat-"));
+        }
+      }
       const transport = {
         ...executable, cwd: worktreePath ?? run.folder?.path ?? isolatedDirectory, env, timeoutMs: run.timeoutMs ?? TIMEOUT_MS, signal,
         onStderr(tail: string) {
@@ -323,9 +344,32 @@ export function createRunService(
         if (!worktreePath) throw new Error("OpenCode editing requires a Git worktree.");
         await streamOpenCodeEdit({ ...transport, cwd: worktreePath }, prompt, model, connector.version, receive, effort);
       } else if (provider.id === "claude") {
-        await streamClaude(transport, prompt, {
-          model, effort, chat: run.mode === "chat", edit: run.edit === true,
-        }, receive);
+        const cwd = transport.cwd;
+        const claudeOptions = {
+          model, effort, chat: run.mode === "chat", edit: run.edit === true, keepSession: saved?.keep === true,
+          onSession(id: string) {
+            if (saved?.keep && cwd) run.session = { id, cwd };
+          },
+        };
+        const previous = saved?.keep && saved.previous && cwd && samePath(saved.previous.cwd, cwd) ? saved.previous : undefined;
+        const resume = parseClaudeSessionId(previous?.id);
+        if (saved && resume) {
+          const transcript = run.context;
+          run.context = { includedTurns: run.turnIndex ?? 0, omittedTurns: 0, shortenedTurns: 0, resumed: true };
+          try {
+            await streamClaude(transport, saved.prompt, { ...claudeOptions, resume }, receive);
+          } catch (error) {
+            if (signal.aborted || !isMissingClaudeSession(error)) throw error;
+            run.context = transcript;
+            run.session = undefined;
+            append(run, { type: "notice", text: "Claude Code no longer has this chat's session. Continuing from Honeycomb's saved history." });
+            await streamClaude(transport, prompt, claudeOptions, receive);
+          }
+        } else {
+          await streamClaude(transport, prompt, claudeOptions, receive);
+        }
+      } else if (run.connectorTest && provider.editOnly) {
+        await streamHeadlessCli(provider, transport, prompt, model, "edit", receive, effort);
       } else if (provider.headless) {
         if (run.edit && !worktreePath) throw new Error(`${provider.name} editing requires a Git worktree.`);
         await streamHeadlessCli(provider, transport, prompt, model, run.edit ? "edit" : run.mode === "chat" ? "chat" : "review", receive, effort);
@@ -413,12 +457,15 @@ export function createRunService(
       if (closing) throw new Error("Honeycomb is closing.");
       if (queue.length && !dispatching) throw new Error("Wait for queued runs before starting another.");
       const payload = asRecord(request);
-      if (active.size >= limitFor(payload)) throw new Error("Stop or finish the active run before starting another.");
+      if (active.size >= limitFor()) throw new Error("Stop or finish the active run before starting another.");
       const mode = payload?.mode ?? "code";
       if (mode !== "code" && mode !== "chat") throw new Error("Choose Code or Chat.");
       if (mode === "code" && !folder) throw new Error("Choose a project folder first.");
       const providerId = payload?.providerId;
-      if ([...active.values()].filter(({ run }) => run.providerId === providerId).length >= providerLimitFor(payload)) {
+      if (isCliProvider(providerId) && options.isProviderAvailable?.(providerId) === false) {
+        throw new Error("This connector is removed from Honeycomb. Add it again in Connectors.");
+      }
+      if ([...active.values()].filter(({ run }) => run.providerId === providerId).length >= providerLimitFor()) {
         throw new Error("Stop or finish the active run for this connector before starting another.");
       }
       const provider = typeof providerId === "string" ? providers.get(providerId) : undefined;
@@ -435,7 +482,8 @@ export function createRunService(
       }
 
       const edit = payload?.edit === true;
-      if (provider?.editOnly && !edit) throw new Error(`${provider.name} is available for editing tasks only. Enable Edit access or choose another connector.`);
+      const connectorTest = payload?.connectorTest === true;
+      if (provider?.editOnly && !edit && !connectorTest) throw new Error(`${provider.name} is available for editing tasks only. Enable Edit access or choose another connector.`);
       const thread = payload?.conversationId;
       if (thread !== undefined && typeof thread !== "string") throw new Error("Invalid chat.");
       if (thread !== undefined && [...active.values()].some(({ run }) => conversationId(run) === thread)) {
@@ -519,11 +567,10 @@ export function createRunService(
         ...(attachedFreebuff ? { freebuffContext: attachedFreebuff } : {}),
         providerId: connector.id,
         providerName: connector.name,
-        ...(connector.id === "windows-copilot" ? { copilotThread: [...turns].reverse().find((turn) => turn.copilotThread)?.copilotThread } : {}),
-        ...(connector.id === "copilot-web" ? { copilotWebThread: [...turns].reverse().find((turn) => turn.copilotWebThread)?.copilotWebThread } : {}),
         mode,
         folder: mode === "code" ? folder : undefined,
         ...(edit ? { edit: true } : {}),
+        ...(connectorTest ? { connectorTest: true as const } : {}),
         ...(worktree ? { worktree: { ...worktree } } : {}),
         ...(workflowRunId === undefined ? {} : { workflowRunId }),
         ...(graphExecutionId === undefined ? {} : { graphExecutionId }),
@@ -541,13 +588,22 @@ export function createRunService(
         revision: 0,
       };
       const controller = new AbortController();
-      history.unshift(run);
       const activity: ActiveRun = {
         run, controller, releaseWorktree,
-        parallelCodeSafe: mode !== "code" || (options.parallelCode === true && typeof sharedWorktreeId === "string"),
+        parallelCodeSafe: mode !== "code" || options.parallelCode === true,
       };
-      active.set(run.id, activity);
-      append(run, { type: "started", text: `Starting ${connector.name}.` });
+      try {
+        history.unshift(run);
+        active.set(run.id, activity);
+        append(run, { type: "started", text: `Starting ${connector.name}.` });
+      } catch (error) {
+        // A launch that fails before the turn is admitted releases only its own capacity and worktree lease.
+        active.delete(run.id);
+        releaseWorktree?.();
+        const index = history.indexOf(run);
+        if (index >= 0) history.splice(index, 1);
+        throw error;
+      }
       const previousTurns = context?.summary.includedTurns ? context.transcript : undefined;
       const messages: ChatMessage[] = [];
       if (direct) {
@@ -557,8 +613,12 @@ export function createRunService(
         }
         messages.push({ role: "user", content: prompt });
       }
+      // Only the latest turn's session holds the whole chat; an earlier one would miss what came after it.
+      const saved = provider?.id === "claude" && payload?.keepSession === true ? {
+        keep: true, previous: turns.at(-1)?.session, prompt: followUpPrompt(prompt, undefined, attachedFreebuff),
+      } : undefined;
       activity.done = execute(run, provider, followUpPrompt(prompt, previousTurns, freebuffContext),
-        controller.signal, effort, chatModel,
+        controller.signal, effort, chatModel, saved,
         direct && ((receive, update) => direct.stream(run, messages, controller.signal, receive, update)))
         .then(({ status, text }) => {
           if (controller.signal.aborted && status === "completed") return finish(run, "cancelled", "Run stopped.");
@@ -596,6 +656,10 @@ export function createRunService(
     },
     hasActiveRun() {
       return active.size > 0;
+    },
+    /** The scheduler's admission state, so a composer can say why sending waits. */
+    capacity(): RunCapacity {
+      return { active: active.size, limit: limitFor() };
     },
     /** Admits queued requests that now fit, for example after the owner raises the agent run limit. */
     wake() {

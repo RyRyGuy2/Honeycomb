@@ -30,6 +30,9 @@ export const antigravity: ProviderAdapter = {
   },
   decode(line) {
     const step = asRecord(line.step_update);
+    if (line.event === "step_update" && step?.step_type === "agent_response" && typeof step.text_delta === "string") {
+      return { event: { type: "delta", text: step.text_delta } };
+    }
     if (line.event === "step_update" && step?.step_type === "tool" && typeof step.tool_name === "string") {
       if (step.state === "ACTIVE") return { event: { type: "tool_call", text: step.tool_name } };
       if (step.state === "DONE") return { event: { type: "tool_result", text: step.tool_name + " finished." } };
