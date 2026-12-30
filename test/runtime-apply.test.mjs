@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -132,7 +132,7 @@ test("an approved apply survives a runtime restart and commits the reviewed work
   assert.equal(listed[0].applyId, pending.applyId);
   assert.match(listed[0].patch, /\+# edited/);
   assert.ok(!listed[0].patchTruncated, "a short patch is not marked truncated");
-  assert.equal(listed[0].projectPath, fx.project);
+  assert.equal(listed[0].projectPath, await realpath(fx.project));
   assert.equal((await fx.service.listApplies({ ownerId: "owner" }, { applyId: pending.applyId })).length, 1);
 
   const view = await fx.service.get({ ownerId: "owner" }, { runId });

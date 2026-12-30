@@ -1,7 +1,7 @@
 {
   "name": "honeycomb",
   "productName": "Honeycomb",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "A local desktop workspace for coding agents",
   "private": true,
   "license": "Apache-2.0",
