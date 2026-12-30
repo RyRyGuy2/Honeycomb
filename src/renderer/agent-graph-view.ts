@@ -665,9 +665,8 @@ export function createAgentGraphView(options: AgentGraphViewOptions) {
       const providerLine = element("span", "agent-graph-node-provider", `${provider}${agent.model ? ` · ${agent.model}` : ""}`);
       const statusLine = element("span", "agent-graph-node-status", queueLabel);
       const activity = element("span", "agent-graph-node-activity", activityFor(agent.id));
-      const connect = element("button", "agent-graph-node-connect");
+      const connect = element("button", "agent-graph-node-connect", connectionSource === agent.id ? "Cancel" : "Connect");
       connect.type = "button";
-      connect.append(element("span", "agent-graph-node-connect-face", connectionSource === agent.id ? "Cancel" : "Connect"));
       connect.dataset.connect = agent.id;
       connect.setAttribute("aria-label", `${connectionSource === agent.id ? "Cancel connection from" : "Start a connection from"} ${agent.name}`);
       connect.disabled = !editable();

@@ -8,6 +8,7 @@ import { addRunUsage } from "../shared/workflows.js";
 import { groupWorkerOptions, quotaApplies } from "../shared/provider-usage.js";
 import { freeAgentNames, freeAgentCatalog, isFreeAgentId } from "../shared/free-agents.js";
 import { continuousBudgetText } from "../shared/continuous.js";
+import { createActivityView } from "./activity-view.js";
 
 interface TerminalInstance {
   options: { fontSize?: number };
@@ -327,6 +328,14 @@ export function createSmartUi(api: HoneycombApi, sources: {
   const screens = elem("freebuff-terminal-screens");
   const tabs = elem("freebuff-terminal-tabs");
   const terminalStatus = elem("freebuff-terminal-status");
+  const activityPanel = elem("activity-panel");
+  const terminalPanelBody = elem("freebuff-terminal-panel-body");
+  const activityView = createActivityView({
+    container: activityPanel,
+    getRun: (id) => id ? [...sources.runs()].find((run) => run.id === id) : undefined,
+    listRuns: () => [...sources.runs()],
+  });
+  let panelMode: "activity" | "terminal" = "activity";
   type TerminalSession = { id: string; runId: string; stepId?: string; taskKey: string; model: string; view: TerminalInstance; screen: HTMLElement; status: string; stage: "model" | "task"; closed: boolean; hiddenTab: boolean; cols: number; rows: number; observer?: ResizeObserver };
   const terminals = new Map<string, TerminalSession>();
   let terminal: TerminalSession | undefined;
@@ -349,7 +358,22 @@ export function createSmartUi(api: HoneycombApi, sources: {
     const handle = elem("terminal-resize-handle");
     handle.setAttribute("aria-valuenow", String(panelWidth));
     handle.setAttribute("aria-valuetext", `${panelWidth} pixels`);
-    if (terminal && !dialog.hidden) requestAnimationFrame(() => resizeTerminal(terminal!));
+    if (panelMode === "terminal" && terminal && !dialog.hidden) requestAnimationFrame(() => resizeTerminal(terminal!));
+  }
+
+  function applyPanelMode(mode: "activity" | "terminal") {
+    panelMode = mode;
+    activityPanel.hidden = mode !== "activity";
+    terminalPanelBody.hidden = mode !== "terminal";
+    const activityTab = elem("terminal-mode-activity");
+    const terminalTab = elem("terminal-mode-terminal");
+    activityTab.setAttribute("aria-selected", String(mode === "activity"));
+    terminalTab.setAttribute("aria-selected", String(mode === "terminal"));
+    activityTab.tabIndex = mode === "activity" ? 0 : -1;
+    terminalTab.tabIndex = mode === "terminal" ? 0 : -1;
+    elem("freebuff-terminal-title").textContent = mode === "activity" ? "Live activity" : "Freebuff sessions";
+    elem("terminal-panel-close").setAttribute("aria-label", mode === "activity" ? "Hide activity panel" : "Hide Freebuff terminal panel");
+    if (mode === "terminal" && terminal && !dialog.hidden) requestAnimationFrame(() => resizeTerminal(terminal!));
   }
 
   function sessionPending(session: TerminalSession) {
@@ -371,7 +395,8 @@ export function createSmartUi(api: HoneycombApi, sources: {
     elem("toggle-freebuff-terminal").setAttribute("aria-expanded", String(visible));
     if (visible) {
       setPanelWidth(panelWidth);
-      if (terminal) requestAnimationFrame(() => resizeTerminal(terminal!));
+      if (panelMode === "activity") activityView.refresh();
+      if (panelMode === "terminal" && terminal) requestAnimationFrame(() => resizeTerminal(terminal!));
     }
     return true;
   }
@@ -940,7 +965,7 @@ export function createSmartUi(api: HoneycombApi, sources: {
   }
 
   function resizeTerminal(session: TerminalSession) {
-    if (session.screen.hidden || dialog.hidden) return;
+    if (session.screen.hidden || dialog.hidden || panelMode !== "terminal") return;
     const xterm = session.screen.querySelector<HTMLElement>(".xterm-screen");
     if (!xterm) return;
     const cellWidth = xterm.clientWidth / session.cols;
@@ -1002,6 +1027,7 @@ export function createSmartUi(api: HoneycombApi, sources: {
     session.hiddenTab = false;
     terminal = session;
     setPanelVisible(true);
+    applyPanelMode("terminal");
     renderTerminalTabs();
     requestAnimationFrame(() => resizeTerminal(session));
     if (focus) session.view.focus();
@@ -1249,8 +1275,24 @@ export function createSmartUi(api: HoneycombApi, sources: {
       }).catch((error) => { session.status = errorText(error); if (terminal === session) terminalStatus.textContent = session.status; });
     });
   }
-  elem("toggle-freebuff-terminal").addEventListener("click", () => setPanelVisible(Boolean(dialog.hidden)));
+  elem("toggle-freebuff-terminal").addEventListener("click", () => {
+    if (!dialog.hidden) { setPanelVisible(false); return; }
+    if (panelMode === "terminal" && !terminal) applyPanelMode("activity");
+    setPanelVisible(true);
+  });
   elem("terminal-panel-close").addEventListener("click", () => setPanelVisible(false));
+  for (const [id, mode] of [["terminal-mode-activity", "activity"], ["terminal-mode-terminal", "terminal"]] as const) {
+    const tab = elem(id);
+    tab.addEventListener("click", () => applyPanelMode(mode));
+    tab.addEventListener("keydown", (event) => {
+      if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
+      event.preventDefault();
+      const next = mode === "activity" ? "terminal" : "activity";
+      applyPanelMode(next);
+      elem(next === "activity" ? "terminal-mode-activity" : "terminal-mode-terminal").focus();
+    });
+  }
+  applyPanelMode("activity");
   elem<HTMLSelectElement>("terminal-reopen").addEventListener("change", (event) => {
     const select = event.currentTarget as HTMLSelectElement;
     const session = terminals.get(select.value);
@@ -1382,6 +1424,8 @@ export function createSmartUi(api: HoneycombApi, sources: {
   return {
     controls,
     openWorkflowFreebuff(runId: string, stepId: string, model: string) { return openTerminal(runId, model, stepId); },
+    followRun(runId: string | undefined) { activityView.followRun(runId); },
+    refreshActivity() { activityView.refresh(); },
     renderUsage,
     openSettings() {
       renderUsage();

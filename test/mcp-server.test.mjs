@@ -63,8 +63,9 @@ test("the stdio adapter exposes durable job and worker tools over MCP", async (t
   const { client } = await session(t);
   const tools = await client.listTools();
   assert.deepEqual(tools.tools.map((tool) => tool.name).sort(), [
-    "cancel_run", "checkpoint_assignment", "claim_assignment", "get_run", "get_worktree_diff", "list_routes",
-    "register_worker", "report_failure", "scope_project", "select_route", "start_run", "submit_result", "work_as_worker",
+    "cancel_run", "checkpoint_assignment", "claim_assignment", "delegate_task", "get_apply", "get_run",
+    "get_worktree_diff", "list_routes", "list_runs", "register_worker", "report_failure", "request_apply",
+    "scope_project", "select_route", "start_run", "submit_result", "wait_run", "withdraw_apply", "work_as_worker",
   ]);
   assert.equal(tools.tools.find((tool) => tool.name === "start_run").annotations?.idempotentHint, true);
   assert.equal(tools.tools.find((tool) => tool.name === "get_run").annotations?.readOnlyHint, true);

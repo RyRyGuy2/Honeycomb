@@ -4,16 +4,18 @@ import { resolve } from "node:path";
 import type { WorktreeManager } from "../service/worktree.js";
 import { classifyFailure } from "../shared/capacity-learning.js";
 import {
-  ROUTE_DISCOVERY_META_KEY, ROUTE_PROBLEM_TTL_MS,
+  APPLY_STATUSES, ROUTE_DISCOVERY_META_KEY, ROUTE_PROBLEM_TTL_MS,
   claimRetryAfterMs, inputHash, isCoordinationAllowed, isEditingAllowed, isModelAllowed, parseRouteId, runUrl, sameProject,
-  selectConfiguredRoute, type AssignmentCapability, type ConnectorProbe, type RouteAvailability,
-  type RuntimeConfig, type RuntimePlan, type RuntimeRunView as RunView, type WaitingReason, type WorkerExecutionMode,
+  selectConfiguredRoute, type ApplyStatus, type AssignmentCapability, type ConnectorProbe, type RouteAvailability,
+  type RunAccessMode, type RuntimeApplySummary, type RuntimeApplyView, type RuntimeConfig, type RuntimePlan,
+  type RuntimeRunView as RunView, type WaitingReason, type WorkerExecutionMode,
 } from "../shared/runtime.js";
-import type { RuntimeExecutor } from "./executor.js";
+import { activityText } from "../shared/activity.js";
+import type { RuntimeActivityEvent, RuntimeExecutor } from "./executor.js";
 import {
   newId, newToken, RuntimeConflictError, RuntimeStore, tokenHash,
-  type AssignmentRecord, type AttemptRecord, type ClaimResult, type RouteProblem, type RunRecord, type SubmitResult,
-  type WorkerRecord,
+  type ApplyRequestRecord, type AssignmentRecord, type AttemptRecord, type ClaimResult, type RouteProblem, type RunRecord,
+  type SubmitResult, type WorkerRecord,
 } from "./store.js";
 
 /**
@@ -27,6 +29,14 @@ const MAX_RESULT = 100_000;
 const MAX_SUMMARY = 2_000;
 const MAX_ARTIFACTS = 50;
 const TERMINAL: ReadonlySet<string> = new Set(["completed", "failed", "cancelled", "interrupted"]);
+const ACTIVITY_KINDS: ReadonlySet<string> = new Set(["started", "stopping", "tool_call", "tool_result", "test_result", "notice", "error", "finished"]);
+const ACTIVITY_STATES: ReadonlySet<string> = new Set(["started", "completed", "failed", "awaiting-approval"]);
+const MAX_ACTIVITY_TEXT = 2_000;
+const MAX_ACTIVITY_DETAIL = 500;
+const MAX_ACTIVITY_TOOL = 120;
+const MAX_APPLY_PATCH = 200_000;
+// Keep one list_applies answer well below the 2 MB local IPC line limit.
+const MAX_APPLY_LIST_PATCH = 600_000;
 
 export interface RuntimeNotification {
   type: "attention" | "completed" | "failed" | "reassigned";
@@ -51,6 +61,8 @@ export interface StartRunInput {
   coordinator?: string;
   /** A route that executes every assignment. Defaults to the coordinator route when one is given. */
   worker?: string;
+  /** The access the caller requires: read-only or editing in a worktree. */
+  access?: string;
 }
 
 export interface ClaimView {
@@ -155,6 +167,37 @@ function parseWorkerMode(value: string, label: string): WorkerExecutionMode {
   return text;
 }
 
+function parseAccess(value: unknown): RunAccessMode | undefined {
+  if (value === undefined) return undefined;
+  if (value !== "read" && value !== "edit") throw new Error("The access must be read or edit.");
+  return value;
+}
+
+function applySummary(record: ApplyRequestRecord): RuntimeApplySummary {
+  return {
+    applyId: record.id,
+    attemptId: record.attemptId,
+    status: record.status,
+    branch: record.branch,
+    targetCommit: record.targetCommit,
+    ...(record.commit ? { commit: record.commit } : {}),
+    ...(record.reason ? { reason: record.reason } : {}),
+    requestedAt: record.requestedAt,
+    ...(record.decidedAt ? { decidedAt: record.decidedAt } : {}),
+  };
+}
+
+function applyView(record: ApplyRequestRecord, run: RunRecord | undefined, includePatch = true): RuntimeApplyView {
+  return {
+    ...applySummary(record),
+    runId: record.runId,
+    worktreeId: record.worktreeId,
+    ...(run ? { projectId: run.projectId, projectPath: run.projectPath, goal: run.goal } : {}),
+    ...(includePatch && record.patch !== undefined ? { patch: record.patch } : {}),
+    ...(includePatch && record.patchTruncated ? { patchTruncated: true } : {}),
+  };
+}
+
 function routeIdText(value: string, label: string): string {
   const route = bounded(value, label, 300);
   if (!parseRouteId(route)) throw new Error(`${label} must be a connector/model route ID.`);
@@ -188,6 +231,36 @@ export function createRuntimeService(options: RuntimeServiceOptions) {
 
   function notify(notification: RuntimeNotification): void {
     try { options.notify?.(notification); } catch (error) { log(`Could not notify: ${error instanceof Error ? error.message : String(error)}`); }
+  }
+
+  /** Validates and sanitizes one live-activity observation. Identity comes from the caller, never the connector. */
+  function activityRecord(event: RuntimeActivityEvent, identity: Record<string, unknown>): Record<string, unknown> | undefined {
+    if (!event || !ACTIVITY_KINDS.has(event.kind)) return undefined;
+    const text = activityText(event.text, MAX_ACTIVITY_TEXT);
+    const tool = typeof event.tool === "string" ? activityText(event.tool, MAX_ACTIVITY_TOOL) : "";
+    const detail = typeof event.detail === "string" ? activityText(event.detail, MAX_ACTIVITY_DETAIL) : "";
+    if (!text && !detail) return undefined;
+    return {
+      ...identity,
+      kind: event.kind,
+      text,
+      ...(typeof event.state === "string" && ACTIVITY_STATES.has(event.state) ? { state: event.state } : {}),
+      ...(tool ? { tool } : {}),
+      ...(detail ? { detail } : {}),
+      ...(typeof event.at === "string" ? { observedAt: event.at } : {}),
+    };
+  }
+
+  /** Records live activity durably. Failures never break the run that emitted them. */
+  function recordActivity(runId: string, event: RuntimeActivityEvent, identity: Record<string, unknown>): void {
+    try {
+      const run = store.run(runId);
+      if (!run || terminal(run.status)) return;
+      const data = activityRecord(event, identity);
+      if (data) store.insertActivity(runId, data);
+    } catch (error) {
+      log(`Could not record activity: ${error instanceof Error ? error.message : String(error)}`);
+    }
   }
 
   const ROUTE_PROBLEM_DEFAULT_ACTION = `Sign in with the connector's CLI in a terminal, then retry. Honeycomb clears this note after a successful run or ${ROUTE_PROBLEM_TTL_MS / 60_000} minutes.`;
@@ -243,6 +316,7 @@ export function createRuntimeService(options: RuntimeServiceOptions) {
       ...(run.resultJson ? { resultJson: run.resultJson } : {}),
       ...(run.coordinator ? { coordinator: run.coordinator } : {}),
       ...(run.coordinatorModel ? { coordinatorModel: run.coordinatorModel } : {}),
+      ...(run.access ? { access: run.access } : {}),
       ...(run.routeId ? { routeId: run.routeId } : {}),
       ...(run.workerRoute ? { workerRoute: run.workerRoute } : {}),
       ...(run.status === "interrupted" ? { recovery: { state: "interrupted" as const, replayed: false as const,
@@ -289,10 +363,35 @@ export function createRuntimeService(options: RuntimeServiceOptions) {
         ...(artifact.sha256 ? { sha256: artifact.sha256 } : {}),
         ...(artifact.bytes !== undefined ? { bytes: artifact.bytes } : {}),
       })),
+      applies: store.applyRequestsForRun(run.id).map(applySummary),
       ...(plan ? { plan: { revision: plan.revision, summary: plan.plan.summary } } : {}),
       events: events.map((event) => ({ sequence: event.sequence, type: event.type, at: event.at, data: event.data })),
       nextEventCursor: events.at(-1)?.sequence ?? after,
     };
+  }
+
+  /** Candidate worker routes in saved order. A config without worker routes uses each connector's first model. */
+  function workerRouteCandidates(cfg: RuntimeConfig): Array<{ connector: string; model: string }> {
+    if (cfg.workerRoutes.length) {
+      return cfg.workerRoutes.flatMap((route) => {
+        const parsed = parseRouteId(route);
+        return parsed && isModelAllowed(cfg, parsed.connector, parsed.model) ? [parsed] : [];
+      });
+    }
+    return cfg.connectors.flatMap((entry) => {
+      const model = entry.models[0];
+      return model && isModelAllowed(cfg, entry.connector, model) ? [{ connector: entry.connector, model }] : [];
+    });
+  }
+
+  /** First saved worker route the policy allows to edit a worktree. */
+  function resolveEditableWorkerRoute(cfg: RuntimeConfig): { connector: string; model: string } | undefined {
+    return workerRouteCandidates(cfg).find((route) => isEditingAllowed(cfg, route.connector));
+  }
+
+  /** First saved worker route the policy allows to carry out read-only work. */
+  function resolveReadWorkerRoute(cfg: RuntimeConfig): { connector: string; model: string } | undefined {
+    return workerRouteCandidates(cfg).find((route) => isCoordinationAllowed(cfg, route.connector));
   }
 
   /**
@@ -565,7 +664,10 @@ export function createRuntimeService(options: RuntimeServiceOptions) {
       try {
         plan = await executor.plan({
           goal: run.goal, prompt: run.prompt, projectPath: run.projectPath, route: coordinator, config: cfg,
-          ...(required ? { requiredRoute: required } : {}),
+          ...(required ? { requiredRoute: required } : {}), ...(run.access ? { access: run.access } : {}),
+          onEvent: (event) => recordActivity(run.id, event, {
+            phase: "planning", connector: coordinator.connector, model: coordinator.model,
+          }),
         });
         store.clearRouteProblem(coordinator.connector);
       } catch (error) {
@@ -584,19 +686,65 @@ export function createRuntimeService(options: RuntimeServiceOptions) {
           `The saved coordinator order does not include ${run.routeId}. Update the saved route order, or start the run without that coordinator.`);
         return;
       }
-      const route = resolveWorkerRoute(cfg);
-      if (!route) {
-        store.updateRun(run.id, { status: "failed", reason: "No permitted route is configured.", error: "No permitted route is configured.",
-          finishedAt: new Date().toISOString() });
-        store.insertEvent(run.id, "failed", { text: "No permitted connector and model route is configured in Honeycomb." });
-        notify({ type: "failed", runId: run.id, title: "Honeycomb has no route", body: "Configure an allowed connector and model in Honeycomb." });
-        return;
+      if (run.access === "edit") {
+        const route = resolveEditableWorkerRoute(cfg);
+        if (!route) {
+          const message = "No editing route is configured in Honeycomb. Add an editing route or start a read-only run.";
+          store.updateRun(run.id, { status: "failed", reason: "No permitted editing route is configured.", error: message,
+            finishedAt: new Date().toISOString() });
+          store.insertEvent(run.id, "failed", { text: message });
+          notify({ type: "failed", runId: run.id, title: "Honeycomb has no editing route", body: "Add an editing route and model in Honeycomb." });
+          return;
+        }
+        const chosen = required ?? route;
+        plan = {
+          summary: "One editing assignment with the saved worker route.",
+          assignments: [{ title: "Complete the requested work", goal: run.goal,
+            acceptance: "The result answers the goal and changes are in the worktree.",
+            dependsOn: [], capabilities: ["edit"], connector: chosen.connector, model: chosen.model }],
+        };
+      } else if (run.access === "read") {
+        const route = resolveReadWorkerRoute(cfg);
+        if (!route) {
+          const message = "No read-only route is configured in Honeycomb. Use an editing run or add a route that can review.";
+          store.updateRun(run.id, { status: "failed", reason: "No permitted read-only route is configured.", error: message,
+            finishedAt: new Date().toISOString() });
+          store.insertEvent(run.id, "failed", { text: message });
+          notify({ type: "failed", runId: run.id, title: "Honeycomb has no read-only route", body: "Add a route that can review in Honeycomb." });
+          return;
+        }
+        const chosen = required ?? route;
+        plan = {
+          summary: "One read-only assignment with the saved worker route.",
+          assignments: [{ title: "Complete the requested work", goal: run.goal, acceptance: "The result answers the goal.",
+            dependsOn: [], capabilities: ["read"], connector: chosen.connector, model: chosen.model }],
+        };
+      } else {
+        const route = resolveWorkerRoute(cfg);
+        if (!route) {
+          store.updateRun(run.id, { status: "failed", reason: "No permitted route is configured.", error: "No permitted route is configured.",
+            finishedAt: new Date().toISOString() });
+          store.insertEvent(run.id, "failed", { text: "No permitted connector and model route is configured in Honeycomb." });
+          notify({ type: "failed", runId: run.id, title: "Honeycomb has no route", body: "Configure an allowed connector and model in Honeycomb." });
+          return;
+        }
+        const chosen = required ?? route;
+        plan = {
+          summary: "One read-only assignment with the saved worker route.",
+          assignments: [{ title: "Complete the requested work", goal: run.goal, acceptance: "The result answers the goal.",
+            dependsOn: [], capabilities: ["read"], connector: chosen.connector, model: chosen.model }],
+        };
       }
-      plan = {
-        summary: "One read-only assignment with the saved worker route.",
-        assignments: [{ title: "Complete the requested work", goal: run.goal, acceptance: "The result answers the goal.",
-          dependsOn: [], capabilities: ["read"] }],
-      };
+    }
+    if (run.access === "edit" && !plan.assignments.some((assignment) => assignment.capabilities.includes("edit"))) {
+      refuse("The plan did not include an editing assignment.",
+        "The caller required edit access, but the coordinator planned read-only work. Start a new run with a clear editing request.");
+      return;
+    }
+    if (run.access === "read" && plan.assignments.some((assignment) => assignment.capabilities.includes("edit"))) {
+      refuse("The plan included an editing assignment for a read-only run.",
+        "The caller required read-only work, but the coordinator planned an edit. Change the request or start a run without read-only access.");
+      return;
     }
     if (plan.assignments.length > cfg.maxAssignmentsPerRun) {
       refuse("The plan exceeds the saved assignment limit.",
@@ -731,7 +879,11 @@ export function createRuntimeService(options: RuntimeServiceOptions) {
     ].join("\n\n").slice(0, MAX_PROMPT);
     dispatching.delete(assignment.id);
     void executor.run({ run, assignment, connector: route.connector, model: route.model, prompt,
-      projectPath: run.projectPath, ...(worktree ? { worktree } : {}), signal: controller.signal })
+      projectPath: run.projectPath, ...(worktree ? { worktree } : {}), signal: controller.signal,
+      onEvent: (event) => recordActivity(run.id, event, {
+        phase: "attempt", attemptId: claim.attempt.id, assignmentId: assignment.id,
+        generation: claim.attempt.generation, connector: route.connector, model: route.model,
+      }) })
       .then((result) => {
         controllers.delete(claim.attempt.id);
         nativeTasks.delete(claim.attempt.id);
@@ -988,6 +1140,12 @@ export function createRuntimeService(options: RuntimeServiceOptions) {
     };
   }
 
+  function queryRun(access: RunAccess, query: { runId?: string; projectId?: string }): RunRecord | undefined {
+    return query.runId
+      ? accessible(access, store.runForOwner(access.ownerId, query.runId))
+      : accessible(access, access.workerId ? store.latestWorkerRun(access.workerId) : store.latestRun(access.ownerId, query.projectId));
+  }
+
   const service = {
     store,
 
@@ -1054,6 +1212,21 @@ export function createRuntimeService(options: RuntimeServiceOptions) {
         }
         worker = input.worker;
       }
+      const access = parseAccess(input.access);
+      const effective = worker ?? coordinator;
+      if (effective) {
+        const parsed = parseRouteId(effective);
+        if (access === "edit" && (!parsed || !isEditingAllowed(cfg, parsed.connector))) {
+          throw new Error(`${effective} cannot edit a worktree in the saved policy. Choose an editing route or scope the run for read-only work.`);
+        }
+        if (access === "read" && (!parsed || !isCoordinationAllowed(cfg, parsed.connector))) {
+          throw new Error(`${effective} runs only with edit access in Honeycomb, so it cannot carry out read-only work. Choose a route that supports review or request edit access.`);
+        }
+      } else if (access === "edit" && !resolveEditableWorkerRoute(cfg)) {
+        throw new Error("No saved worker route can edit a worktree. Add an editing route in the route order or request a read-only run.");
+      } else if (access === "read" && !resolveReadWorkerRoute(cfg)) {
+        throw new Error("No saved worker route supports read-only work. Use an editing run or add a route that can review.");
+      }
       // A route that cannot launch is refused before a run is stored, with the step that unblocks it.
       // A recorded sign-in failure is a warning: the owner may have signed in since it was observed.
       let warning: string | undefined;
@@ -1066,12 +1239,13 @@ export function createRuntimeService(options: RuntimeServiceOptions) {
         throw new Error(text);
       }
       const hash = inputHash({ project: projectPath.toLowerCase(), goal, prompt,
-        coordinator: coordinator ?? "", worker: worker ?? "" });
+        coordinator: coordinator ?? "", worker: worker ?? "", ...(access ? { access } : {}) });
       const run = store.createRun({
         id: newId("run"), ownerId: input.ownerId, projectId: input.projectId, projectPath,
         goal, prompt, requestId, inputHash: hash, configRevision: cfg.revision,
         ...(coordinator ? { routeId: coordinator } : {}),
         ...(worker ? { workerRoute: worker } : {}),
+        ...(access ? { access } : {}),
       });
       if (run.created) {
         store.insertEvent(run.run.id, "dispatch-scheduled", { text: "Planning starts in the background.",
@@ -1097,14 +1271,140 @@ export function createRuntimeService(options: RuntimeServiceOptions) {
       return { runId: run.id, attemptId: attempt.id, worktreePath: attempt.worktreePath, ...diff };
     },
 
+    /** Saves a reviewed apply request. The desktop must approve it before the project changes. */
+    async requestApply(access: RunAccess, input: { runId: string; attemptId: string }): Promise<RuntimeApplyView> {
+      const run = accessible(access, store.runForOwner(access.ownerId, bounded(input.runId, "Run ID", 128)));
+      const attempt = store.attempt(bounded(input.attemptId, "Attempt ID", 128));
+      if (!run || !attempt || attempt.runId !== run.id) throw new Error("The run or attempt was not found.");
+      if (attempt.status === "leased" || nativeTasks.has(attempt.id)) {
+        throw new Error("Wait for the attempt to finish before requesting an apply.");
+      }
+      if (!attempt.worktreeId || !attempt.worktreePath || !attempt.baseCommit) {
+        throw new Error("This attempt has no recorded worktree to apply.");
+      }
+      const review = await worktrees.reviewApply(attempt.worktreeId);
+      if (!review.patch) throw new Error("The project branch already contains these changes.");
+      const patchTruncated = review.patch.length > MAX_APPLY_PATCH;
+      const record = store.createApplyRequest({
+        runId: run.id, attemptId: attempt.id, worktreeId: attempt.worktreeId, ownerId: run.ownerId,
+        token: review.token, branch: review.branch, targetCommit: review.targetCommit,
+        patch: review.patch.slice(0, MAX_APPLY_PATCH), patchTruncated,
+      });
+      store.insertEvent(run.id, "apply-requested", {
+        applyId: record.id, attemptId: attempt.id, branch: review.branch,
+        text: "An apply was requested and waits for approval in the Honeycomb desktop.",
+      });
+      return applyView(record, run, false);
+    },
+
+    async listApplies(access: RunAccess, query: { runId?: string; applyId?: string; status?: string; limit?: number }): Promise<RuntimeApplyView[]> {
+      const runId = query.runId !== undefined ? bounded(query.runId, "Run ID", 128) : undefined;
+      const applyId = query.applyId !== undefined ? bounded(query.applyId, "Apply ID", 128) : undefined;
+      const status = query.status === undefined || query.status === "all" ? undefined : query.status;
+      if (status !== undefined && !(APPLY_STATUSES as readonly string[]).includes(status)) {
+        throw new Error("The apply status is not valid.");
+      }
+      const limit = Math.min(Math.max(typeof query.limit === "number" && Number.isFinite(query.limit) ? Math.floor(query.limit) : 20, 1), 50);
+      const records = store.listApplyRequests(access.ownerId, {
+        ...(runId ? { runId } : {}), ...(applyId ? { applyId } : {}),
+        ...(status ? { status: status as ApplyStatus } : {}), limit,
+      });
+      // One applyId answer carries its stored preview. Lists include previews only for pending
+      // requests, and share a total patch budget so the IPC answer stays bounded.
+      let patchBudget = applyId ? MAX_APPLY_PATCH : MAX_APPLY_LIST_PATCH;
+      return records.map((record) => {
+        const view = applyView(record, store.runForOwner(access.ownerId, record.runId), false);
+        if (record.patch === undefined) return view;
+        if (!applyId && record.status !== "pending") return view;
+        if (patchBudget <= 0) return view;
+        const patch = record.patch.slice(0, patchBudget);
+        patchBudget -= patch.length;
+        return {
+          ...view, patch,
+          ...(record.patchTruncated || patch.length < record.patch.length ? { patchTruncated: true } : {}),
+        };
+      });
+    },
+
+    /** Applies or rejects a pending request. A changed worktree is refused as stale. */
+    async decideApply(access: RunAccess, input: { applyId: string; approve: boolean }): Promise<RuntimeApplyView> {
+      const record = store.applyRequest(bounded(input.applyId, "Apply ID", 128));
+      if (!record || record.ownerId !== access.ownerId) throw new Error("The apply request was not found.");
+      const run = store.run(record.runId);
+      if (!run) throw new Error("The run was not found.");
+      if (record.status !== "pending") return applyView(record, run, false);
+      const now = new Date().toISOString();
+      if (!input.approve) {
+        const updated = store.updateApplyRequest(record.id, {
+          status: "rejected", decidedAt: now, reason: "The owner rejected the apply request.",
+        });
+        store.insertEvent(run.id, "apply-rejected", {
+          applyId: record.id, attemptId: record.attemptId, text: "The owner rejected the apply request.",
+        });
+        return applyView(updated, run, false);
+      }
+      try {
+        const result = await worktrees.apply(record.worktreeId, record.token);
+        if (result.status === "stale") {
+          const reason = "The worktree changed after this apply was requested. Request a fresh apply.";
+          const updated = store.updateApplyRequest(record.id, { status: "stale", decidedAt: now, reason });
+          store.insertEvent(run.id, "apply-stale", { applyId: record.id, attemptId: record.attemptId, text: reason });
+          return applyView(updated, run, false);
+        }
+        const updated = store.updateApplyRequest(record.id, {
+          status: "applied", decidedAt: now, commit: result.commit,
+        });
+        store.insertEvent(run.id, "applied", {
+          applyId: record.id, attemptId: record.attemptId, commit: result.commit, branch: result.branch,
+          text: `Applied the reviewed worktree as commit ${result.commit.slice(0, 12)} on ${result.branch}.`,
+        });
+        return applyView(updated, run, false);
+      } catch (error) {
+        const message = (error instanceof Error ? error.message : String(error)).slice(0, 1_000);
+        const updated = store.updateApplyRequest(record.id, { status: "failed", decidedAt: now, reason: message });
+        store.insertEvent(run.id, "apply-failed", { applyId: record.id, attemptId: record.attemptId, text: message });
+        return applyView(updated, run, false);
+      }
+    },
+
+    async withdrawApply(access: RunAccess, input: { applyId: string }): Promise<RuntimeApplyView> {
+      const record = store.applyRequest(bounded(input.applyId, "Apply ID", 128));
+      if (!record || record.ownerId !== access.ownerId) throw new Error("The apply request was not found.");
+      const run = store.run(record.runId);
+      if (!run) throw new Error("The run was not found.");
+      if (record.status !== "pending") return applyView(record, run, false);
+      const reason = "The requester withdrew the apply request.";
+      const updated = store.updateApplyRequest(record.id, {
+        status: "withdrawn", decidedAt: new Date().toISOString(), reason,
+      });
+      store.insertEvent(run.id, "apply-withdrawn", { applyId: record.id, attemptId: record.attemptId, text: reason });
+      return applyView(updated, run, false);
+    },
+
     async get(access: RunAccess, query: { runId?: string; latest?: boolean; projectId?: string; eventsAfter?: number; eventLimit?: number }):
       Promise<RunView | undefined> {
       const after = Number.isSafeInteger(query.eventsAfter) && (query.eventsAfter ?? 0) >= 0 ? query.eventsAfter! : 0;
       const limit = Math.min(Math.max(query.eventLimit ?? 100, 1), 200);
-      const run = query.runId
-        ? accessible(access, store.runForOwner(access.ownerId, query.runId))
-        : accessible(access, access.workerId ? store.latestWorkerRun(access.workerId) : store.latestRun(access.ownerId, query.projectId));
+      const run = queryRun(access, query);
       return run ? view(run, true, after, limit) : undefined;
+    },
+
+    /** Waits until the run finishes, needs attention, or the bounded wait ends. */
+    async wait(access: RunAccess, query: { runId?: string; latest?: boolean; projectId?: string; eventsAfter?: number; eventLimit?: number; waitMs?: number }):
+      Promise<RunView | undefined> {
+      const after = Number.isSafeInteger(query.eventsAfter) && (query.eventsAfter ?? 0) >= 0 ? query.eventsAfter! : 0;
+      const limit = Math.min(Math.max(query.eventLimit ?? 100, 1), 200);
+      const waitMs = typeof query.waitMs === "number" && Number.isFinite(query.waitMs)
+        ? Math.max(0, Math.min(Math.floor(query.waitMs), 30_000)) : 0;
+      const deadline = Date.now() + waitMs;
+      for (;;) {
+        const run = queryRun(access, query);
+        if (!run) return undefined;
+        if (terminal(run.status) || run.status === "waiting" || Date.now() >= deadline) {
+          return view(run, true, after, limit);
+        }
+        await sleep(Math.min(100, Math.max(1, deadline - Date.now())));
+      }
     },
 
     async latest(ownerId: string, projectId?: string): Promise<RunView | undefined> {
@@ -1112,8 +1412,8 @@ export function createRuntimeService(options: RuntimeServiceOptions) {
       return run ? view(run) : undefined;
     },
 
-    async list(ownerId: string, limit = 20): Promise<RunView[]> {
-      return store.listRuns(ownerId, Math.min(Math.max(limit, 1), 50)).map((run) => view(run, false));
+    async list(ownerId: string, limit = 20, projectId?: string): Promise<RunView[]> {
+      return store.listRuns(ownerId, Math.min(Math.max(limit, 1), 50), projectId).map((run) => view(run, false));
     },
 
     async routes(_ownerId: string): Promise<SavedRouteView[]> {

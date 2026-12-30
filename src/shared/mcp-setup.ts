@@ -14,10 +14,19 @@ export interface FreebuffMcpSetupStatus {
   detail?: string;
 }
 
+/** The localhost Streamable HTTP MCP endpoint for apps that support remote MCP servers. */
+export interface McpHttpStatus {
+  running: boolean;
+  /** Complete localhost URL including its access token. Present only while the endpoint runs. */
+  url?: string;
+  detail?: string;
+}
+
 export interface McpSetupStatus {
   dataDir: string;
   entry: string;
   runtimeRunning: boolean;
+  http: McpHttpStatus;
   codex: {
     found: boolean;
     configured: boolean;
@@ -26,6 +35,18 @@ export interface McpSetupStatus {
   freebuff: FreebuffMcpSetupStatus;
   /** A complete `codex mcp add` command, for copying when the button cannot run. */
   setupCommand: string;
+}
+
+export const MCP_HTTP_HOST = "127.0.0.1";
+export const MCP_HTTP_PATH = "/mcp";
+
+/** Build the copyable localhost link for the runtime's Streamable HTTP MCP endpoint. */
+export function mcpHttpUrl(port: number, token: string): string {
+  if (!Number.isSafeInteger(port) || port < 1 || port > 65_535) {
+    throw new Error("The MCP HTTP port is not valid.");
+  }
+  if (!/^[a-f0-9]{64}$/.test(token)) throw new Error("The MCP HTTP token is not valid.");
+  return `http://${MCP_HTTP_HOST}:${port}${MCP_HTTP_PATH}?token=${token}`;
 }
 
 /** Freebuff keeps MCP servers under `mcpServers` in this shared home config. */

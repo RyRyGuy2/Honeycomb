@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
-import { ensureRuntime, readOwnerToken, stopRuntime } from "../dist/runtime/launcher.js";
+import { ensureRuntime, pingRuntime, readOwnerToken, stopRuntime } from "../dist/runtime/launcher.js";
 import { callRuntime, runtimeEndpointPath } from "../dist/runtime/ipc.js";
 import { parsePlan, parseRunLink, runUrl } from "../dist/shared/runtime.js";
 
@@ -400,7 +400,10 @@ test("an adapter-started runtime survives the host killing its process tree",
     if (token) await stopRuntime({ dataDir, token, endpoint: runtimeEndpointPath(dataDir) }).catch(() => undefined);
     await rm(root, { recursive: true, force: true, maxRetries: 20, retryDelay: 50 });
   });
-  await waitFor(() => readOwnerToken(dataDir), "the adapter-start runtime token", 30_000);
+  await waitFor(async () => {
+    const token = await readOwnerToken(dataDir);
+    return token && await pingRuntime(runtimeEndpointPath(dataDir)) ? token : undefined;
+  }, "the adapter-start runtime token and endpoint", 30_000);
   const token = await readOwnerToken(dataDir);
   const call = (method, params = {}) => callRuntime({ path: runtimeEndpointPath(dataDir) }, token, method, params);
   const scope = await call("scope_project", { path: project });

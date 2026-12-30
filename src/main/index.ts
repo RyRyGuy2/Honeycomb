@@ -44,8 +44,8 @@ import { createSmartWorkflows } from "../service/smart-workflow.js";
 import { parseSmartSettings } from "../service/smart-routing.js";
 import { ensureRuntime, type RuntimeHandle } from "../runtime/launcher.js";
 import { callRuntime } from "../runtime/ipc.js";
-import { CONNECTOR_DEFAULT_MODEL, type RuntimeRunView } from "../shared/runtime.js";
-import { codexMcpAddArgs, codexMcpGetArgs, codexMcpRemoveArgs, formatArgv, type McpLaunchSpec, type McpSetupStatus } from "../shared/mcp-setup.js";
+import { CONNECTOR_DEFAULT_MODEL, type RuntimeApplyView, type RuntimeRunView } from "../shared/runtime.js";
+import { codexMcpAddArgs, codexMcpGetArgs, codexMcpRemoveArgs, formatArgv, type McpHttpStatus, type McpLaunchSpec, type McpSetupStatus } from "../shared/mcp-setup.js";
 import { guardPolicyWrite } from "../service/routing-policy-store.js";
 import { parseContinuousRequest } from "../shared/continuous.js";
 import type { SmartCatalogEntry } from "../service/smart-routing.js";
@@ -81,6 +81,7 @@ const RENDERER_ASSETS = new Map<string, readonly [filename: string, contentType:
   ["/app.js", ["app.js", "text/javascript"]],
   ["/connector-setup.js", ["connector-setup.js", "text/javascript"]],
   ["/smart.js", ["smart.js", "text/javascript"]],
+  ["/activity-view.js", ["activity-view.js", "text/javascript"]],
   ["/workflow-graph.js", ["workflow-graph.js", "text/javascript"]],
   ["/graph-layout-persistence.js", ["graph-layout-persistence.js", "text/javascript"]],
   ["/agent-graph-view.js", ["agent-graph-view.js", "text/javascript"]],
@@ -88,6 +89,7 @@ const RENDERER_ASSETS = new Map<string, readonly [filename: string, contentType:
   ["/documents-view.js", ["documents-view.js", "text/javascript"]],
   ["/xterm.js", ["xterm.js", "text/javascript"]],
   ["/xterm.css", ["xterm.css", "text/css"]],
+  ["/shared/activity.js", ["../shared/activity.js", "text/javascript"]],
   ["/shared/connectors.js", ["../shared/connectors.js", "text/javascript"]],
   ["/shared/connector-roles.js", ["../shared/connector-roles.js", "text/javascript"]],
   ["/shared/conversations.js", ["../shared/conversations.js", "text/javascript"]],
@@ -134,7 +136,7 @@ const readOnlyCalls = new Set<keyof IpcCalls>([
   "list-agent-graphs", "read-agent-graph", "read-agent-graph-layout", "graph-templates",
   "read-workflow-graph-layout", "list-graph-executions", "read-graph-execution",
   "smart-settings", "commit-settings", "agent-run-settings", "connector-quotas", "connector-setup-info", "usage-history",
-  "runtime-run", "runtime-list", "mcp-setup-status", "usage-plan",
+  "runtime-run", "runtime-list", "runtime-applies", "mcp-setup-status", "usage-plan",
   "documents-list-tree", "documents-read-overview", "documents-read", "documents-search",
   "document-chat-history", "document-chat-pending",
 ]);
@@ -470,6 +472,7 @@ let runtimeHandle: RuntimeHandle | undefined;
 let runtimeConfigRevision = 0;
 const runtimeNotifications = new Set<Notification>();
 const runtimeNotified = new Map<string, string>();
+const runtimeApplyNotified = new Set<string>();
 
 async function runtimeHandleReady(): Promise<RuntimeHandle> {
   runtimeHandle ??= await ensureRuntime({ dataDir: runtimeDataDir() });
@@ -479,6 +482,22 @@ async function runtimeHandleReady(): Promise<RuntimeHandle> {
 async function runtimeCall(method: string, params: Record<string, unknown> = {}): Promise<unknown> {
   const handle = await runtimeHandleReady();
   return callRuntime({ path: handle.endpoint }, handle.token, method, params);
+}
+
+/** Pending applies for notifications when no run is chosen, or the recorded applies for one run. */
+async function runtimeApplies(runId?: string): Promise<RuntimeApplyView[]> {
+  const params = runId ? { runId, limit: 20 } : { status: "pending", limit: 20 };
+  return await runtimeCall("list_applies", params) as RuntimeApplyView[];
+}
+
+/** The desktop owner approves or rejects one pending apply request. The runtime re-checks the review. */
+async function decideRuntimeApply(request: unknown): Promise<RuntimeApplyView> {
+  const record = asRecord(request);
+  if (!record || typeof record.applyId !== "string" || !record.applyId.trim() || record.applyId.length > 128 ||
+      typeof record.approve !== "boolean") {
+    throw new Error("Invalid apply decision.");
+  }
+  return await runtimeCall("decide_apply", { applyId: record.applyId, approve: record.approve }) as RuntimeApplyView;
 }
 
 /** The desktop, its MCP adapter and the runtime share one data folder and launch command. */
@@ -534,12 +553,32 @@ async function runCodexMcp(args: string[]): Promise<{ code: number | null; outpu
   return { code: result.code, output: `${result.output}\n${result.stderr}`.trim() };
 }
 
+/** Reads the localhost MCP link status from a runtime_status answer. Missing means an older runtime. */
+function parseMcpHttpStatus(report: unknown): McpHttpStatus {
+  const record = asRecord(report);
+  if (!record || record.mcpHttp === undefined) {
+    return {
+      running: false,
+      detail: "The running background runtime is from an older Honeycomb build. Restart the runtime to load the localhost link.",
+    };
+  }
+  const http = asRecord(record.mcpHttp);
+  if (http?.running === true && typeof http.url === "string" && http.url) {
+    return { running: true, url: http.url };
+  }
+  return {
+    running: false,
+    ...(typeof http?.detail === "string" && http.detail ? { detail: http.detail } : {}),
+  };
+}
+
 async function mcpSetupStatus(): Promise<McpSetupStatus> {
   const launch = mcpLaunchSpec();
   const status: McpSetupStatus = {
     dataDir: runtimeDataDir(),
     entry: launch.args[0] ?? "",
     runtimeRunning: false,
+    http: { running: false },
     codex: { found: false, configured: false },
     freebuff: await freebuffMcp.status(),
     setupCommand: mcpSetupCommand(),
@@ -547,6 +586,7 @@ async function mcpSetupStatus(): Promise<McpSetupStatus> {
   try {
     const report = await runtimeCall("runtime_status") as { pid?: unknown };
     status.runtimeRunning = typeof report.pid === "number";
+    status.http = parseMcpHttpStatus(report);
   } catch { /* The runtime can be starting or unavailable. */ }
   try {
     status.codex.found = Boolean(await resolveExecutable(providers.get("codex")!));
@@ -570,6 +610,15 @@ async function mcpSetupStatus(): Promise<McpSetupStatus> {
 /** The setup command is built here, so the renderer never supplies clipboard text. */
 function mcpSetupCommand(): string {
   return `codex ${formatArgv(codexMcpAddArgs("honeycomb", mcpLaunchSpec()))}`;
+}
+
+/** The localhost link comes from the authenticated runtime status, never from the renderer. */
+async function copyMcpHttpLink(): Promise<void> {
+  const http = parseMcpHttpStatus(await runtimeCall("runtime_status"));
+  if (!http.running || !http.url) {
+    throw new Error(http.detail || "The localhost MCP link is not ready yet. Wait for the Honeycomb runtime, then try again.");
+  }
+  clipboard.writeText(http.url);
 }
 
 async function setupCodexMcp(): Promise<McpSetupStatus> {
@@ -663,6 +712,24 @@ function notifyRuntimeRun(run: RuntimeRunView): void {
   notice.show();
 }
 
+async function pollRuntimeApplies(): Promise<void> {
+  const pending = await runtimeCall("list_applies", { status: "pending", limit: 10 }) as RuntimeApplyView[];
+  if (runtimeApplyNotified.size > 200) runtimeApplyNotified.clear();
+  for (const apply of pending) {
+    if (runtimeApplyNotified.has(apply.applyId)) continue;
+    runtimeApplyNotified.add(apply.applyId);
+    if (!Notification.isSupported()) continue;
+    const notice = new Notification({
+      title: "Honeycomb apply request",
+      body: `${(apply.goal ?? "A run").slice(0, 120)} — review and approve it in Honeycomb.`,
+    });
+    notice.on("click", () => openRuntimeRun(apply.runId));
+    notice.on("close", () => runtimeNotifications.delete(notice));
+    runtimeNotifications.add(notice);
+    notice.show();
+  }
+}
+
 async function pollRuntimeRuns(): Promise<void> {
   try {
     const runs = await runtimeCall("runtime-list") as RuntimeRunView[];
@@ -674,6 +741,9 @@ async function pollRuntimeRuns(): Promise<void> {
       runtimeNotified.set(run.runId, run.status);
     }
   } catch { /* The runtime may not be starting or may be updating. */ }
+  try {
+    await pollRuntimeApplies();
+  } catch { /* The runtime may not be starting, or an older runtime has no apply requests. */ }
 }
 
 function openRuntimeRun(runId?: string): void {
@@ -2122,9 +2192,15 @@ function registerHandlers() {
     if (typeof runId !== "string" || !runId) throw new Error("Invalid run ID.");
     return await runtimeCall("cancel_run", { runId }) as RuntimeRunView | undefined;
   });
+  handle("runtime-applies", async (runId) => {
+    if (runId !== undefined && (typeof runId !== "string" || runId.length > 128)) throw new Error("Invalid run ID.");
+    return await runtimeApplies(typeof runId === "string" && runId ? runId : undefined);
+  });
+  handle("runtime-decide-apply", (request) => decideRuntimeApply(request));
   handle("mcp-setup-status", () => mcpSetupStatus());
   handle("mcp-setup-codex", () => setupCodexMcp());
   handle("copy-mcp-setup-command", () => clipboard.writeText(mcpSetupCommand()));
+  handle("copy-mcp-http-link", () => copyMcpHttpLink());
   handle("mcp-setup-freebuff", () => setupFreebuffMcp());
   handle("copy-mcp-freebuff-config", () => clipboard.writeText(freebuffMcp.copyText()));
   handle("sidebar-menu", async (request, window) => {

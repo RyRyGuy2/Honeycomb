@@ -9,6 +9,7 @@ import { checkProvider, providerEnvironment, providers } from "../providers/inde
 import { parseEffort, streamCodexChat, streamCodexEdit, streamHeadlessCli, streamOpenCodeChat, streamOpenCodeEdit, streamProvider } from "../providers/stream.js";
 import type { StreamEvent } from "../providers/stream.js";
 import type { ProviderAdapter, ProviderUsageEvent } from "../providers/types.js";
+import { ACTIVITY_TEXT_LIMIT, activityText } from "../shared/activity.js";
 import { isConcurrencyLimit } from "../shared/agent-runs.js";
 import type {
   CliProviderId, FinishedRunStatus, FreebuffContext, ProjectFolder, Run, RunCapacity, RunEventData, RunUsage, WorktreeState,
@@ -95,6 +96,8 @@ export function createRunService(
     parallelReads?: boolean;
     /** A connector removed from Honeycomb cannot start new runs, including saved workflow and graph steps. */
     isProviderAvailable?: (id: CliProviderId) => boolean;
+    /** Receives each appended event with its run, for durable observers such as the runtime. */
+    onEvent?: (run: Run, event: Run["events"][number]) => void;
   } = {},
 ) {
   const history: Run[] = [];
@@ -180,7 +183,13 @@ export function createRunService(
   }
 
   function append(run: Run, event: RunEventData) {
-    run.events.push({ ...event, runId: run.id, sequence: ++run.revision, at: new Date().toISOString() });
+    const recorded = { ...event, runId: run.id, sequence: ++run.revision, at: new Date().toISOString() };
+    run.events.push(recorded);
+    try {
+      options.onEvent?.(run, recorded);
+    } catch {
+      // An observer must not break the run that emitted the event.
+    }
     publish(run);
   }
 
@@ -291,6 +300,17 @@ export function createRunService(
             pendingUpdate = undefined;
             publish(run);
           }, 40);
+        } else if (event.type === "tool_call" || event.type === "tool_result") {
+          const text = activityText(event.text, ACTIVITY_TEXT_LIMIT);
+          if (!text) return;
+          const tool = activityText(event.tool, 200);
+          const detail = activityText(event.detail, 500);
+          append(run, {
+            type: event.type, text,
+            ...(tool ? { tool } : {}),
+            ...(event.state ? { state: event.state } : {}),
+            ...(detail ? { detail } : {}),
+          });
         } else {
           const text = displayText(event.text, MAX_MESSAGE_LENGTH);
           if (text) append(run, { type: event.type, text });

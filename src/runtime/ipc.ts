@@ -4,6 +4,7 @@ import { chmod, unlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { RuntimeConfig } from "../shared/runtime.js";
+import type { McpHttpStatus } from "../shared/mcp-setup.js";
 import { tokenHash, type RuntimeStore } from "./store.js";
 import type { RunAccess, RuntimeService } from "./service.js";
 
@@ -16,7 +17,8 @@ import type { RunAccess, RuntimeService } from "./service.js";
 const MAX_LINE = 2 * 1024 * 1024;
 const OWNER_ONLY = new Set([
   "routes", "select_route", "scope_project", "start_run", "cancel_run", "register_worker", "worktree_diff",
-  "list_runs", "runtime_status", "shutdown_runtime", "report_failure",
+  "list_runs", "runtime_status", "shutdown_runtime", "report_failure", "reload_config",
+  "request_apply", "decide_apply", "withdraw_apply", "list_applies",
 ]);
 
 export interface RuntimeEndpoint {
@@ -58,6 +60,7 @@ export function createRuntimeIpc(options: {
   endpoint: RuntimeEndpoint;
   config: () => RuntimeConfig;
   reloadConfig?: () => RuntimeConfig | Promise<RuntimeConfig>;
+  mcpHttp?: () => McpHttpStatus;
   onShutdown?: () => void;
   log?: (message: string) => void;
 }): {
@@ -110,7 +113,8 @@ export function createRuntimeIpc(options: {
       switch (method) {
         case "runtime_status":
           return { pid: process.pid, endpoint: options.endpoint.path, dataDir: options.endpoint.dataDir,
-            configRevision: options.config().revision, runs: options.store.listRuns(access.ownerId, 100).length };
+            configRevision: options.config().revision, runs: options.store.listRuns(access.ownerId, 100).length,
+            mcpHttp: options.mcpHttp?.() ?? { running: false } };
         case "reload_config": {
           const config = (await options.reloadConfig?.()) ?? options.config();
           options.service.configChanged();
@@ -134,6 +138,7 @@ export function createRuntimeIpc(options: {
             requestId: text(params.requestId, "The request ID", 120),
             ...(typeof params.coordinator === "string" ? { coordinator: params.coordinator } : {}),
             ...(typeof params.worker === "string" ? { worker: params.worker } : {}),
+            ...(typeof params.access === "string" ? { access: params.access } : {}),
           });
         case "get_run": {
           const run = await options.service.get(access, {
@@ -145,12 +150,45 @@ export function createRuntimeIpc(options: {
           });
           return run ?? null;
         }
+        case "wait_run": {
+          const run = await options.service.wait(access, {
+            ...(typeof params.runId === "string" ? { runId: params.runId } : {}),
+            latest: params.latest !== false,
+            ...(typeof params.projectId === "string" ? { projectId: params.projectId } : {}),
+            ...(typeof params.eventsAfter === "number" ? { eventsAfter: params.eventsAfter } : {}),
+            ...(typeof params.eventLimit === "number" ? { eventLimit: params.eventLimit } : {}),
+            ...(typeof params.waitMs === "number" ? { waitMs: params.waitMs } : {}),
+          });
+          return run ?? null;
+        }
         case "worktree_diff":
           return options.service.worktreeDiff(access, text(params.runId, "The run ID", 128), text(params.attemptId, "The attempt ID", 128));
         case "list_runs":
-          return options.service.list(access.ownerId, typeof params.limit === "number" ? params.limit : 20);
+          return options.service.list(access.ownerId, typeof params.limit === "number" ? params.limit : 20,
+            typeof params.projectId === "string" ? params.projectId : undefined);
         case "cancel_run":
           return await options.service.cancel(access, text(params.runId, "The run ID", 128)) ?? null;
+        case "request_apply":
+          return await options.service.requestApply(access, {
+            runId: text(params.runId, "The run ID", 128),
+            attemptId: text(params.attemptId, "The attempt ID", 128),
+          });
+        case "list_applies":
+          return await options.service.listApplies(access, {
+            ...(typeof params.runId === "string" ? { runId: params.runId } : {}),
+            ...(typeof params.applyId === "string" ? { applyId: params.applyId } : {}),
+            ...(typeof params.status === "string" ? { status: params.status } : {}),
+            ...(typeof params.limit === "number" ? { limit: params.limit } : {}),
+          });
+        case "decide_apply": {
+          if (typeof params.approve !== "boolean") throw new Error("approve must be true or false.");
+          return await options.service.decideApply(access, {
+            applyId: text(params.applyId, "The apply ID", 128),
+            approve: params.approve,
+          });
+        }
+        case "withdraw_apply":
+          return await options.service.withdrawApply(access, { applyId: text(params.applyId, "The apply ID", 128) });
         case "register_worker":
           return await options.service.registerWorker(access.ownerId, {
             projectId: text(params.projectId, "The project ID", 128),

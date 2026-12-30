@@ -113,7 +113,8 @@ export async function ensureRuntime(options: {
         return undefined;
       });
     }
-    let ready = await waitForToken(dataDir, timeout);
+    // A failed outside-tree launch has no process to wait for.
+    let ready = startScript ? await waitForToken(dataDir, timeout) : undefined;
     if (!ready) {
       const log = openSync(join(dataDir, "runtime-start.log"), "a");
       try {

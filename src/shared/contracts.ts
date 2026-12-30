@@ -240,8 +240,12 @@ export type FreebuffReview =
   | { available: false }
   | { available: true; diff: RunDiff; transcriptReady: boolean; savedExchanges: FreebuffExchange[] };
 
+/** Lifecycle state a connector reports for one tool operation. */
+export type ToolActivityState = "started" | "completed" | "failed" | "awaiting-approval";
+
 export type RunEventData =
-  | { type: "started" | "stopping" | "tool_call" | "tool_result" | "notice" | "error"; text: string }
+  | { type: "started" | "stopping" | "notice" | "error"; text: string }
+  | { type: "tool_call" | "tool_result"; text: string; tool?: string; state?: ToolActivityState; detail?: string }
   | { type: "message"; text: string; updatedAt?: string }
   | { type: "finished"; status: FinishedRunStatus; text: string }
   | { type: "test_result"; text: string; passed: boolean }
@@ -847,9 +851,12 @@ export interface IpcCalls {
   "runtime-run": (runId?: string) => import("./runtime.js").RuntimeRunView | undefined;
   "runtime-list": () => import("./runtime.js").RuntimeRunView[];
   "runtime-cancel": (runId: string) => import("./runtime.js").RuntimeRunView | undefined;
+  "runtime-applies": (runId?: string) => import("./runtime.js").RuntimeApplyView[];
+  "runtime-decide-apply": (request: { applyId: string; approve: boolean }) => import("./runtime.js").RuntimeApplyView;
   "mcp-setup-status": () => import("./mcp-setup.js").McpSetupStatus;
   "mcp-setup-codex": () => import("./mcp-setup.js").McpSetupStatus;
   "copy-mcp-setup-command": () => void;
+  "copy-mcp-http-link": () => void;
   "mcp-setup-freebuff": () => import("./mcp-setup.js").McpSetupStatus;
   "copy-mcp-freebuff-config": () => void;
   "documents-list-tree": (projectPath: string) => DocumentNode[];
@@ -989,9 +996,12 @@ export interface HoneycombApi {
   runtimeRun: Invoke<"runtime-run">;
   runtimeList: Invoke<"runtime-list">;
   runtimeCancel: Invoke<"runtime-cancel">;
+  runtimeApplies: Invoke<"runtime-applies">;
+  runtimeDecideApply: Invoke<"runtime-decide-apply">;
   mcpSetupStatus: Invoke<"mcp-setup-status">;
   setupCodexMcp: Invoke<"mcp-setup-codex">;
   copyMcpSetupCommand: Invoke<"copy-mcp-setup-command">;
+  copyMcpHttpLink: Invoke<"copy-mcp-http-link">;
   setupFreebuffMcp: Invoke<"mcp-setup-freebuff">;
   copyFreebuffMcpConfig: Invoke<"copy-mcp-freebuff-config">;
   listDocumentTree: Invoke<"documents-list-tree">;

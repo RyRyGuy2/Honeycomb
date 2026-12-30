@@ -4,7 +4,8 @@ import { dirname } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { ROUTE_PROBLEM_TTL_MS } from "../shared/runtime.js";
 import type {
-  AssignmentCapability, AssignmentStatus, AttemptStatus, RunStatus, RuntimePlan, WaitingReason, WorkerExecutionMode,
+  ApplyStatus, AssignmentCapability, AssignmentStatus, AttemptStatus, RunAccessMode, RunStatus, RuntimePlan, WaitingReason,
+  WorkerExecutionMode,
 } from "../shared/runtime.js";
 
 /**
@@ -27,6 +28,7 @@ export interface RunRecord {
   workerRoute?: string;
   coordinator?: string;
   coordinatorModel?: string;
+  access?: RunAccessMode;
   status: RunStatus;
   waitingReason?: WaitingReason;
   reason?: string;
@@ -40,6 +42,9 @@ export interface RunRecord {
   startedAt?: string;
   finishedAt?: string;
 }
+
+/** Maximum activity rows kept per runtime run; the oldest rows are dropped with one marker. */
+export const MAX_STORED_ACTIVITY = 60;
 
 export interface RunEventRecord {
   runId: string;
@@ -99,6 +104,25 @@ export interface AttemptUsage {
   source?: string;
 }
 
+export interface ApplyRequestRecord {
+  id: string;
+  runId: string;
+  attemptId: string;
+  worktreeId: string;
+  ownerId: string;
+  status: ApplyStatus;
+  token: string;
+  branch: string;
+  targetCommit: string;
+  patch?: string;
+  patchTruncated: boolean;
+  requestedAt: string;
+  decidedAt?: string;
+  commit?: string;
+  reason?: string;
+  updatedAt: string;
+}
+
 export interface WorkerRecord {
   id: string;
   ownerId: string;
@@ -146,6 +170,7 @@ export interface NewRun {
   workerRoute?: string;
   coordinator?: string;
   coordinatorModel?: string;
+  access?: RunAccessMode;
 }
 
 export interface RouteProblem {
@@ -220,6 +245,7 @@ CREATE TABLE IF NOT EXISTS runs (
   worker_route TEXT,
   coordinator TEXT,
   coordinator_model TEXT,
+  access TEXT,
   status TEXT NOT NULL,
   waiting_reason TEXT,
   reason TEXT,
@@ -322,6 +348,25 @@ CREATE TABLE IF NOT EXISTS artifacts (
   bytes INTEGER,
   created_at TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS apply_requests (
+  id TEXT PRIMARY KEY,
+  run_id TEXT NOT NULL,
+  attempt_id TEXT NOT NULL,
+  worktree_id TEXT NOT NULL,
+  owner_id TEXT NOT NULL,
+  status TEXT NOT NULL,
+  token TEXT NOT NULL,
+  branch TEXT NOT NULL,
+  target_commit TEXT NOT NULL,
+  patch TEXT,
+  patch_truncated INTEGER NOT NULL DEFAULT 0,
+  requested_at TEXT NOT NULL,
+  decided_at TEXT,
+  commit_hash TEXT,
+  reason TEXT,
+  updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS apply_requests_run ON apply_requests (run_id, requested_at DESC);
 CREATE TABLE IF NOT EXISTS route_health (
   connector TEXT PRIMARY KEY,
   status TEXT NOT NULL,
@@ -378,6 +423,7 @@ export class RuntimeStore {
       .map((row) => String((row as Record<string, unknown>).name)));
     const runs = columns("runs");
     if (!runs.has("worker_route")) this.database.exec("ALTER TABLE runs ADD COLUMN worker_route TEXT");
+    if (!runs.has("access")) this.database.exec("ALTER TABLE runs ADD COLUMN access TEXT");
     const attempts = columns("attempts");
     if (!attempts.has("connector")) this.database.exec("ALTER TABLE attempts ADD COLUMN connector TEXT");
     if (!attempts.has("model")) this.database.exec("ALTER TABLE attempts ADD COLUMN model TEXT");
@@ -418,6 +464,7 @@ export class RuntimeStore {
       ...(text(row.worker_route) ? { workerRoute: String(row.worker_route) } : {}),
       ...(text(row.coordinator) ? { coordinator: String(row.coordinator) } : {}),
       ...(text(row.coordinator_model) ? { coordinatorModel: String(row.coordinator_model) } : {}),
+      ...(text(row.access) === "read" || text(row.access) === "edit" ? { access: String(row.access) as RunAccessMode } : {}),
       status: String(row.status) as RunStatus,
       ...(text(row.waiting_reason) ? { waitingReason: String(row.waiting_reason) as WaitingReason } : {}),
       ...(text(row.reason) ? { reason: String(row.reason) } : {}),
@@ -492,11 +539,11 @@ export class RuntimeStore {
       const at = new Date().toISOString();
       this.database.prepare(`INSERT INTO runs
         (id, owner_id, project_id, project_path, goal, prompt, request_id, input_hash, config_revision,
-         route_id, worker_route, coordinator, coordinator_model, status, created_at, updated_at, started_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'queued', ?, ?, ?)`).run(
+         route_id, worker_route, coordinator, coordinator_model, access, status, created_at, updated_at, started_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'queued', ?, ?, ?)`).run(
         input.id, input.ownerId, input.projectId, input.projectPath, input.goal, input.prompt, input.requestId,
         input.inputHash, input.configRevision, input.routeId ?? null, input.workerRoute ?? null,
-        input.coordinator ?? null, input.coordinatorModel ?? null, at, at, at,
+        input.coordinator ?? null, input.coordinatorModel ?? null, input.access ?? null, at, at, at,
       );
       this.insertEvent(input.id, "accepted", { text: "Honeycomb accepted this run.", projectId: input.projectId });
       this.insertEvent(input.id, "queued", { text: "The run is queued for planning." });
@@ -577,6 +624,41 @@ export class RuntimeStore {
       .run(runId, sequence, type, at, JSON.stringify(data));
     this.database.prepare("UPDATE runs SET updated_at = ? WHERE id = ?").run(at, runId);
     return { runId, sequence, type, at, data };
+  }
+
+  /**
+   * Stores one bounded live-activity row. When the per-run cap is reached, the oldest activity is
+   * dropped and a single truncation marker is recorded so the view can say older rows are gone.
+   */
+  insertActivity(runId: string, data: Record<string, unknown>, limit = MAX_STORED_ACTIVITY): RunEventRecord {
+    return this.transaction(() => {
+      const row = this.database.prepare("SELECT COUNT(*) AS count FROM run_events WHERE run_id = ? AND type = 'activity'")
+        .get(runId) as Record<string, unknown> | undefined;
+      const count = Number(row?.count ?? 0);
+      const capped = Math.min(Math.max(limit, 1), MAX_STORED_ACTIVITY);
+      if (count >= capped) {
+        const marker = this.database.prepare("SELECT 1 AS found FROM run_events WHERE run_id = ? AND type = 'activity-truncated' LIMIT 1")
+          .get(runId);
+        if (!marker) {
+          this.insertEvent(runId, "activity-truncated", {
+            text: `Older connector activity was dropped. Honeycomb keeps the newest ${capped} activity entries for this run.`,
+            limit: capped,
+          });
+        }
+        const excess = count - capped + 1;
+        const oldest = this.database.prepare("SELECT seq FROM run_events WHERE run_id = ? AND type = 'activity' ORDER BY seq ASC LIMIT ?")
+          .all(runId, excess) as Array<{ seq: number }>;
+        const remove = this.database.prepare("DELETE FROM run_events WHERE run_id = ? AND seq = ?");
+        for (const entry of oldest) remove.run(runId, entry.seq);
+      }
+      return this.insertEvent(runId, "activity", data);
+    });
+  }
+
+  activityCount(runId: string): number {
+    const row = this.database.prepare("SELECT COUNT(*) AS count FROM run_events WHERE run_id = ? AND type = 'activity'")
+      .get(runId) as Record<string, unknown> | undefined;
+    return Number(row?.count ?? 0);
   }
 
   events(runId: string, after = 0, limit = 100): RunEventRecord[] {
@@ -935,6 +1017,90 @@ export class RuntimeStore {
         ...(row.bytes === null || row.bytes === undefined ? {} : { bytes: Number(row.bytes) }),
         createdAt: String(row.created_at),
       };
+    });
+  }
+
+  private applyRow(row: Record<string, unknown> | undefined): ApplyRequestRecord | undefined {
+    if (!row) return undefined;
+    return {
+      id: String(row.id),
+      runId: String(row.run_id),
+      attemptId: String(row.attempt_id),
+      worktreeId: String(row.worktree_id),
+      ownerId: String(row.owner_id),
+      status: String(row.status) as ApplyStatus,
+      token: String(row.token),
+      branch: String(row.branch),
+      targetCommit: String(row.target_commit),
+      ...(text(row.patch) !== undefined ? { patch: String(row.patch) } : {}),
+      patchTruncated: Number(row.patch_truncated) === 1,
+      requestedAt: String(row.requested_at),
+      ...(text(row.decided_at) ? { decidedAt: String(row.decided_at) } : {}),
+      ...(text(row.commit_hash) ? { commit: String(row.commit_hash) } : {}),
+      ...(text(row.reason) ? { reason: String(row.reason) } : {}),
+      updatedAt: String(row.updated_at),
+    };
+  }
+
+  /** One pending apply per attempt: a newer request withdraws the older one in the same commit. */
+  createApplyRequest(input: {
+    runId: string; attemptId: string; worktreeId: string; ownerId: string; token: string;
+    branch: string; targetCommit: string; patch?: string; patchTruncated?: boolean;
+  }): ApplyRequestRecord {
+    return this.transaction(() => {
+      const now = new Date().toISOString();
+      this.database.prepare(`UPDATE apply_requests SET status = 'withdrawn', reason = ?, decided_at = ?, updated_at = ?
+        WHERE attempt_id = ? AND status = 'pending'`)
+        .run("Replaced by a newer apply request.", now, now, input.attemptId);
+      const id = newId("apply");
+      this.database.prepare(`INSERT INTO apply_requests
+        (id, run_id, attempt_id, worktree_id, owner_id, status, token, branch, target_commit, patch, patch_truncated, requested_at, updated_at)
+        VALUES (?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?, ?, ?, ?)`).run(
+        id, input.runId, input.attemptId, input.worktreeId, input.ownerId, input.token, input.branch,
+        input.targetCommit, input.patch ?? null, input.patchTruncated ? 1 : 0, now, now,
+      );
+      return this.applyRequest(id)!;
+    });
+  }
+
+  applyRequest(id: string): ApplyRequestRecord | undefined {
+    return this.applyRow(this.database.prepare("SELECT * FROM apply_requests WHERE id = ?").get(id) as Record<string, unknown> | undefined);
+  }
+
+  applyRequestsForRun(runId: string): ApplyRequestRecord[] {
+    return this.database.prepare("SELECT * FROM apply_requests WHERE run_id = ? ORDER BY requested_at DESC, rowid DESC")
+      .all(runId).flatMap((row) => {
+        const parsed = this.applyRow(row as Record<string, unknown>);
+        return parsed ? [parsed] : [];
+      });
+  }
+
+  listApplyRequests(ownerId: string,
+    options: { runId?: string; applyId?: string; status?: ApplyStatus; limit?: number } = {}): ApplyRequestRecord[] {
+    const clauses = ["owner_id = ?"];
+    const values: Array<string | number> = [ownerId];
+    if (options.runId !== undefined) { clauses.push("run_id = ?"); values.push(options.runId); }
+    if (options.applyId !== undefined) { clauses.push("id = ?"); values.push(options.applyId); }
+    if (options.status !== undefined) { clauses.push("status = ?"); values.push(options.status); }
+    const limit = Math.min(Math.max(options.limit ?? 20, 1), 50);
+    values.push(limit);
+    return this.database.prepare(`SELECT * FROM apply_requests WHERE ${clauses.join(" AND ")}
+      ORDER BY requested_at DESC, rowid DESC LIMIT ?`).all(...values).flatMap((row) => {
+        const parsed = this.applyRow(row as Record<string, unknown>);
+        return parsed ? [parsed] : [];
+      });
+  }
+
+  updateApplyRequest(id: string,
+    patch: { status: ApplyStatus; decidedAt?: string; commit?: string; reason?: string }): ApplyRequestRecord {
+    return this.transaction(() => {
+      const current = this.applyRequest(id);
+      if (!current) throw new Error("The apply request was not found.");
+      const now = new Date().toISOString();
+      this.database.prepare(`UPDATE apply_requests SET status = ?, decided_at = ?, commit_hash = ?, reason = ?, updated_at = ?
+        WHERE id = ?`).run(patch.status, patch.decidedAt ?? current.decidedAt ?? null,
+          patch.commit ?? current.commit ?? null, patch.reason ?? null, now, id);
+      return this.applyRequest(id)!;
     });
   }
 

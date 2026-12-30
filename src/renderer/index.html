@@ -10,7 +10,7 @@
     <script src="./xterm.js"></script>
     <script type="module" src="./app.js"></script>
   </head>
-  <body data-view="chats">
+  <body>
     <div class="app-rail">
       <div class="brand">
         <img class="brand-mark" src="./honeycomb-logo.svg" alt="Honeycomb" width="32" height="32">
@@ -21,7 +21,6 @@
             <path d="M6 4.5h12A2.5 2.5 0 0 1 20.5 7v8a2.5 2.5 0 0 1-2.5 2.5h-7l-5 3v-3A2.5 2.5 0 0 1 3.5 15V7A2.5 2.5 0 0 1 6 4.5Z"/>
             <path d="M8 9h8m-8 4h5"/>
           </svg>
-          <span class="nav-label" aria-hidden="true">Chats</span>
         </button>
         <button type="button" data-view="workflows" aria-label="Workflows" aria-controls="workflows-sidebar workflows">
           <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">
@@ -30,31 +29,26 @@
             <rect x="3" y="14.5" width="6" height="5" rx="1.2"/>
             <rect x="15" y="14.5" width="6" height="5" rx="1.2"/>
           </svg>
-          <span class="nav-label" aria-hidden="true">Workflows</span>
         </button>
         <button type="button" data-view="documents" aria-label="Documents" aria-controls="documents-sidebar documents">
           <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">
             <path d="M7 3.5h7l4 4v13H7a2 2 0 0 1-2-2v-13a2 2 0 0 1 2-2Z"/>
             <path d="M14 3.5v4h4M8.5 12h7m-7 4h5"/>
           </svg>
-          <span class="nav-label" aria-hidden="true">Docs</span>
         </button>
         <button type="button" data-view="connectors" aria-label="Connectors" aria-controls="connectors-sidebar connectors">
           <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">
             <path d="M9 3.5v5m6-5v5m-9 0h12m-11 0v3a5 5 0 0 0 10 0v-3m-5 8v4"/>
           </svg>
-          <span class="nav-label" aria-hidden="true">Connectors</span>
         </button>
         <button type="button" data-view="usage" aria-label="Usage tracker" aria-controls="usage-sidebar usage">
           <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M4 20h16M6 17v-5m6 5V5m6 12V9"/></svg>
-          <span class="nav-label" aria-hidden="true">Usage</span>
         </button>
         <button type="button" data-view="settings" aria-label="Settings" aria-controls="settings-sidebar settings">
           <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">
             <path d="M10.5 3h3l.6 2.7 2 .9 2.4-1.4 2.1 2.1-1.4 2.4.9 2 2.7.6v3l-2.7.6-.9 2 1.4 2.4-2.1 2.1-2.4-1.4-2 .9-.6 2.7h-3l-.6-2.7-2-.9-2.4 1.4-2.1-2.1 1.4-2.4-.9-2-2.7-.6v-3l2.7-.6.9-2-1.4-2.4 2.1-2.1 2.4 1.4 2-.9z" transform="translate(2 0) scale(.82)"/>
             <circle cx="11.84" cy="11.32" r="3"/>
           </svg>
-          <span class="nav-label" aria-hidden="true">Settings</span>
         </button>
       </nav>
     </div>
@@ -66,7 +60,7 @@
           <button type="button" data-mode="chat" aria-pressed="false">Chat</button>
         </div>
         <h2 id="chats-sidebar-title" class="sidebar-title">Chats</h2>
-        <button type="button" id="new-task" class="button sidebar-action sidebar-primary">
+        <button type="button" id="new-task" class="button sidebar-action">
           <span aria-hidden="true">+</span> New chat
         </button>
         <button type="button" id="choose-folder" class="button sidebar-action">
@@ -80,7 +74,7 @@
 
       <aside id="workflows-sidebar" class="sidebar-panel" aria-labelledby="workflows-sidebar-title" hidden>
         <h2 id="workflows-sidebar-title" class="sidebar-title">Workflows</h2>
-        <button type="button" id="plan-workflow" class="button sidebar-action sidebar-primary">Plan a workflow</button>
+        <button type="button" id="plan-workflow" class="button sidebar-action">Plan a workflow</button>
         <button type="button" id="new-workflow" class="button sidebar-action">
           <span aria-hidden="true">+</span> New workflow
         </button>
@@ -107,7 +101,7 @@
 
       <aside id="connectors-sidebar" class="sidebar-panel" aria-labelledby="connectors-sidebar-title" hidden>
         <h2 id="connectors-sidebar-title" class="sidebar-title">Connectors</h2>
-        <button type="button" id="add-connector" class="button sidebar-action sidebar-primary" aria-controls="connector-catalog">
+        <button type="button" id="add-connector" class="button sidebar-action" aria-controls="connector-catalog">
           <span aria-hidden="true">+</span> Add connector
         </button>
         <button type="button" id="test-connectors" class="button sidebar-action" title="Send a short test prompt to every connected connector. Each test opens in Chats.">Test all connectors</button>
@@ -136,12 +130,9 @@
     <main id="chats" class="workspace">
       <section class="chat-pane" aria-labelledby="chat-title">
         <div class="chat-header">
-          <div class="chat-heading">
-            <span class="eyebrow">Conversation</span>
-            <h1 id="chat-title" tabindex="-1">New task</h1>
-          </div>
+          <h1 id="chat-title" tabindex="-1">New task</h1>
           <button type="button" id="stop-run" class="button button-small" hidden>Stop run</button>
-          <button type="button" id="toggle-freebuff-terminal" class="button button-small terminal-panel-toggle" title="Show Freebuff terminal panel" aria-label="Toggle Freebuff terminal panel" aria-controls="freebuff-terminal-dialog" aria-expanded="false">
+          <button type="button" id="toggle-freebuff-terminal" class="button button-small terminal-panel-toggle" title="Show activity panel" aria-label="Toggle activity panel" aria-controls="freebuff-terminal-dialog" aria-expanded="false">
             <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M15 4v16M6 9l3 3-3 3"/></svg>
           </button>
         </div>
@@ -176,7 +167,7 @@
             <span id="composer-project" class="composer-project" hidden></span>
           </div>
           <form id="composer" class="composer">
-            <label class="composer-label" for="prompt">Message</label>
+            <label class="visually-hidden" for="prompt">Task for the agent</label>
             <textarea id="prompt" rows="3" maxlength="8000" aria-describedby="composer-context" placeholder="Ask about your project…"></textarea>
             <p id="composer-context" class="composer-context">
               <span id="composer-context-status" title="Earlier prompts, replies, and recorded tool calls may be included in the next message."></span>
@@ -533,6 +524,14 @@
         <h2 id="mcp-setup-title">MCP server</h2>
         <p class="connector-note">Honeycomb starts the background runtime when the app opens. Codex and other MCP clients start the small MCP adapter, which connects to that runtime.</p>
         <p class="connector-note" id="mcp-runtime-status">Runtime: checking…</p>
+        <p class="connector-note" id="mcp-http-status">Remote MCP: checking…</p>
+        <label class="model-field" for="mcp-http-url">Localhost link for remote MCP apps
+          <input id="mcp-http-url" class="connector-input" type="text" readonly aria-describedby="mcp-http-help" />
+        </label>
+        <p id="mcp-http-help" class="connector-note">Paste this URL into an app that supports remote MCP servers (Streamable HTTP). It works while the Honeycomb runtime runs on this computer. The link contains an access token, so keep it private.</p>
+        <div class="workflow-actions">
+          <button type="button" id="mcp-copy-http-link" class="button button-primary">Copy localhost link</button>
+        </div>
         <p class="connector-note" id="mcp-codex-status">Codex: checking…</p>
         <p class="connector-note" id="mcp-freebuff-status">Freebuff: checking…</p>
         <p class="connector-note">Set up Codex or Freebuff to write the MCP entry for you. The entry launches Honeycomb's own executable, so it needs no global Node and no token. Freebuff stays a manual handoff and uses Honeycomb as an MCP client.</p>
@@ -682,11 +681,30 @@
       </div>
     </dialog>
     <aside id="freebuff-terminal-dialog" class="freebuff-terminal-dialog" aria-labelledby="freebuff-terminal-title" hidden>
-      <div id="terminal-resize-handle" class="terminal-resize-handle" role="separator" aria-orientation="vertical" aria-label="Resize Freebuff terminal panel" tabindex="0" title="Drag to resize · Arrow keys to adjust"></div>
+      <div id="terminal-resize-handle" class="terminal-resize-handle" role="separator" aria-orientation="vertical" aria-label="Resize panel" tabindex="0" title="Drag to resize · Arrow keys to adjust"></div>
       <div class="terminal-panel-header">
-        <h2 id="freebuff-terminal-title">Freebuff sessions</h2>
-        <button type="button" id="terminal-panel-close" class="button button-small" aria-label="Hide Freebuff terminal panel" title="Hide terminal panel">×</button>
+        <h2 id="freebuff-terminal-title">Live activity</h2>
+        <button type="button" id="terminal-panel-close" class="button button-small" aria-label="Hide activity panel" title="Hide panel">×</button>
       </div>
+      <div id="terminal-panel-modes" class="terminal-panel-modes" role="tablist" aria-label="Panel mode">
+        <button type="button" id="terminal-mode-activity" class="button button-small" role="tab" aria-selected="true" aria-controls="activity-panel">Live activity</button>
+        <button type="button" id="terminal-mode-terminal" class="button button-small" role="tab" aria-selected="false" aria-controls="freebuff-terminal-panel-body">Freebuff sessions</button>
+      </div>
+      <section id="activity-panel" class="activity-panel" role="tabpanel" aria-labelledby="terminal-mode-activity">
+        <div class="activity-controls">
+          <label class="activity-label" for="activity-run-select">Run</label>
+          <select id="activity-run-select" class="composer-select"></select>
+        </div>
+        <div class="activity-heading">
+          <span id="activity-status" class="chat-status" role="status"></span>
+          <span id="activity-meta" class="connector-note"></span>
+        </div>
+        <p id="activity-capability" class="connector-note"></p>
+        <p id="activity-empty" class="connector-note" hidden></p>
+        <ol id="activity-log" class="activity-log" role="log" aria-live="polite" aria-relevant="additions text" aria-label="Run activity" tabindex="0"></ol>
+        <p id="activity-trimmed" class="connector-note" hidden></p>
+      </section>
+      <div id="freebuff-terminal-panel-body" class="terminal-panel-body" role="tabpanel" aria-labelledby="terminal-mode-terminal" hidden>
       <div id="freebuff-terminal-tabs" class="freebuff-terminal-tabs" role="tablist" aria-label="Freebuff sessions"></div>
       <div class="terminal-panel-tools">
         <label class="visually-hidden" for="terminal-reopen">Reopen a closed session tab</label>
@@ -711,6 +729,7 @@
         <button type="button" class="button" id="terminal-copy-task">Copy task</button>
         <button type="button" class="button" id="terminal-start-timer">Start task timer</button>
         <button type="button" class="button" id="terminal-pause-timer">Pause task timer</button>
+      </div>
       </div>
     </aside>
   </body>

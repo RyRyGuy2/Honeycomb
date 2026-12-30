@@ -1,7 +1,7 @@
 import { asRecord } from "../shared/records.js";
 import { cleanJunieOutput } from "../shared/junie-output.js";
 import { randomUUID } from "node:crypto";
-import type { ProviderId } from "../shared/contracts.js";
+import type { ProviderId, ToolActivityState } from "../shared/contracts.js";
 import { readJsonLines, runProcess } from "../service/process.js";
 import { runJsonRpc } from "../service/json-rpc.js";
 import type { JsonRpc } from "../service/json-rpc.js";
@@ -13,9 +13,22 @@ import { basename, join } from "node:path";
 
 export type StreamEvent =
   | { type: "delta" | "message"; id: string; text: string }
-  | { type: "tool_call" | "tool_result"; text: string }
+  | { type: "tool_call" | "tool_result"; text: string; tool?: string; state?: ToolActivityState; detail?: string }
   | { type: "test_result"; text: string; passed: boolean }
   | ProviderUsageEvent;
+
+const TOOL_STATES: readonly ToolActivityState[] = ["started", "completed", "failed", "awaiting-approval"];
+
+/** Builds a tool StreamEvent, keeping only validated optional fields. */
+export function toolEvent(type: "tool_call" | "tool_result", text: string, fields: { tool?: string; state?: ToolActivityState; detail?: string } = {}): StreamEvent {
+  const state = fields.state && TOOL_STATES.includes(fields.state) ? fields.state : undefined;
+  return {
+    type, text,
+    ...(fields.tool ? { tool: fields.tool } : {}),
+    ...(state ? { state } : {}),
+    ...(fields.detail ? { detail: fields.detail } : {}),
+  };
+}
 
 type Transport = Parameters<typeof runJsonRpc>[0];
 type Publish = (event: StreamEvent) => void;
@@ -54,6 +67,14 @@ export async function streamHeadlessCli(
         }
       } else if (event.type === "usage") {
         publish(event);
+      } else if (event.type === "tool_call" || event.type === "tool_result") {
+        if (typeof event.text === "string") {
+          publish(toolEvent(event.type, event.text, {
+            ...(typeof event.tool === "string" ? { tool: event.tool } : {}),
+            ...(typeof event.state === "string" && TOOL_STATES.includes(event.state as ToolActivityState) ? { state: event.state as ToolActivityState } : {}),
+            ...(typeof event.detail === "string" ? { detail: event.detail } : {}),
+          }));
+        }
       } else if (typeof event.text === "string") {
         publish({ type: event.type, text: event.text });
       }
@@ -179,9 +200,15 @@ function codexStream(transport: Transport, prompt: string, model: string | undef
           : item?.type === "mcpToolCall" || item?.type === "dynamicToolCall" ? String(item.tool ?? "tool")
           : item?.type === "collabAgentToolCall" ? String(item.tool ?? "agent call") : "";
         if (label) {
-          const detail = typeof item?.command === "string" ? "\n" + item.command.slice(0, 500) : "";
-          const status = done ? item?.status === "failed" ? "failed" : "finished" : "started";
-          publish({ type: done ? "tool_result" : "tool_call", text: "Codex " + label + " " + status + "." + (done ? "" : detail) });
+          const command = typeof item?.command === "string" ? item.command : undefined;
+          const detail = command ? "\n" + command.slice(0, 500) : "";
+          const failed = done && item?.status === "failed";
+          const state: ToolActivityState = done ? (failed ? "failed" : "completed") : "started";
+          const status = failed ? "failed" : done ? "finished" : "started";
+          publish(toolEvent(done ? "tool_result" : "tool_call", "Codex " + label + " " + status + "." + (done ? "" : detail), {
+            tool: "Codex " + label, state,
+            ...(command ? { detail: command.slice(0, 500) } : {}),
+          }));
         }
       }
       if (method === "thread/tokenUsage/updated") {
@@ -309,6 +336,7 @@ function openCodeStream(
     };
   }
   const toolNames = new Map<string, string>();
+  const toolDetails = new Map<string, string>();
   let reply = 0;
   let activeSession: string | undefined;
   let cancelUnexpectedTool: (() => void) | undefined;
@@ -345,10 +373,18 @@ function openCodeStream(
           const input = asRecord(update.rawInput);
           const target = [input?.command, input?.filePath, input?.path, input?.pattern]
             .find((value): value is string => typeof value === "string" && value.length > 0);
-          publish({ type: "tool_call", text: "OpenCode " + title + (target ? "\n" + target.slice(0, 500) : "") });
+          if (target) toolDetails.set(id, target.slice(0, 500));
+          publish(toolEvent("tool_call", "OpenCode " + title + (target ? "\n" + target.slice(0, 500) : ""), {
+            tool: "OpenCode " + title, state: "started",
+            ...(target ? { detail: target.slice(0, 500) } : {}),
+          }));
         }
         if (update.status === "completed" || update.status === "failed") {
-          publish({ type: "tool_result", text: "OpenCode " + title + (update.status === "completed" ? " finished." : " failed.") });
+          const failed = update.status === "failed";
+          publish(toolEvent("tool_result", "OpenCode " + title + (failed ? " failed." : " finished."), {
+            tool: "OpenCode " + title, state: failed ? "failed" : "completed",
+            ...(toolDetails.has(id) ? { detail: toolDetails.get(id)! } : {}),
+          }));
         }
       }
       if (update?.sessionUpdate === "usage_update") {

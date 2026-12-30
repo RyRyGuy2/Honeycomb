@@ -277,7 +277,6 @@ function element<Tag extends keyof HTMLElementTagNameMap>(tag: Tag, className?: 
 }
 
 function showView(name: string) {
-  document.body.dataset.view = name;
   for (const button of viewButtons) {
     const view = button.dataset.view;
     if (!view) continue;
@@ -1709,6 +1708,7 @@ function renderChats() {
   const first = turns[0];
   const workflow = selectedChatWorkflow();
   const contextTurns = turns.filter((turn) => turn.status !== "running" && turn.status !== "stopping");
+  smartUi.followRun((selectedChatRun() ?? turns.at(-1))?.id);
   renderComposerProject(first);
   get("composer-context-status").textContent = contextTurns.length
     ? contextLabel(conversationContext(contextTurns).summary)
@@ -4506,12 +4506,19 @@ let mcpSetupBusy = false;
 function syncMcpSetupButtons() {
   get("mcp-setup-codex", HTMLButtonElement).disabled = mcpSetupBusy || !mcpSetup?.codex.found;
   get("mcp-setup-freebuff", HTMLButtonElement).disabled = mcpSetupBusy;
+  get("mcp-copy-http-link", HTMLButtonElement).disabled = mcpSetupBusy || !mcpSetup?.http.url;
 }
 function showMcpSetup(status: McpSetupStatus) {
   mcpSetup = status;
   get("mcp-runtime-status").textContent = status.runtimeRunning
     ? `Runtime: running. Data folder: ${status.dataDir}`
     : "Runtime: not reachable yet. Honeycomb starts it when the app opens.";
+  const httpInput = get("mcp-http-url", HTMLInputElement);
+  httpInput.value = status.http.running && status.http.url ? status.http.url : "";
+  httpInput.placeholder = status.http.running ? "" : status.http.detail || "Starting the runtime…";
+  get("mcp-http-status").textContent = status.http.running && status.http.url
+    ? "Remote MCP: ready. Add the localhost link to an app that supports remote MCP servers."
+    : `Remote MCP: not ready yet.${status.http.detail ? ` ${status.http.detail}` : ""}`;
   get("mcp-codex-status").textContent = !status.codex.found
     ? "Codex: not found. Install the Codex CLI first."
     : status.codex.configured
@@ -4575,6 +4582,11 @@ get("mcp-setup-freebuff", HTMLButtonElement).addEventListener("click", (event) =
 });
 get("mcp-copy-setup", HTMLButtonElement).addEventListener("click", () => {
   copyMcpSetupText(() => api.copyMcpSetupCommand(), "Codex setup command copied.", "Could not copy the Codex setup command.");
+});
+get("mcp-copy-http-link", HTMLButtonElement).addEventListener("click", () => {
+  copyMcpSetupText(() => api.copyMcpHttpLink(),
+    "Localhost MCP link copied. Add it as a remote MCP server (Streamable HTTP) in your app.",
+    "Could not copy the localhost MCP link.");
 });
 get("mcp-copy-freebuff", HTMLButtonElement).addEventListener("click", () => {
   copyMcpSetupText(() => api.copyFreebuffMcpConfig(),
@@ -5146,6 +5158,7 @@ api.onRunChanged((run) => {
   const previous = runs.get(run.id);
   if (!previous?.finishedAt && run.finishedAt) void refreshCheckpoints();
   if (!remember(run)) return;
+  smartUi.refreshActivity();
   // Each connector test opens as a chat, so the prompt and live reply are visible while it runs.
   if (run.connectorTest && connectorTestBusy && !previous) {
     const id = conversationId(run);

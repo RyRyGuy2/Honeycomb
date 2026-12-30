@@ -24,6 +24,38 @@ export type AssignmentCapability = typeof ASSIGNMENT_CAPABILITIES[number];
 
 export type WorkerKind = "native" | "external";
 
+/** The access a caller requests for a run. Absent lets the coordinator decide from the request. */
+export const RUN_ACCESS_MODES = ["read", "edit"] as const;
+export type RunAccessMode = typeof RUN_ACCESS_MODES[number];
+
+/** The lifecycle of one reviewed-apply request from MCP. */
+export const APPLY_STATUSES = ["pending", "applied", "rejected", "withdrawn", "stale", "failed"] as const;
+export type ApplyStatus = typeof APPLY_STATUSES[number];
+
+/** A compact apply record included in a run view. */
+export interface RuntimeApplySummary {
+  applyId: string;
+  attemptId: string;
+  status: ApplyStatus;
+  branch: string;
+  targetCommit: string;
+  commit?: string;
+  reason?: string;
+  requestedAt: string;
+  decidedAt?: string;
+}
+
+/** One reviewed-apply request. The patch is available while the request is pending. */
+export interface RuntimeApplyView extends RuntimeApplySummary {
+  runId: string;
+  worktreeId: string;
+  projectId?: string;
+  projectPath?: string;
+  goal?: string;
+  patch?: string;
+  patchTruncated?: boolean;
+}
+
 /** How work_as_worker handles a pulled assignment: the caller does it or Honeycomb delegates it. */
 export const WORKER_EXECUTION_MODES = ["self", "delegate"] as const;
 export type WorkerExecutionMode = typeof WORKER_EXECUTION_MODES[number];
@@ -297,6 +329,8 @@ export interface RuntimeRunView {
   resultJson?: unknown;
   coordinator?: string;
   coordinatorModel?: string;
+  /** The access the caller required: read-only or editing in a worktree. Absent means automatic. */
+  access?: RunAccessMode;
   /** The caller's requested coordinator route, when one was given. */
   routeId?: string;
   /** The caller's requested worker route, when one was given. */
@@ -330,6 +364,8 @@ export interface RuntimeRunView {
     }>;
   }>;
   artifacts: Array<{ id: string; attemptId?: string; kind: string; path?: string; sha256?: string; bytes?: number }>;
+  /** Reviewed-apply requests for this run, newest first. */
+  applies: RuntimeApplySummary[];
   plan?: { revision: number; summary: string };
   events: Array<{ sequence: number; type: string; at: string; data: Record<string, unknown> }>;
   nextEventCursor: number;
@@ -393,15 +429,22 @@ export function coordinatorPrompt(input: {
   connectors: RuntimeConnector[];
   /** A route the caller requires for every assignment. The coordinator may not replace it. */
   requiredRoute?: { connector: string; model: string };
+  /** The access the caller required for the run. The planner must honour it. */
+  access?: RunAccessMode;
 }): string {
   const required = input.requiredRoute;
+  const accessLine = input.access === "edit"
+    ? "The caller requires editing work in a Git worktree. At least one assignment must include the edit capability. Use the edit capability for every assignment that changes project files."
+    : input.access === "read"
+      ? "The caller requires read-only work. Do not use the edit capability in any assignment."
+      : "Use the edit capability only when the assignment must change project files.";
   return [
     "You are the Honeycomb coordinator. Make a short plan for the goal below and return only one JSON object.",
     "Honour the original request. Copy any exact output, format or command it requires into an assignment goal so the worker keeps it.",
     "When the request asks for exact text or a short answer, plan one assignment whose goal is that request word for word. Do not plan file inspection or edits for it.",
     'The object is {"summary":"one or two sentences","assignments":[{"title":"short title","goal":"what the worker must do","acceptance":"how the result is checked","dependsOn":[],"capabilities":["read"],"connector":"optional","model":"optional"}]}.',
     "Use the fewest assignments that finish the goal. Dependencies hold earlier assignment indexes. Use only the connectors and models listed.",
-    "Use the edit capability only when the assignment must change project files. Do not plan more work than the goal needs.",
+    `${accessLine} Do not plan more work than the goal needs.`,
     ...(required ? [`The caller requires the exact route ${required.connector}/${required.model} for every assignment. Set connector and model on every assignment to exactly that route. Do not use another connector or model.`] : []),
     "Do not include credentials, account names or any other fields.",
     `Project: ${input.projectPath}`,

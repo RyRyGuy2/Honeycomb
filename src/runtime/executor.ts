@@ -2,10 +2,10 @@ import { basename } from "node:path";
 import { providers, resolveExecutable } from "../providers/index.js";
 import { createRunService } from "../service/runs.js";
 import type { WorktreeManager } from "../service/worktree.js";
-import type { CliProviderId, ProjectFolder, Run } from "../shared/contracts.js";
+import type { CliProviderId, ProjectFolder, Run, RunEvent, ToolActivityState } from "../shared/contracts.js";
 import {
   CONNECTOR_DEFAULT_MODEL, coordinatorPrompt, coordinatorReply, parsePlan,
-  type ConnectorProbe, type RuntimeConfig, type RuntimePlan, type RuntimePlanAssignment,
+  type ConnectorProbe, type RunAccessMode, type RuntimeConfig, type RuntimePlan, type RuntimePlanAssignment,
 } from "../shared/runtime.js";
 import type { RunRecord } from "./store.js";
 
@@ -13,6 +13,34 @@ import type { RunRecord } from "./store.js";
  * Native work goes through the app's existing provider adapters and run service. The runtime adds
  * durable identity and policy; it does not add a second way to call a provider.
  */
+
+/** One sanitized activity observation forwarded by the native executor. Identity is added by the service. */
+export interface RuntimeActivityEvent {
+  kind: string;
+  text: string;
+  state?: ToolActivityState;
+  tool?: string;
+  detail?: string;
+  at?: string;
+}
+
+/** Converts a run-service event into an activity observation, or nothing when it is not activity. */
+export function activityFromRunEvent(event: RunEvent): RuntimeActivityEvent | undefined {
+  // Streamed answer text is recorded as the attempt result, not as per-chunk activity.
+  if (event.type === "message" || event.type === "usage") return undefined;
+  const record = event as Record<string, unknown>;
+  const state = typeof record.state === "string" ? record.state as ToolActivityState : undefined;
+  const tool = typeof record.tool === "string" ? record.tool : undefined;
+  const detail = typeof record.detail === "string" ? record.detail : undefined;
+  return {
+    kind: event.type,
+    text: typeof event.text === "string" ? event.text : "",
+    at: event.at,
+    ...(state ? { state } : {}),
+    ...(tool ? { tool } : {}),
+    ...(detail ? { detail } : {}),
+  };
+}
 
 export interface ExecutorPlanInput {
   goal: string;
@@ -23,6 +51,10 @@ export interface ExecutorPlanInput {
   config: RuntimeConfig;
   /** The route the caller requires for every assignment. The plan may not replace it. */
   requiredRoute?: { connector: string; model: string };
+  /** The access the caller required for the run. The planner must honour it. */
+  access?: RunAccessMode;
+  /** Live activity from the planning connector, correlated by the service. */
+  onEvent?: (event: RuntimeActivityEvent) => void;
 }
 
 export interface ExecutorRunInput {
@@ -34,6 +66,8 @@ export interface ExecutorRunInput {
   projectPath: string;
   worktree?: { id: string; path: string; baseCommit: string };
   signal: AbortSignal;
+  /** Live activity from this assignment's connector turn, correlated by the service. */
+  onEvent?: (event: RuntimeActivityEvent) => void;
 }
 
 export interface ExecutorRunResult {
@@ -71,25 +105,39 @@ export function createNativeExecutor(options: {
   /** A Honeycomb-downloaded OpenCode executable, which discovery does not find on PATH. */
   managedOpenCode?: () => string | undefined;
 }): RuntimeExecutor {
-  const runs = createRunService(
-    () => undefined,
-    (provider) => ({ ...(provider === "opencode" && options.managedOpenCode?.() ? { executable: options.managedOpenCode() } : {}) }),
-    options.worktrees,
-    undefined,
-    {
-      parallelRuns: () => options.config().maxConcurrentAssignments,
-      parallelCode: true,
-      // The runtime does its own scheduling, so read-only assignments may overlap.
-      parallelReads: true,
-    },
-  );
+  /**
+   * A scoped run service binds the live activity observer to one runtime call before the turn
+   * starts, so even the first "started" event carries the right run and attempt identity. The
+   * runtime scheduler already limits concurrency through its slots and leases.
+   */
+  function scopedRuns(onEvent?: (event: RuntimeActivityEvent) => void) {
+    return createRunService(
+      () => undefined,
+      (provider) => ({ ...(provider === "opencode" && options.managedOpenCode?.() ? { executable: options.managedOpenCode() } : {}) }),
+      options.worktrees,
+      undefined,
+      {
+        parallelRuns: () => options.config().maxConcurrentAssignments,
+        parallelCode: true,
+        // The runtime does its own scheduling, so read-only assignments may overlap.
+        parallelReads: true,
+        ...(onEvent ? { onEvent: (_run, event) => {
+          try {
+            const activity = activityFromRunEvent(event);
+            if (activity) onEvent(activity);
+          } catch { /* An observer must not break the run. */ }
+        } } : {}),
+      },
+    );
+  }
 
   /**
    * The runtime scheduler admits work, so a turn waits in the run service's queue instead of
    * failing when another accepted turn is active. Cancellation removes it from the queue.
    */
-  async function runToCompletion(request: Parameters<typeof runs.start>[1], folder: ProjectFolder,
-    signal: AbortSignal, timeoutMs: number) {
+  async function runToCompletion(request: Parameters<ReturnType<typeof scopedRuns>["start"]>[1], folder: ProjectFolder,
+    signal: AbortSignal, timeoutMs: number, onEvent?: (event: RuntimeActivityEvent) => void) {
+    const runs = scopedRuns(onEvent);
     const payload = { ...request as Record<string, unknown>, timeoutMs };
     if (signal.aborted) throw new Error("The run was cancelled before the connector started.");
     let runId = "";
@@ -105,6 +153,7 @@ export function createNativeExecutor(options: {
       return await runs.waitForRun(runId);
     } finally {
       signal.removeEventListener("abort", abort);
+      await runs.shutdown().catch(() => undefined);
     }
   }
 
@@ -138,7 +187,7 @@ export function createNativeExecutor(options: {
 
   return {
     availability,
-    async plan({ goal, prompt, projectPath, route, config, requiredRoute }) {
+    async plan({ goal, prompt, projectPath, route, config, requiredRoute, access, onEvent }) {
       if (!route.connector || !route.model) throw new Error("No coordinator route is configured.");
       const controller = new AbortController();
       const run = await runToCompletion({
@@ -146,20 +195,20 @@ export function createNativeExecutor(options: {
         mode: "code",
         prompt: coordinatorPrompt({ goal, request: prompt, projectPath,
           maxAssignments: config.maxAssignmentsPerRun, connectors: config.connectors,
-          ...(requiredRoute ? { requiredRoute } : {}) }),
+          ...(requiredRoute ? { requiredRoute } : {}), ...(access ? { access } : {}) }),
         ...modelOverride(route.model),
-      }, project(projectPath), controller.signal, 5 * 60_000);
+      }, project(projectPath), controller.signal, 5 * 60_000, onEvent);
       if (run.status !== "completed") throw new Error(errorText(run));
       return parsePlan(coordinatorReply(messageText(run)));
     },
-    async run({ run, assignment, connector, model, prompt, projectPath, worktree, signal }) {
+    async run({ run, assignment, connector, model, prompt, projectPath, worktree, signal, onEvent }) {
       const result = await runToCompletion({
         providerId: providerId(connector),
         mode: "code",
         prompt,
         ...modelOverride(model),
         ...(worktree ? { edit: true, worktreeId: worktree.id } : {}),
-      }, project(projectPath), signal, 10 * 60_000);
+      }, project(projectPath), signal, 10 * 60_000, onEvent);
       const usage = Object.fromEntries(Object.entries(result.usage).filter(([, value]) => typeof value === "number")) as Record<string, number>;
       return {
         status: result.status === "completed" ? "completed" : result.status === "cancelled" ? "cancelled" : "failed",
@@ -175,9 +224,9 @@ export function createNativeExecutor(options: {
  * provider account. It is selected only by an explicit environment flag, never by a request.
  */
 export function createFixtureExecutor(): RuntimeExecutor {
-  function planFor(goal: string): RuntimePlan {
+  function planFor(goal: string, access?: RunAccessMode): RuntimePlan {
     if (goal.includes("#badplan")) return { summary: "broken", assignments: [] };
-    const editing = goal.includes("#edit");
+    const editing = access === "edit" ? true : access === "read" ? false : goal.includes("#edit");
     const first: RuntimePlanAssignment = {
       title: "Do the work",
       goal,
@@ -202,8 +251,8 @@ export function createFixtureExecutor(): RuntimeExecutor {
   }
 
   return {
-    async plan({ goal }) {
-      return planFor(goal);
+    async plan({ goal, access }) {
+      return planFor(goal, access);
     },
     async run({ assignment, connector, model, signal }) {
       await new Promise((resolve) => setTimeout(resolve, Number(process.env.HONEYCOMB_RUNTIME_FIXTURE_DELAY_MS ?? 5)));

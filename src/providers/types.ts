@@ -1,4 +1,4 @@
-import type { CliProviderId, RunUsage } from "../shared/contracts.js";
+import type { CliProviderId, RunUsage, ToolActivityState } from "../shared/contracts.js";
 
 interface ProviderCommand {
   args: readonly string[];
@@ -12,7 +12,9 @@ interface ProviderCommand {
 
 export type ProviderUsageEvent = { type: "usage" } & Partial<Record<keyof RunUsage, unknown>>;
 
-export type ProviderEvent = ProviderUsageEvent | { type: "delta" | "message" | "tool_call" | "tool_result"; text: unknown };
+export type ProviderEvent = ProviderUsageEvent
+  | { type: "delta" | "message"; text: unknown }
+  | { type: "tool_call" | "tool_result"; text: unknown; tool?: unknown; detail?: unknown; state?: ToolActivityState | unknown };
 
 interface ProviderUpdate {
   completed?: boolean;

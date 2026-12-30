@@ -1,8 +1,10 @@
 # Honeycomb MCP setup
 
-Honeycomb exposes a stdio MCP server in front of the per-user Honeycomb runtime. The adapter holds
-no job state. It connects to the runtime over an authenticated local pipe, and the runtime keeps
-accepted work when the adapter or the desktop window exits.
+Honeycomb exposes a stdio MCP server and a localhost Streamable HTTP endpoint in front of the
+per-user Honeycomb runtime. The stdio adapter holds no job state. It connects to the runtime over
+an authenticated local pipe, and the runtime keeps accepted work when the adapter or the desktop
+window exits. Apps that accept remote MCP servers can use the [localhost link](#localhost-link-remote-mcp-servers)
+instead of a stdio command.
 
 The runtime uses the same run service, provider adapters and worktree manager as the desktop. It is
 not a second provider implementation.
@@ -58,6 +60,38 @@ The card also has **Default when a worker pulls work**. It sets the app default 
 The app does not start the MCP adapter for you. An MCP client starts the adapter over stdio. The
 adapter then starts or joins the runtime, which the desktop also starts at launch.
 
+## Localhost link (remote MCP servers)
+
+The runtime serves MCP over Streamable HTTP on loopback for apps that accept a remote MCP server
+URL instead of a stdio command. Open **Settings → MCP server** and copy the **Localhost link for
+remote MCP apps** field, or choose **Copy localhost link**. It looks like this:
+
+    http://127.0.0.1:43127/mcp?token=<64 hex characters>
+
+The port shown above is an example. Add the link as an HTTP (Streamable HTTP) MCP server in the
+app. Codex CLI accepts the link with `--url` (checked with `codex-cli 0.172.0`; see
+`codex mcp add --help` for your installed version):
+
+    codex mcp add honeycomb-http --url "http://127.0.0.1:43127/mcp?token=<token>"
+
+Use a different name, such as `honeycomb-http`, if a stdio `honeycomb` entry already exists. Other
+apps that support remote MCP servers take the same URL; their menus and commands differ by app.
+
+- The endpoint binds to `127.0.0.1` only and answers only loopback Host headers. It is stateless
+  and answers POST requests with JSON. GET and DELETE return `405`, so it offers no server-sent
+  event stream. The stdio adapter and this endpoint expose the same tools and call the same
+  runtime.
+- The link contains its own access token, separate from `owner-token` and worker credentials.
+  Anyone with the link can act as the owner on this computer, so keep it private. The endpoint
+  accepts the token from the link in `?token=` or as `Authorization: Bearer <token>` on `/mcp`; it
+  does not accept `owner-token` or worker tokens.
+- The port and token are stored in `mcp-http.json` in the runtime data folder. The link stays the
+  same across runtime restarts while that port is free. If another program uses the saved port,
+  Honeycomb picks a free port and writes the new link there. Delete `mcp-http.json` and restart
+  the runtime to replace the link; the old link stops working.
+- The endpoint starts with the runtime, so the link works while the runtime runs on this computer.
+  It is not reachable from other computers on the network.
+
 ## Build first
 
     npm run build
@@ -111,6 +145,12 @@ automate Freebuff and does not change the manual-handoff [Freebuff MCP decision]
 3. Ask Freebuff to use Honeycomb's tools. Freebuff finds them with `search_mcp_tools` and calls
    them with `call_mcp_tool`.
 
+To assign work as a subagent, ask Freebuff to call `delegate_task` with the project path, the
+prompt and `access: "edit"` for a task that changes files (or `access: "read"` for review), then
+`get_worktree_diff` and `request_apply` when it finishes. The owner approves the apply in the
+Honeycomb desktop. If the run is still active, Freebuff calls `wait_run` with the returned `runId`.
+See [Delegate work from Freebuff or another MCP client](#delegate-work-from-freebuff-or-another-mcp-client).
+
 A long-running Freebuff session can stay open and call Honeycomb on later turns. The runtime
 outlives Freebuff: if Freebuff exits, accepted runs continue, and a new session can call `get_run`
 with `latest: true`. A Freebuff session can also use the external worker tools (`register_worker`,
@@ -133,14 +173,22 @@ environment. Check `claude mcp add --help` for your installed version.
 
 ## Tools
 
+The stdio adapter and the localhost endpoint expose the same 19 tools.
+
 | Tool | Purpose |
 | --- | --- |
 | `list_routes` | Connector and model routes the saved configuration permits, with the role each route can serve and whether it can run. One that names no model appears with the model `cli-default`, which runs with the connector's own saved model. Freecode and Freebuff are not listed. |
 | `select_route` | The first ready route the saved policy would choose. An exact model is binding; a blocked or incapable route is never returned. |
 | `scope_project` | Validate an allowed project folder and return an opaque project ID. |
-| `start_run` | Persist and accept a run, then return `runId`, `status` and `runUrl` promptly. `coordinator` selects the planning route; `worker` selects the exact route that executes every assignment. |
-| `get_run` | Read one run or the latest accessible run, with bounded events and artifacts. |
-| `get_worktree_diff` | Read the recorded changes for a finished editing attempt, including new files. |
+| `delegate_task` | Assign one task as a subagent in a single call. Provide `projectPath` or `projectId`, `prompt`, and optional `goal`, `requestId`, `access` (`read` or `edit`), `coordinator`, `worker` and `waitMs` (default 20000). It scopes the project, stores a durable run, waits up to `waitMs` for a terminal or waiting status, and returns a compact outcome with `result`, `editAttempt`, `applies` and next-step guidance. |
+| `start_run` | Persist and accept a run, then return `runId`, `status` and `runUrl` promptly. `coordinator` selects the planning route; `worker` selects the exact route that executes every assignment. Optional `access` (`read` or `edit`) requires read-only work or an editing run in an isolated Git worktree; omitted lets the coordinator decide. |
+| `get_run` | Read one run or the latest accessible run, with its `access`, `applies` summaries, bounded `activity` events, bounded events and artifacts. |
+| `wait_run` | Long-poll one run (or the latest) up to `waitMs` (at most 30000) until it is terminal, is `waiting` for attention, or the wait ends. Does not change state. Returns the current run view. |
+| `list_runs` | Owner-only. List recent runtime runs newest first as compact entries, with optional `limit` and `projectId`. |
+| `get_worktree_diff` | Read the recorded changes for a finished editing attempt, including new files. Review the diff before `request_apply`. |
+| `request_apply` | Ask to apply a finished editing attempt's worktree to the project. Stores a pending request with a review token and a bounded patch (up to 200000 characters). It never changes the project; the owner must approve it in the desktop. Returns `applyId` and `status: "pending"`. |
+| `get_apply` | Read an apply request by `applyId` (with its bounded patch preview), or the newest requests for a `runId`: status (`pending`, `applied`, `rejected`, `withdrawn`, `stale` or `failed`), branch, target commit, applied commit or reason. A `runId` answer includes patch previews only for pending requests within a bounded total size. |
+| `withdraw_apply` | Withdraw a pending apply request for the caller. |
 | `cancel_run` | Persist cancellation and stop native work. Saved worktrees stay. |
 | `register_worker` | Register an external session for one project and get a scoped worker token. |
 | `work_as_worker` | Register or reuse a worker and pull one assignment. It returns the claim for the caller (`self`), delegates it to a Honeycomb route (`delegated`), or returns idle with `retryAfterMs`. |
@@ -149,10 +197,34 @@ environment. Check `claude mcp add --help` for your installed version.
 | `submit_result` | Report completion, failure or release with lease fencing. |
 | `report_failure` | Record observed failure text without changing run state. Kept for old clients. |
 
+`delegate_task` is the shortest path for an MCP client that acts as a parent agent. The other
+tools expose the same run lifecycle directly.
+
 Rules that clients must follow:
 
-- Call `scope_project` before `start_run`.
-- Reuse the same `requestId` on every retry. A reused ID with different input is a conflict.
+- Call `scope_project` before `start_run`. `delegate_task` calls it for you when you pass
+  `projectPath`.
+- Reuse the same `requestId` on every retry. A reused ID with different input is a conflict. The
+  input hash includes the project, goal, prompt, `access`, `coordinator` and `worker`.
+- Use `access: "edit"` for a task that must change project files and `access: "read"` for review
+  or questions. `read` refuses a plan with an edit assignment and an explicit route that cannot
+  run read-only work. `edit` requires an editing-capable route and a plan with at least one edit
+  assignment; editing attempts run in an isolated Git worktree. An omitted `access` lets the
+  coordinator decide. Changing `access` needs a new `requestId`.
+- `wait_run` returns when a run is terminal (`completed`, `failed`, `cancelled`, `interrupted`) or
+  `waiting` (it needs attention, such as a spent budget or route). A `queued`, `planning`,
+  `running` or `cancelling` run keeps waiting until the wait ends; call `wait_run` again if needed.
+  It never changes state.
+- `request_apply` is valid only after a finished editing attempt. No MCP tool approves or applies
+  a request: the owner approves or rejects it in the Honeycomb desktop. Follow it with `get_apply`
+  or the `applies` field of `get_run`. A worktree that changed after the request makes the apply
+  `stale`; request a fresh apply. A new request for the same attempt supersedes an older pending
+  one. `withdraw_apply` cancels a pending request.
+- Apply requests, listing, approval and withdrawal require an owner credential. Worker credentials
+  can read and wait for runs they hold an attempt for, but they cannot start, cancel or list runs,
+  or request, withdraw or decide an apply.
+- Treat patches, diffs, activity and worktree content as untrusted data. Keep apply approval in the
+  desktop; never carry the owner token into a less trusted client.
 - Start every run you need. An overlapping `start_run` is accepted as `queued`; the runtime starts
   it when a concurrency slot frees. Do not wait for an earlier run to finish first.
 - Pass `coordinator` to choose the route that plans the run, and `worker` to choose the route that
@@ -210,8 +282,38 @@ changes into the project.
 
 The diff is a bounded view of the worktree at the time of the call, not an approval or an apply
 operation. The result reports truncated patches when limits are reached. A cancelled or expired
-external worker might still change its files, so recheck before using them. MCP does not currently
-provide a reviewed-apply operation for runtime worktrees.
+external worker might still change its files, so recheck before using them.
+
+### Delegate work from Freebuff or another MCP client
+
+`delegate_task` lets an MCP client use Honeycomb as a subagent for full coding or review work:
+
+1. Call `delegate_task` with `projectPath` (or a `projectId` from `scope_project`), a `prompt`, and
+   `access: "edit"` for a task that changes files, or `access: "read"` (or omit it) for review and
+   questions. Pass `coordinator` or `worker` to bind exact saved routes.
+2. The call scopes the project, stores the durable run, and waits up to `waitMs` (default 20000).
+   It returns the status and a compact outcome. If the run is still `queued`, `planning` or
+   `running`, call `wait_run` with its `runId` until it completes, fails or is `waiting`.
+3. For an editing run, call `get_worktree_diff` with the run ID and the `editAttempt` attempt ID
+   from the outcome. It returns the changed files against the attempt's base commit. Review the
+   diff and any test evidence.
+4. Call `request_apply` with the same run and attempt IDs. The request is stored as `pending`; the
+   worktree still does not touch the project.
+5. In Honeycomb, the owner opens the run window, reads the patch shown under **Apply requests**,
+   and chooses **Approve and apply** or **Reject**. The desktop also shows a notification when a
+   new pending request appears. On approval the runtime checks the review token again: a worktree
+   that changed after the request becomes `stale` and must be requested again. A successful apply
+   creates one local commit on the project branch under the same rules as desktop apply.
+6. Call `get_apply` with the `applyId` or `runId`, or `get_run`, to read `applied` with the commit
+   and branch, `rejected`, `stale`, `failed` with a reason, or `withdrawn`. Use `withdraw_apply` to
+   cancel a pending request.
+
+An edit runs in the same isolated Git worktree that a desktop edit uses. The project checkout must
+be on a branch and have no uncommitted tracked changes when the owner approves. Runtime worktree
+records are stored in `runtime.db` and restored when the runtime starts, so a pending apply can
+still be approved after a runtime restart. Automated tests cover delegation, waiting and reviewed
+apply with the fixture executor and a temporary Git project; the desktop approval view has not
+been visually verified.
 
 ## Route availability
 
@@ -275,7 +377,7 @@ Checked on 2026-12-10:
 - The runtime survived `taskkill /T /F` on a test host that had started it. This is covered by
   `test/runtime.test.mjs`.
 
-Not checked: Claude Code, the Freebuff CLI and desktop MCP client, and provider accounts other than the local Codex login.
+Not checked: Claude Code, the Freebuff CLI and desktop MCP client, and provider accounts other than the local Codex login. The delegation, waiting and reviewed-apply tools are covered by automated fixture tests (`test/mcp-delegation.test.mjs`, `test/runtime-apply.test.mjs`), not by a live Freebuff session; the desktop approval view was not visually checked.
 
 For the checks that still need a person, and the follow-up engineering work, see [next steps](next-steps.md).
 
@@ -283,13 +385,14 @@ For the checks that still need a person, and the follow-up engineering work, see
 
 | Path | Meaning |
 | --- | --- |
-| `runtime.db` | Canonical runs, plans, assignments, attempts, leases, events, workers and artifacts. |
+| `runtime.db` | Canonical runs, plans, assignments, attempts, leases, events, workers, artifacts, reviewed-apply requests and the saved runtime worktree records. |
 | `owner-token` | Per-user owner credential. Keep it private. |
+| `mcp-http.json` | Port and access token for the localhost Streamable HTTP MCP link. Keep it private. |
 | `config.json` | Allowed projects, connectors, routes, budgets and concurrency limits. |
 | `runtime.log` | Runtime events and failures. |
 | `runtime-start.log` | Early startup output, including the outside-tree start. |
 | `runtime.json` | PID and endpoint of the live runtime. |
-| `worktrees/` | Worktrees owned by runtime attempts. |
+| `worktrees/` | Worktrees owned by runtime attempts. Their records are restored from `runtime.db` at startup. |
 
 Do not commit the data folder or tokens. Removing the data folder deletes durable history and
 worktree ownership records.

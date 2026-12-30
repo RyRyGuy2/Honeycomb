@@ -8,6 +8,7 @@ import { createWorktreeManager } from "../service/worktree.js";
 import { DEFAULT_RUNTIME_CONFIG, parseRuntimeConfig, type RuntimeConfig } from "../shared/runtime.js";
 import { createExecutor } from "./executor.js";
 import { createRuntimeIpc, runtimeEndpointPath } from "./ipc.js";
+import { startMcpHttpServer, type McpHttpServer } from "./mcp-http.js";
 import { createRuntimeService } from "./service.js";
 import { newToken, RuntimeStore, tokenHash } from "./store.js";
 
@@ -160,7 +161,20 @@ async function main(): Promise<void> {
   await reloadConfig();
   log(`Runtime owns ${dataDir}. Configuration revision ${config.revision}. Allowed projects: ${config.allowedProjects.length}.`);
 
-  const worktrees = createWorktreeManager(() => join(dataDir, "worktrees"));
+  // Runtime worktrees must survive a restart so a reviewed apply still finds its worktree.
+  const worktrees = createWorktreeManager(() => join(dataDir, "worktrees"), () => {
+    try {
+      store.setMeta("worktrees", JSON.stringify(worktrees.records()));
+    } catch (error) {
+      log(`Could not persist runtime worktrees: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  });
+  try {
+    const saved = store.meta("worktrees");
+    if (saved) worktrees.restore(JSON.parse(saved) as Parameters<typeof worktrees.restore>[0]);
+  } catch (error) {
+    log(`Ignoring saved runtime worktrees: ${error instanceof Error ? error.message : String(error)}`);
+  }
   const executor = createExecutor({
     worktrees, config: () => config,
     managedOpenCode: () => config.managedOpenCode ?? (connectorRoot(config) ? managedOpenCodePath(connectorRoot(config)!) : undefined),
@@ -176,8 +190,20 @@ async function main(): Promise<void> {
   if (reconciled.expiredLeases) log(`Expired ${reconciled.expiredLeases} lease(s) after restart.`);
   service.resume();
 
+  // Start the localhost MCP endpoint before the IPC listener, so a runtime that answers ping
+  // already reports and serves its link. A failed HTTP listener never stops durable IPC work.
+  let mcpHttp: McpHttpServer | undefined;
+  let mcpHttpError: string | undefined;
+  try {
+    mcpHttp = await startMcpHttpServer({ dataDir, endpoint: endpointPath, ownerToken: token, log });
+  } catch (error) {
+    mcpHttpError = error instanceof Error ? error.message : String(error);
+    log(`Honeycomb MCP HTTP endpoint did not start: ${mcpHttpError}`);
+  }
+
   const ipc = createRuntimeIpc({
     store, service, endpoint: { path: endpointPath, dataDir }, config: () => config, reloadConfig, log,
+    mcpHttp: () => mcpHttp ? { running: true, url: mcpHttp.url } : { running: false, ...(mcpHttpError ? { detail: mcpHttpError } : {}) },
     onShutdown: () => void shutdown(0),
   });
   await ipc.listen();
@@ -195,6 +221,7 @@ async function main(): Promise<void> {
     stopping = true;
     clearInterval(leases);
     log("Runtime shutdown requested.");
+    try { await mcpHttp?.close(); } catch { /* The HTTP listener may already be closed. */ }
     try { await ipc.close(); } catch { /* The listener may already be closed. */ }
     try { await service.shutdown(); } catch (error) { log(`Shutdown failed: ${error instanceof Error ? error.message : String(error)}`); }
     try { store.close(); } catch { /* A closed store is already durable. */ }
@@ -216,6 +243,7 @@ const entry = process.argv[1];
 if (entry && import.meta.url === pathToFileURL(entry).href) {
   void main().catch((error: unknown) => {
     log(`Honeycomb runtime failed: ${error instanceof Error ? error.stack ?? error.message : String(error)}`);
-    process.exitCode = 1;
+    // A startup failure after a listener opens must not leave a half-ready runtime alive.
+    process.exit(1);
   });
 }

@@ -1,6 +1,7 @@
 import type { ModelCatalog } from "../shared/contracts.js";
 import { asRecord } from "../shared/records.js";
 import { readJsonLines, runProcess } from "../service/process.js";
+import { toolEvent } from "./stream.js";
 import type { StreamEvent } from "./stream.js";
 import type { ProviderAdapter } from "./types.js";
 
@@ -155,6 +156,12 @@ function toolTarget(input: Record<string, unknown> | undefined) {
   return target ? "\n" + target.slice(0, 500) : "";
 }
 
+function toolDetail(input: Record<string, unknown> | undefined) {
+  const target = [input?.file_path, input?.path, input?.pattern, input?.command]
+    .find((value): value is string => typeof value === "string" && Boolean(value.trim()));
+  return target ? target.slice(0, 500) : undefined;
+}
+
 function toolOutput(content: unknown) {
   if (typeof content === "string") return content;
   if (!Array.isArray(content)) return "";
@@ -167,7 +174,7 @@ function toolOutput(content: unknown) {
 export async function streamClaude(
   transport: ClaudeTransport, prompt: string, options: ClaudeRunOptions, publish: (event: StreamEvent) => void,
 ) {
-  const tools = new Map<string, { name: string; command?: string }>();
+  const tools = new Map<string, { name: string; command?: string; detail?: string }>();
   const streamed = new Set<string>();
   let current = "";
   let unnamed = 0;
@@ -201,8 +208,11 @@ export async function streamClaude(
         if (block?.type === "tool_use" && typeof block.name === "string") {
           const input = asRecord(block.input);
           const command = block.name === "Bash" && typeof input?.command === "string" ? input.command : undefined;
-          if (typeof block.id === "string") tools.set(block.id, { name: block.name, ...(command ? { command } : {}) });
-          publish({ type: "tool_call", text: "Claude Code " + block.name + toolTarget(input) });
+          const detail = toolDetail(input);
+          if (typeof block.id === "string") tools.set(block.id, { name: block.name, ...(command ? { command } : {}), ...(detail ? { detail } : {}) });
+          publish(toolEvent("tool_call", "Claude Code " + block.name + toolTarget(input), {
+            tool: "Claude Code " + block.name, state: "started", ...(detail ? { detail } : {}),
+          }));
         }
       });
       return;
@@ -224,7 +234,10 @@ export async function streamClaude(
             passed: !failed,
           });
         } else {
-          publish({ type: "tool_result", text: "Claude Code " + (tool?.name ?? "tool") + (failed ? " failed." : " finished.") });
+          const name = "Claude Code " + (tool?.name ?? "tool");
+          publish(toolEvent("tool_result", name + (failed ? " failed." : " finished."), {
+            tool: name, state: failed ? "failed" : "completed", ...(tool?.detail ? { detail: tool.detail } : {}),
+          }));
         }
       }
       return;

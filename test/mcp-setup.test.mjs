@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   clearFreebuffImportedOff, codexMcpAddArgs, codexMcpGetArgs, codexMcpRemoveArgs, formatArg, formatArgv,
-  formatFreebuffMcpConfig, freebuffImportedOff, inspectFreebuffMcpConfig, mergeFreebuffMcpConfig,
+  formatFreebuffMcpConfig, freebuffImportedOff, inspectFreebuffMcpConfig, mcpHttpUrl, mergeFreebuffMcpConfig,
 } from "../dist/shared/mcp-setup.js";
 
 const launch = {
@@ -10,6 +10,14 @@ const launch = {
   args: ["C:/Program Files/Honeycomb/resources/app.asar/dist/mcp/server.js"],
   env: { ELECTRON_RUN_AS_NODE: "1", HONEYCOMB_RUNTIME_DATA_DIR: "C:/Users/me/AppData/Roaming/Honeycomb/runtime" },
 };
+
+test("the localhost MCP link uses the loopback host and a valid token", () => {
+  const token = "a".repeat(64);
+  assert.equal(mcpHttpUrl(43127, token), `http://127.0.0.1:43127/mcp?token=${token}`);
+  assert.throws(() => mcpHttpUrl(0, token), /port is not valid/);
+  assert.throws(() => mcpHttpUrl(70_000, token), /port is not valid/);
+  assert.throws(() => mcpHttpUrl(43127, "abc"), /token is not valid/);
+});
 
 test("the Codex setup command carries the app launch and runtime folder", () => {
   assert.deepEqual(codexMcpAddArgs("honeycomb", launch), [
